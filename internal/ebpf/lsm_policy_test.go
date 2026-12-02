@@ -47,7 +47,7 @@ func TestCompileLSMTables(t *testing.T) {
 	}
 	for slot, want := range map[int][]int{
 		0: {lsmHookExec},
-		1: {lsmHookExec, lsmHookOpen},
+		1: {lsmHookExec, lsmHookOpen, lsmHookUnlink, lsmHookRename, lsmHookChmod, lsmHookChown},
 		2: {lsmHookOpen},
 		3: {lsmHookConnect, lsmHookSend},
 		4: {lsmHookModuleFile, lsmHookModuleData},
@@ -152,5 +152,22 @@ func TestDecideLSM(t *testing.T) {
 	}
 	if p := decideLSM("", errors.New("no securityfs")); !p.Attach || p.State != LSMStateUnverified {
 		t.Errorf("unreadable: %+v", p)
+	}
+}
+
+// unlink, rename, chmod and chown start at LOW; socket carries no filename.
+func TestCompileLSMTablesFileAndSocketEvents(t *testing.T) {
+	tbl := compileLSMTables(map[uint32]*EnforcementPolicy{
+		1: lsmKill(1, EnforcementPolicy{EventTypes: []string{"unlink", "rename"}, MinSeverity: "low", MatchFilename: "/etc/"}),
+		2: lsmKill(2, EnforcementPolicy{EventTypes: []string{"chmod"}, MinSeverity: "medium", MatchFilename: "/etc/"}),
+		3: lsmKill(3, EnforcementPolicy{EventTypes: []string{"socket"}, MatchComm: "nc"}),
+		4: lsmKill(4, EnforcementPolicy{EventTypes: []string{"socket"}, MatchFilename: "/etc/"}),
+	})
+	if !slices.Equal(tbl.Policies, []uint32{1, 3}) {
+		t.Fatalf("Policies = %v", tbl.Policies)
+	}
+	if tbl.Ctl.HookMask[lsmHookUnlink] != 1 || tbl.Ctl.HookMask[lsmHookRename] != 1 || tbl.Ctl.HookMask[lsmHookChmod] != 0 ||
+		tbl.Ctl.HookMask[lsmHookSocket] != 2 || tbl.Ctl.HookMask[lsmHookOpen] != 0 {
+		t.Errorf("hook masks %v", tbl.Ctl.HookMask)
 	}
 }

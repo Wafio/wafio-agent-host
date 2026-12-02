@@ -127,8 +127,10 @@ daemons to protect them; without it only PID 1 and the agent are protected.
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
 in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
-exec, an open, a connect or a send to an IPv4 address, a module load or a
-`bpf()` call. The kill still follows. A policy goes into the kernel only when
+exec, an open (including the creation of an `O_CREAT` open and a truncation),
+an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
+address, a `socket()` call, a module load or a `bpf()` call. The kill still
+follows. A policy goes into the kernel only when
 the kernel can match it exactly: process names as whole names, absolute path
 prefixes, a user, one IPv4 address, up to 8 ports, and a minimum severity no
 higher than the lowest severity of the event. A policy on event types and
@@ -139,13 +141,15 @@ for kernel threads, PID 1, the agent or a protected process.
 
 The denial reaches a little further than the kill, on purpose, to close ways
 around a policy: paths are the ones the kernel resolved, an exec of a script
-also checks its interpreter, an `execve` policy also covers `execveat`, and a
+also checks its interpreter, an `execve` policy also covers `execveat`, a
 `sendto` policy also covers `sendmsg` with a destination and an `AF_UNSPEC`
-destination. A protected process is recognised by the kernel's protected set
+destination, an `openat` policy also covers `truncate()` and `mknod()`, an
+`unlink` policy also covers `rmdir()`, a `rename` policy also checks the new
+name, so a file cannot be moved over a path it names, and `chmod` and `chown`
+policies also cover `fchmod()` and `fchown()`. A protected process is
+recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
-- An open with `O_CREAT` has created the empty file before the denial; an
-  `O_TRUNC` open is denied before the truncation.
 Turn it on and off with the agent itself, as root:
 
 ```sh
@@ -163,8 +167,14 @@ Debian or Ubuntu GRUB configuration get the `lsm=` value to set by hand.
 once, without a reboot. The setting itself is `--lsm-deny` or
 `WAFIO_LSM_DENY` in `/etc/wafio/host-agent.env`.
 
-- Exec and open need kernel 5.11 or later (`bpf_d_path`); the other hooks load
-  from 5.10.
+- Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
+  hook takes the user and group by value); the other hooks load from 5.10.
+- Creation, truncation, unlink, rename, chmod and chown match the path from the
+  root of the process's mount namespace: a chroot does not shorten it, unlike
+  exec and open.
+- A raw or packet socket sends without `connect()` or an addressed send, so a
+  destination-address policy does not stop it. A Kill policy on the `socket`
+  event for the process does.
 - Ubuntu and Debian 11 kernels leave `bpf` out of the list by default; Debian 12
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could

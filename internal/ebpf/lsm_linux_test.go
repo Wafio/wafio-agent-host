@@ -81,6 +81,11 @@ func TestBPFLSMObjectLoads(t *testing.T) {
 	for name, why := range dropped {
 		t.Logf("%s dropped on %s: %v", name, release, why)
 	}
+	// path_chown takes kuid_t and kgid_t by value: trampolines take struct
+	// arguments from 6.1.
+	if !kernelAtLeast(release, 6, 1) {
+		delete(dropped, "wafio_lsm_chown")
+	}
 	if kernelAtLeast(release, 5, 11) && len(dropped) > 0 {
 		t.Fatalf("%d programs dropped on %s", len(dropped), release)
 	}
@@ -135,13 +140,16 @@ func TestKernelLSMDenies(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	deny, allow := filepath.Join(tmp, "deny", "secret"), filepath.Join(tmp, "allow", "ok")
-	for _, f := range []string{deny, allow} {
-		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+	denyDir, allowDir := filepath.Join(tmp, "deny"), filepath.Join(tmp, "allow")
+	deny, allow := filepath.Join(denyDir, "secret"), filepath.Join(allowDir, "ok")
+	for _, d := range []string{denyDir, allowDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"secret", "ok", "gone", "moved", "mode", "owner", "cut"} {
+			if err := os.WriteFile(filepath.Join(d, name), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	trueBin, err := exec.LookPath("true")
@@ -173,10 +181,13 @@ func TestKernelLSMDenies(t *testing.T) {
 		2: lsmKill(2, EnforcementPolicy{EventTypes: []string{"connect"}, MatchDestIP: "127.0.0.1", MatchDestPort: ports[0]}),
 		3: lsmKill(3, EnforcementPolicy{EventTypes: []string{"execve"}, MatchComm: "lsm-deny-exe", MatchCommMode: CommMatchExact}),
 		4: lsmKill(4, EnforcementPolicy{EventTypes: []string{"bpf"}, MatchComm: "lsm-bpf-deny"}),
+		5: lsmKill(5, EnforcementPolicy{EventTypes: []string{"unlink", "rename", "chmod", "chown"}, MatchFilename: denyDir + "/"}),
+		6: lsmKill(6, EnforcementPolicy{EventTypes: []string{"socket"}, MatchComm: "lsm-sock-deny"}),
 	}))
 	wantActive := 0
-	for _, name := range []string{"wafio_lsm_open", "wafio_lsm_connect", "wafio_lsm_exec", "wafio_lsm_bpf"} {
-		if slices.Contains(l.attached, name) {
+	for _, names := range [][]string{{"wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate"}, {"wafio_lsm_connect"}, {"wafio_lsm_exec"}, {"wafio_lsm_bpf"},
+		{"wafio_lsm_unlink", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown"}, {"wafio_lsm_socket"}} {
+		if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(l.attached, n) }) {
 			wantActive++
 		}
 	}
@@ -188,6 +199,17 @@ func TestKernelLSMDenies(t *testing.T) {
 		"connect 127.0.0.1:" + ports[0], "connect 127.0.0.1:" + ports[1],
 		"exec " + denyExe, "exec " + allowExe,
 		"bpf lsm-bpf-deny", "bpf lsm-bpf-allow",
+		"create " + filepath.Join(denyDir, "new"), "create " + filepath.Join(allowDir, "new"),
+		"truncate " + filepath.Join(denyDir, "cut"), "truncate " + filepath.Join(allowDir, "cut"),
+		"unlink " + filepath.Join(denyDir, "gone"), "unlink " + filepath.Join(allowDir, "gone"),
+		// The old name or the new one: moving a file over a named path is denied too.
+		"rename " + filepath.Join(denyDir, "moved") + " " + filepath.Join(allowDir, "from-deny"),
+		"rename " + filepath.Join(allowDir, "moved") + " " + filepath.Join(allowDir, "moved2"),
+		"rename " + filepath.Join(allowDir, "ok") + " " + filepath.Join(denyDir, "into"),
+		"rename " + filepath.Join(allowDir, "moved2") + " " + filepath.Join(allowDir, "moved3"),
+		"chmod " + filepath.Join(denyDir, "mode"), "chmod " + filepath.Join(allowDir, "mode"),
+		"chown " + filepath.Join(denyDir, "owner"), "chown " + filepath.Join(allowDir, "owner"),
+		"socket lsm-sock-deny", "socket lsm-sock-allow",
 	}
 	check := func(name string, got []string, denied func(i int) bool) {
 		t.Helper()
@@ -204,13 +226,18 @@ func TestKernelLSMDenies(t *testing.T) {
 		}
 	}
 	check("policies", runLSMHelper(t, ops, nil), func(i int) bool { return i%2 == 0 && hooked(ops[i]) })
+	if hooked("create") {
+		if _, err := os.Stat(filepath.Join(denyDir, "new")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a denied O_CREAT open left the file behind (%v)", err)
+		}
+	}
 	if _, n, _ := tm.lsmStatus(); n != uint64(want) {
 		t.Errorf("lsm_denied = %d, want %d", n, want)
 	}
 	// An event the trace configuration drops is never killed: not denied either.
 	for name, cfg := range map[string]TraceConfigBPF{
 		"tracing off":     {EventMaskLo: ^uint32(0)},
-		"severity above":  {Enabled: 1, EventMaskLo: ^uint32(0), MinSeverity: SevLow},
+		"severity above":  {Enabled: 1, EventMaskLo: ^uint32(0), MinSeverity: SevMedium},
 		"no event chosen": {Enabled: 1},
 	} {
 		if err := traceConfig.Update(uint32(0), cfg, cebpf.UpdateAny); err != nil {
@@ -311,11 +338,29 @@ func TestLSMHelper(t *testing.T) {
 			}
 		case "bpf":
 			err = lsmHelperBPF(arg)
-		case "truncate":
+		case "otrunc":
 			var f *os.File
 			if f, err = os.OpenFile(arg, os.O_WRONLY|os.O_TRUNC, 0); err == nil {
 				_ = f.Close()
 			}
+		case "create":
+			var f *os.File
+			if f, err = os.OpenFile(arg, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+				_ = f.Close()
+			}
+		case "truncate":
+			err = os.Truncate(arg, 0)
+		case "unlink":
+			err = unix.Unlink(arg) // not os.Remove: it tries rmdir after a failed unlink
+		case "rename":
+			from, to, _ := strings.Cut(arg, " ")
+			err = os.Rename(from, to)
+		case "chmod":
+			err = os.Chmod(arg, 0o600)
+		case "chown":
+			err = os.Chown(arg, os.Getuid(), os.Getgid())
+		case "socket":
+			err = lsmHelperSocket(arg)
 		case "bpfmap":
 			var m *cebpf.Map
 			if m, err = cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1}); err == nil {
@@ -331,6 +376,21 @@ func TestLSMHelper(t *testing.T) {
 		}
 		fmt.Printf("%s\t%s\n", op, res)
 	}
+}
+
+// lsmHelperSocket opens a TCP socket from a thread named name.
+func lsmHelperSocket(name string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	b := append([]byte(name), 0)
+	if err := unix.Prctl(unix.PR_SET_NAME, uintptr(unsafe.Pointer(&b[0])), 0, 0, 0); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	return err
 }
 
 // lsmHelperBPF calls bpf(BPF_PROG_GET_NEXT_ID) from a thread named name.
@@ -411,12 +471,14 @@ func TestKernelLSMDeniesBeforeKill(t *testing.T) {
 			EventTypes: []string{"openat"}, MatchComm: "lsm-e2e", MatchCommMode: CommMatchExact, MatchFilename: victim}}); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("truncate: %s", run("truncate "+victim))
+		t.Logf("otrunc: %s", run("otrunc "+victim))
 		if b, err := os.ReadFile(victim); err != nil || string(b) != "keep" {
 			t.Errorf("the file the policy names was truncated: %q, %v", b, err)
 		}
-		if st := tm.Status(); st.LSMPolicies != 1 || st.LSMDenied == 0 {
-			t.Errorf("lsm_policies = %d, lsm_denied = %d", st.LSMPolicies, st.LSMDenied)
+		// The slot denies, or, when the userspace kill landed while the open
+		// was still in the kernel, the pending SIGKILL does.
+		if st := tm.Status(); st.LSMPolicies != 1 || st.LSMDenied+st.LSMDeniedKilled == 0 {
+			t.Errorf("lsm_policies = %d, lsm_denied = %d, lsm_denied_killed = %d", st.LSMPolicies, st.LSMDenied, st.LSMDeniedKilled)
 		}
 	}
 

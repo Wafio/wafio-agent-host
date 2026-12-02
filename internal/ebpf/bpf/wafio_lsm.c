@@ -20,11 +20,14 @@
  * policy, since they make no traced syscall. trace_protected_tgids and
  * trace_config_map are the trace object's maps, shared at load.
  *
- * Hooks: bprm_check_security (exec), file_open, socket_connect,
- * socket_sendmsg (addressed sends), kernel_read_file and kernel_load_data
- * (module loads), bpf. Each program is optional: the agent drops one the kernel
- * refuses (bpf_d_path needs 5.11 in LSM hooks) and keeps the others. The
- * kernel calls them only when bpf is in its LSM list (boot parameter lsm=). */
+ * Hooks: bprm_check_security (exec), file_open, path_mknod (the creation of
+ * an O_CREAT open) and path_truncate, socket_connect, socket_sendmsg
+ * (addressed sends), kernel_read_file and kernel_load_data (module loads),
+ * bpf, path_unlink and path_rmdir, path_rename (old and new name),
+ * path_chmod, path_chown and socket_create. Each program is optional: the
+ * agent drops one the kernel refuses (bpf_d_path needs 5.11 in exec and open;
+ * the path_* hooks need CONFIG_SECURITY_PATH) and keeps the others. The kernel
+ * calls them only when bpf is in its LSM list (boot parameter lsm=). */
 
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
@@ -35,6 +38,7 @@ char LICENSE[] SEC("license") = "GPL";
 
 #define LSM_SLOTS     64
 #define LSM_PATH_LEN  256
+#define LSM_DEPTH     32 /* directories and mount points a walked path crosses */
 #define LSM_NAME_LEN  64
 #define LSM_COMM_LEN  16
 #define LSM_PORTS     8
@@ -46,12 +50,17 @@ char LICENSE[] SEC("license") = "GPL";
 #define LSM_HOOK_MODULE_FILE 4 /* finit_module */
 #define LSM_HOOK_MODULE_DATA 5 /* init_module */
 #define LSM_HOOK_BPF         6
-#define LSM_HOOKS            7
+#define LSM_HOOK_UNLINK      7
+#define LSM_HOOK_RENAME      8
+#define LSM_HOOK_CHMOD       9
+#define LSM_HOOK_CHOWN       10
+#define LSM_HOOK_SOCKET      11
+#define LSM_HOOKS            12
 
 /* Per hook: the trace event whose export a policy match needs, and the lowest
  * severity the trace object gives it (lsmEventHooks in lsm_policy.go). */
-static const __u32 lsm_hook_event[LSM_HOOKS] = { 1, 3, 4, 28, 18, 27, 29 };
-static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0 };
+static const __u32 lsm_hook_event[LSM_HOOKS] = { 1, 3, 4, 28, 18, 27, 29, 9, 10, 11, 12, 21 };
+static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1, 0 };
 
 #define LSM_NEED_UID  (1U << 0)
 #define LSM_NEED_IP   (1U << 1)
@@ -125,6 +134,10 @@ struct lsm_scratch {
     __be32 ip;
     __u16 port;
     __u16 pad[3];
+    /* lsm_walk_path: the dentry of each level, 0 for a mount crossing, and
+     * the path it builds, twice the key's size so every write is in bounds. */
+    __u64 comp[LSM_DEPTH];
+    char build[2 * LSM_PATH_LEN];
 };
 
 struct {
@@ -503,6 +516,168 @@ int BPF_PROG(wafio_lsm_bpf, int cmd)
 {
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_BPF, &v);
+    if (!v.cand && !pending)
+        return lsm_allow();
+    return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
+}
+
+/* Appends '/' and the name of dentry d at *off of s->build. 0 when the path
+ * no longer fits a key. */
+#ifndef barrier_var
+#define barrier_var(var) asm volatile("" : "+r"(var))
+#endif
+
+/* An index into s->build the verifier can bound: clang drops a mask it can
+ * prove useless, and the verifier then sees an unbounded offset. */
+static __always_inline __u32 lsm_idx(__u32 i)
+{
+    barrier_var(i);
+    return i & (LSM_PATH_LEN - 1);
+}
+
+static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d)
+{
+    const unsigned char *name = BPF_CORE_READ((struct dentry *)d, d_name.name);
+    __u32 o = lsm_idx(*off);
+    s->build[o] = '/';
+    o++;
+    int n = bpf_probe_read_kernel_str(&s->build[lsm_idx(o)], LSM_PATH_LEN, name);
+    if (n <= 1)
+        return 0;
+    o += n - 1;
+    if (o >= LSM_PATH_LEN - 1)
+        return 0;
+    *off = o;
+    return 1;
+}
+
+/* The path of leaf (or of start itself when leaf is 0) in the mount
+ * namespace of the caller, built by walking dentries and mount points up to
+ * its root, into s->path. bpf_d_path is not allowed in the path_* hooks
+ * before 6.x (and never in path_mknod), so these hooks walk instead. A
+ * chroot does not shorten the path, unlike bpf_d_path in exec and open.
+ * Returns 1 when the whole path fits a key; 0 means no path condition can
+ * match. */
+static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
+                                         struct dentry *start, struct dentry *leaf)
+{
+    /* The struct mount around vm, at this kernel's offset (CO-RE). */
+    struct mount *mnt = (struct mount *)((char *)vm - bpf_core_field_offset(struct mount, mnt));
+    struct dentry *d = start;
+    int top = 0;
+    __builtin_memset(s->comp, 0, sizeof(s->comp));
+    #pragma clang loop unroll(full)
+    for (int i = 0; i < LSM_DEPTH; i++) {
+        if (d == BPF_CORE_READ(mnt, mnt.mnt_root)) {
+            struct mount *parent = BPF_CORE_READ(mnt, mnt_parent);
+            if (parent == mnt) {
+                top = 1;
+                break;
+            }
+            d = BPF_CORE_READ(mnt, mnt_mountpoint);
+            mnt = parent;
+            continue;
+        }
+        struct dentry *up = BPF_CORE_READ(d, d_parent);
+        if (up == d) {
+            top = 1;
+            break;
+        }
+        s->comp[i] = (__u64)d;
+        d = up;
+    }
+    if (!top)
+        return 0;
+    __u32 off = 0;
+    #pragma clang loop unroll(full)
+    for (int i = LSM_DEPTH - 1; i >= 0; i--) {
+        if (s->comp[i] && !lsm_append(s, &off, s->comp[i]))
+            return 0;
+    }
+    if (leaf && !lsm_append(s, &off, (__u64)leaf))
+        return 0;
+    if (!off) { /* the root itself */
+        s->build[0] = '/';
+        off = 1;
+    }
+    s->build[lsm_idx(off)] = 0;
+    __builtin_memcpy(s->path.data, s->build, LSM_PATH_LEN);
+    return 1;
+}
+
+/* A hook on a path: dir and name, or a path itself (name 0). */
+static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struct dentry *name)
+{
+    struct lsm_view v;
+    int pending = lsm_gate(hook, &v);
+    if (!v.cand && !pending)
+        return lsm_allow();
+    struct lsm_scratch *s = lsm_scratch();
+    if (!s)
+        return lsm_decide(&v, pending, 0, 0, 0, 0, 0);
+    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), BPF_CORE_READ(p, dentry), name);
+    return lsm_decide(&v, pending, s, 0, path, 0, 0);
+}
+
+/* The creation of a new file by an open with O_CREAT (may_o_create): file_open
+ * runs only after the file exists. Also mknod(), the same creation. */
+SEC("lsm/path_mknod")
+int BPF_PROG(wafio_lsm_create, const struct path *dir, struct dentry *dentry)
+{
+    return lsm_path_hook(LSM_HOOK_OPEN, dir, dentry);
+}
+
+/* truncate() and ftruncate(): an O_TRUNC open by another way. */
+SEC("lsm/path_truncate")
+int BPF_PROG(wafio_lsm_truncate, const struct path *path)
+{
+    return lsm_path_hook(LSM_HOOK_OPEN, path, 0);
+}
+
+SEC("lsm/path_unlink")
+int BPF_PROG(wafio_lsm_unlink, const struct path *dir, struct dentry *dentry)
+{
+    return lsm_path_hook(LSM_HOOK_UNLINK, dir, dentry);
+}
+
+/* unlinkat(AT_REMOVEDIR), which the trace reports as unlink, and rmdir(). */
+SEC("lsm/path_rmdir")
+int BPF_PROG(wafio_lsm_rmdir, const struct path *dir, struct dentry *dentry)
+{
+    return lsm_path_hook(LSM_HOOK_UNLINK, dir, dentry);
+}
+
+/* The trace matches the old name; the new one is checked as well, so a file
+ * cannot be moved over a path a policy names. */
+SEC("lsm/path_rename")
+int BPF_PROG(wafio_lsm_rename, const struct path *old_dir, struct dentry *old_dentry,
+             const struct path *new_dir, struct dentry *new_dentry)
+{
+    if (lsm_path_hook(LSM_HOOK_RENAME, old_dir, old_dentry))
+        return lsm_deny();
+    return lsm_path_hook(LSM_HOOK_RENAME, new_dir, new_dentry);
+}
+
+SEC("lsm/path_chmod")
+int BPF_PROG(wafio_lsm_chmod, const struct path *path)
+{
+    return lsm_path_hook(LSM_HOOK_CHMOD, path, 0);
+}
+
+SEC("lsm/path_chown")
+int BPF_PROG(wafio_lsm_chown, const struct path *path)
+{
+    return lsm_path_hook(LSM_HOOK_CHOWN, path, 0);
+}
+
+/* A socket the kernel makes for itself (kern) is no process's socket(). */
+SEC("lsm/socket_create")
+int BPF_PROG(wafio_lsm_socket, int family, int type, int protocol, int kern)
+{
+    if (kern)
+        return lsm_allow();
+    struct lsm_view v;
+    int pending = lsm_gate(LSM_HOOK_SOCKET, &v);
     if (!v.cand && !pending)
         return lsm_allow();
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);

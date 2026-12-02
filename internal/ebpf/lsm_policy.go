@@ -21,7 +21,12 @@ const (
 	lsmHookModuleFile = 4
 	lsmHookModuleData = 5
 	lsmHookBPF        = 6
-	lsmHooks          = 7
+	lsmHookUnlink     = 7
+	lsmHookRename     = 8
+	lsmHookChmod      = 9
+	lsmHookChown      = 10
+	lsmHookSocket     = 11
+	lsmHooks          = 12
 
 	lsmMapEntries = 1024 // max_entries of wafio_lsm_names and wafio_lsm_paths
 
@@ -74,7 +79,15 @@ var lsmEventHooks = map[string]struct {
 	"finit_module": {lsmHookModuleFile, SevCritical},
 	"init_module":  {lsmHookModuleData, SevCritical},
 	"bpf":          {lsmHookBPF, SevInfo},
+	"unlink":       {lsmHookUnlink, SevLow},
+	"rename":       {lsmHookRename, SevLow},
+	"chmod":        {lsmHookChmod, SevLow},
+	"chown":        {lsmHookChown, SevLow},
+	"socket":       {lsmHookSocket, SevInfo},
 }
+
+// lsmPathHooks are the hooks of the events that carry a filename.
+const lsmPathHooks = 1<<lsmHookExec | 1<<lsmHookOpen | 1<<lsmHookUnlink | 1<<lsmHookRename | 1<<lsmHookChmod | 1<<lsmHookChown
 
 // lsmTables is what the agent writes to the LSM maps for a policy set.
 type lsmTables struct {
@@ -94,7 +107,10 @@ type lsmTables struct {
 // by the same process: paths are the kernel's resolved paths (a symlink, a
 // relative path through the CWD of another directory), an exec of a script
 // also checks its interpreter, a sendto policy also covers sendmsg with a
-// destination.
+// destination, an openat policy also covers truncate() and mknod() and the
+// creation by O_CREAT, an unlink policy also covers rmdir(), a rename policy
+// also checks the new name, chmod and chown policies also cover fchmod() and
+// fchown().
 func compileLSMTables(policies map[uint32]*EnforcementPolicy) lsmTables {
 	t := lsmTables{Names: map[[lsmNameLen]byte]uint64{}, Paths: map[string]uint64{}}
 	ids := make([]uint32, 0, len(policies))
@@ -168,7 +184,7 @@ func lsmCompilePolicy(t *lsmTables, slot int, p *EnforcementPolicy) bool {
 		if len(paths) == 0 {
 			return false
 		}
-		hooks &= 1<<lsmHookExec | 1<<lsmHookOpen // only file events carry a filename
+		hooks &= lsmPathHooks // only file events carry a filename
 	}
 
 	if p.MatchUID != nil {
