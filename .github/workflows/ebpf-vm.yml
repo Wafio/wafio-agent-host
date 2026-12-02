@@ -2,8 +2,9 @@ name: ebpf-vm
 
 # Loads the BPF objects into real kernels (little-vm-helper VMs) so the kernel
 # verifier accepts or rejects them, then runs the packet tests and the firewall
-# lockout and Kill scenarios of internal/ebpf/integration. Dispatch only: run it
-# before a release and after a change under internal/ebpf.
+# lockout and Kill scenarios of internal/ebpf/integration; kernel-lab boots
+# distribution kernels with BPF-LSM on for the denial tests. Dispatch only: run
+# it before a release and after a change under internal/ebpf.
 #   gh workflow run ebpf-vm.yml -f all_kernels=true
 
 on:
@@ -213,3 +214,29 @@ jobs:
           # SIGTERM to sudo is relayed to the peer; no pattern kill (it would
           # match this very command line).
           sudo kill "$(cat build/vm-peer.pid)" || true
+
+  # The BPF-LSM denial tests need bpf in the kernel's LSM list. No
+  # little-vm-helper image boots with it and the action cannot set the kernel
+  # command line, so they skip above. This job boots distribution kernels with
+  # lsm=lockdown,yama,bpf in QEMU instead (scripts/kernel-lab/run.sh, the same
+  # script as on a lab host).
+  kernel-lab:
+    name: BPF-LSM in distribution kernels
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Boot the kernels
+        env:
+          ALL: ${{ inputs.all_kernels }}
+        run: |
+          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all five with all_kernels.
+          if [ "$ALL" = true ]; then scripts/kernel-lab/run.sh; else scripts/kernel-lab/run.sh debian11 debian13; fi
+      - name: Console logs
+        if: failure()
+        run: tail -n 200 build/kernel-lab/*.log || true
