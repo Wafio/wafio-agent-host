@@ -71,6 +71,8 @@ type killRoutes struct {
 	Types     map[uint32]uint32
 	OpenNames map[string]struct{}
 	KeepNames map[string]uint8
+	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
+	LSM lsmTables
 }
 
 // killCandidateOpenNames returns the path component names that make an
@@ -158,6 +160,7 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		Types:     killCandidateRoutes(pe.policies),
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
+		LSM:       compileLSMTables(pe.policies),
 	})
 }
 

@@ -32,6 +32,7 @@ const (
 	flagProtectedExePaths        = "protected-exe-paths"
 	flagProtectedReplaceDefaults = "protected-replace-defaults"
 	flagMapScale                 = "ebpf-map-scale"
+	flagLSMDeny                  = "lsm-deny"
 )
 
 var rootCmd = &cobra.Command{
@@ -66,11 +67,15 @@ func init() {
 	// eBPF runtime security tracing.
 	rootCmd.Flags().BoolVar(&cfg.TraceEnabled, "trace", false, "enable eBPF runtime security tracing")
 	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "internal/ebpf/bpf/wafio_trace.o", "path to compiled trace BPF object")
-	// BPF-LSM is gone. The flags stay accepted and do nothing, so a unit file
-	// that still passes one does not stop the agent, and with it the firewall.
+	rootCmd.Flags().BoolVar(&cfg.LSMDeny, flagLSMDeny, false,
+		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
+	// The flags of the old BPF-LSM blocklist stay accepted and do nothing, so a
+	// unit file that still passes one does not stop the agent, and with it the
+	// firewall. BPF-LSM denial now needs no flag: wafio_lsm.o next to the trace
+	// object is loaded when the kernel runs BPF-LSM.
 	for _, name := range []string{"lsm", "lsm-block-connect"} {
 		rootCmd.Flags().Bool(name, false, "")
-		if err := rootCmd.Flags().MarkDeprecated(name, "BPF-LSM was removed and the flag does nothing"); err != nil {
+		if err := rootCmd.Flags().MarkDeprecated(name, "the flag does nothing: BPF-LSM loads by itself when the kernel runs it"); err != nil {
 			panic(err)
 		}
 	}
@@ -173,6 +178,9 @@ func run(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("invalid protected-process configuration: %w", err)
 	}
 	if err := cfg.LoadMapScale(os.Getenv, flags.Changed(flagMapScale)); err != nil {
+		return err
+	}
+	if err := cfg.LoadLSMDeny(os.Getenv, flags.Changed(flagLSMDeny)); err != nil {
 		return err
 	}
 	if !cfg.EBPFEnabled && !cfg.TraceEnabled {

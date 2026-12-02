@@ -118,8 +118,12 @@ type TraceManager struct {
 	// routing callback under the engine lock: atomic, so Stop detaches it
 	// without taking that lock (policy sync already takes tm.mu through the
 	// connect blocklist). priorityNameKeys is owned by that callback.
-	priorityReader   *ringbuf.Reader
-	priorityMaps     atomic.Pointer[priorityMaps]
+	priorityReader *ringbuf.Reader
+	priorityMaps   atomic.Pointer[priorityMaps]
+	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached;
+	// lsmState is the LSMState* value Status reports.
+	lsm              atomic.Pointer[lsmMaps]
+	lsmState         string
 	priorityNameKeys map[uint64]struct{}
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
@@ -393,6 +397,9 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.openPendingMap = coll.Maps[traceMapOpenPending]
 	tm.armOpenResult()
 
+	// BPF-LSM denial, before the first kill-route write fills its tables.
+	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
+
 	// Kill-candidate priority ring: read by its own goroutine, so a
 	// backlog on the shared ring never delays a kill candidate. Routes follow
 	// the policy set from here on.
@@ -493,6 +500,7 @@ func (tm *TraceManager) Stop() error {
 	tm.wg.Wait()
 
 	tm.closeLinks()
+	tm.stopLSM()
 
 	if tm.coll != nil {
 		tm.coll.Close()
@@ -832,6 +840,9 @@ func (tm *TraceManager) Status() TraceStatus {
 		OpenResult:             tm.openResultArmed,
 	}
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
+	s.LSMState = tm.lsmState
+	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled = tm.lsmStatus()
+	s.LSMPolicies = len(s.LSMPolicyIDs)
 	for _, n := range tm.readShedCounters() {
 		s.KernelEventsShed += n
 	}

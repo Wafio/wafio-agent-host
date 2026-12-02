@@ -122,6 +122,58 @@ before 5.11 charge BPF maps to the memlock limit). `CAP_KILL` is for enforcement
 across users. `CAP_SYS_PTRACE` lets the agent read `/proc/<pid>/exe` of root
 daemons to protect them; without it only PID 1 and the agent are protected.
 
+### Kill with BPF-LSM
+
+Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
+in `/sys/kernel/security/lsm`), a
+Kill policy also fails the operation with `EPERM` before it takes effect: an
+exec, an open, a connect or a send to an IPv4 address, a module load or a
+`bpf()` call. The kill still follows. A policy goes into the kernel only when
+the kernel can match it exactly: process names as whole names, absolute path
+prefixes, a user, one IPv4 address, up to 8 ports, and a minimum severity no
+higher than the lowest severity of the event. A policy on event types and
+severity alone denies through the SIGKILL its kernel rule sends. Every other
+Kill policy, and every Kill on a kernel without BPF-LSM, kills without denying.
+A policy denies only while the trace configuration exports its event, never
+for kernel threads, PID 1, the agent or a protected process.
+
+The denial reaches a little further than the kill, on purpose, to close ways
+around a policy: paths are the ones the kernel resolved, an exec of a script
+also checks its interpreter, an `execve` policy also covers `execveat`, and a
+`sendto` policy also covers `sendmsg` with a destination and an `AF_UNSPEC`
+destination. A protected process is recognised by the kernel's protected set
+only, which can lag a new process by up to 5 seconds.
+
+- An open with `O_CREAT` has created the empty file before the denial; an
+  `O_TRUNC` open is denied before the truncation.
+Turn it on and off with the agent itself, as root:
+
+```sh
+wafio-host-agent lsm status    # kernel LSM list, GRUB setting, WAFIO_LSM_DENY
+wafio-host-agent lsm enable    # adds bpf to the kernel's LSM list at boot when missing, sets WAFIO_LSM_DENY=1
+wafio-host-agent lsm disable   # sets WAFIO_LSM_DENY=0, removes the GRUB setting
+```
+
+`enable` writes `/etc/default/grub.d/99-wafio-bpf-lsm.cfg` with the list the
+kernel runs now plus `bpf` (`lsm=` replaces the whole list, so AppArmor and the
+others stay) and runs `update-grub`; reboot afterwards. A kernel that already
+runs BPF-LSM needs only an agent restart. Hosts that do not boot through a
+Debian or Ubuntu GRUB configuration get the `lsm=` value to set by hand.
+`disable` followed by `systemctl restart wafio-host-agent` stops the denial at
+once, without a reboot. The setting itself is `--lsm-deny` or
+`WAFIO_LSM_DENY` in `/etc/wafio/host-agent.env`.
+
+- Exec and open need kernel 5.11 or later (`bpf_d_path`); the other hooks load
+  from 5.10.
+- Ubuntu and Debian 11 kernels leave `bpf` out of the list by default; Debian 12
+  and 13 kernels include it.
+- The trace status reports `lsm_state` (`active`, `off` when the kernel could
+  but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
+  policies that deny in the kernel), `lsm_denied` (operations they denied) and
+  `lsm_denied_killed` (operations denied because SIGKILL was already pending).
+  The dashboard shows them as Kill blocking on the host's Agent tab and as
+  "Blocks, then kills" or "Kills only" next to each Kill policy.
+
 ### Protected processes
 
 Kill policies never terminate a protected process. The built-in set is `sshd`

@@ -1,0 +1,294 @@
+//go:build linux
+
+package ebpf
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+)
+
+// lsmObjectName is the BPF-LSM object, shipped next to wafio_trace.o.
+const lsmObjectName = "wafio_lsm.o"
+
+const (
+	lsmMapCtl   = "wafio_lsm_ctl"
+	lsmMapSlots = "wafio_lsm_slots"
+	lsmMapNames = "wafio_lsm_names"
+	lsmMapPaths = "wafio_lsm_paths"
+	lsmMapStats = "wafio_lsm_stats"
+)
+
+// lsmPrograms are the programs of wafio_lsm.o. Each is optional: a kernel that
+// refuses one (bpf_d_path in exec and open needs 5.11) keeps the others.
+var lsmPrograms = []string{
+	"wafio_lsm_exec", "wafio_lsm_open", "wafio_lsm_connect", "wafio_lsm_send",
+	"wafio_lsm_module_file", "wafio_lsm_module_data", "wafio_lsm_bpf",
+}
+
+// lsmMaps is the loaded LSM object.
+type lsmMaps struct {
+	coll     *ebpf.Collection
+	links    []link.Link
+	attached []string // program names, in the order of links
+	ctl      *ebpf.Map
+	slots    *ebpf.Map
+	names    *ebpf.Map
+	paths    *ebpf.Map
+	stats    *ebpf.Map
+
+	mu       sync.Mutex // one writer at a time; guards the fields below
+	names0   map[[lsmNameLen]byte]struct{}
+	paths0   map[string]struct{}
+	last     *lsmTables // last written, nil before the first write
+	policies []uint32   // Kill policies with a hook whose program is attached
+}
+
+// lsmQuiesce is how long writeLSM waits between switching policy matching off
+// and rewriting the tables, so a hook that read the old control has finished.
+// shortcut: a hook preempted for longer can pair the old control with new
+// tables; add a generation number to the control and slots if that is seen.
+const lsmQuiesce = 20 * time.Millisecond
+
+// lsmProgramHook is the hook index of each program.
+var lsmProgramHook = map[string]int{
+	"wafio_lsm_exec": lsmHookExec, "wafio_lsm_open": lsmHookOpen, "wafio_lsm_connect": lsmHookConnect,
+	"wafio_lsm_send": lsmHookSend, "wafio_lsm_module_file": lsmHookModuleFile,
+	"wafio_lsm_module_data": lsmHookModuleData, "wafio_lsm_bpf": lsmHookBPF,
+}
+
+// startLSM attaches wafio_lsm.o when the kernel runs BPF-LSM. A failure is
+// logged and reported in the status, never returned: Kill then only kills.
+// Called by Start with tm.mu held, before the kill routes are first written.
+func (tm *TraceManager) startLSM(protected, traceConfig *ebpf.Map) {
+	plan := planLSM(kernelLSMListPath)
+	if !tm.cfg.LSMDeny {
+		tm.lsmState = plan.State
+		if plan.Attach {
+			tm.lsmState = LSMStateOff
+		}
+		return
+	}
+	if plan.Note != "" {
+		tm.log.Print(plan.Note)
+	}
+	tm.lsmState = plan.State
+	if !plan.Attach {
+		return
+	}
+	path := filepath.Join(filepath.Dir(tm.cfg.ObjectPath), lsmObjectName)
+	if _, err := os.Stat(path); err != nil {
+		tm.lsmState = LSMStateMissing
+		tm.log.Printf("BPF-LSM object %s not found (%v): Kill policies kill but do not deny the operation", path, err)
+		return
+	}
+	l, err := loadLSM(path, protected, traceConfig, tm.log.Printf)
+	if err != nil {
+		tm.lsmState = LSMStateFailed
+		tm.log.Printf("BPF-LSM not attached: %v: Kill policies kill but do not deny the operation", err)
+		return
+	}
+	tm.lsm.Store(l)
+	tm.log.Printf("BPF-LSM attached (%s, state %s): Kill policies deny the operation before the kill", strings.Join(l.attached, ", "), plan.State)
+}
+
+// loadLSM loads the object at path with the trace object's protected set and
+// configuration and attaches every program the kernel accepts.
+func loadLSM(path string, protected, traceConfig *ebpf.Map, logf func(string, ...any)) (*lsmMaps, error) {
+	if protected == nil || traceConfig == nil {
+		return nil, errors.New("the trace object has no protected-process or config map, which the LSM programs need")
+	}
+	spec, err := ebpf.LoadCollectionSpec(path)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", path, err)
+	}
+	ms := spec.Maps[traceMapProtected]
+	if ms == nil {
+		return nil, fmt.Errorf("%s has no %s map", path, traceMapProtected)
+	}
+	ms.MaxEntries = protected.MaxEntries()
+	opts := ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{traceMapProtected: protected, traceMapConfig: traceConfig}}
+	coll, dropped, err := createDroppingOptional(spec.Programs, lsmPrograms,
+		func() (*ebpf.Collection, error) { return ebpf.NewCollectionWithOptions(spec, opts) })
+	if err != nil {
+		return nil, fmt.Errorf("create LSM collection: %w", err)
+	}
+	for name, why := range dropped {
+		logf("BPF-LSM program %s not loaded: %v", name, why)
+	}
+	l := &lsmMaps{
+		coll:   coll,
+		ctl:    coll.Maps[lsmMapCtl],
+		slots:  coll.Maps[lsmMapSlots],
+		names:  coll.Maps[lsmMapNames],
+		paths:  coll.Maps[lsmMapPaths],
+		stats:  coll.Maps[lsmMapStats],
+		names0: map[[lsmNameLen]byte]struct{}{},
+		paths0: map[string]struct{}{},
+	}
+	if l.ctl == nil || l.slots == nil || l.names == nil || l.paths == nil || l.stats == nil {
+		coll.Close()
+		return nil, fmt.Errorf("%s lacks an LSM map", path)
+	}
+	for _, name := range lsmPrograms {
+		prog := coll.Programs[name]
+		if prog == nil {
+			continue
+		}
+		lk, err := link.AttachLSM(link.LSMOptions{Program: prog})
+		if err != nil {
+			logf("BPF-LSM program %s not attached: %v", name, err)
+			continue
+		}
+		l.links = append(l.links, lk)
+		l.attached = append(l.attached, name)
+	}
+	if len(l.links) == 0 {
+		l.close()
+		return nil, errors.New("no LSM program attached")
+	}
+	return l, nil
+}
+
+func (l *lsmMaps) close() {
+	for _, lk := range l.links {
+		_ = lk.Close() // detach; the kernel drops the link with its fd
+	}
+	l.links = nil
+	l.coll.Close()
+}
+
+// stopLSM detaches the LSM programs. Called by Stop with tm.mu held.
+func (tm *TraceManager) stopLSM() {
+	tm.lsmState = ""
+	if l := tm.lsm.Swap(nil); l != nil {
+		l.mu.Lock()
+		l.close()
+		l.mu.Unlock()
+	}
+}
+
+// writeLSM writes the tables of a policy set. Policy matching is off while the
+// slots, names and paths change, so a slot never pairs with another policy's
+// entries; pending-SIGKILL denial stays on. A failed write leaves matching off
+// and is logged: Kill then only kills.
+func (tm *TraceManager) writeLSM(t lsmTables) {
+	l := tm.lsm.Load()
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.links == nil || (l.last != nil && lsmTablesEqual(*l.last, t)) {
+		return // stopped, or nothing changed
+	}
+	l.last = nil
+	// Off: no slot applies and every slot would need every condition, so a
+	// hook that reads half of this and half of another control only loses
+	// candidates. Pending-SIGKILL denial stays on.
+	off := lsmCtl{AgentPID: agentPID(), NeedName: ^uint64(0), NeedPath: ^uint64(0), NeedExtra: ^uint64(0)}
+	if t.Enabled {
+		off.Enabled = 1
+	}
+	if err := l.ctl.Update(uint32(0), off, ebpf.UpdateAny); err != nil {
+		tm.log.Printf("BPF-LSM: write control: %v", err)
+		return
+	}
+	time.Sleep(lsmQuiesce)
+	if err := l.writeTables(t); err != nil {
+		tm.log.Printf("BPF-LSM: %v: no Kill policy denies until the next policy change", err)
+		return
+	}
+	ctl := t.Ctl
+	ctl.Enabled, ctl.AgentPID = off.Enabled, off.AgentPID
+	if err := l.ctl.Update(uint32(0), ctl, ebpf.UpdateAny); err != nil {
+		tm.log.Printf("BPF-LSM: write control: %v", err)
+		return
+	}
+	l.last = &t
+	var attached uint64
+	for _, name := range l.attached {
+		attached |= 1 << lsmProgramHook[name]
+	}
+	var active []uint32
+	for slot, id := range t.Policies {
+		for h := 0; h < lsmHooks; h++ {
+			if attached&(1<<h) != 0 && t.Ctl.HookMask[h]&(1<<slot) != 0 {
+				active = append(active, id)
+				break
+			}
+		}
+	}
+	if !slices.Equal(l.policies, active) {
+		l.policies = active
+		tm.log.Printf("BPF-LSM: %d Kill policies deny in the kernel: %v", len(active), active)
+	}
+}
+
+func lsmTablesEqual(a, b lsmTables) bool {
+	return a.Enabled == b.Enabled && a.Ctl == b.Ctl && a.Slots == b.Slots &&
+		maps.Equal(a.Names, b.Names) && maps.Equal(a.Paths, b.Paths)
+}
+
+// writeTables replaces slots, names and paths. Called with l.mu held.
+func (l *lsmMaps) writeTables(t lsmTables) error {
+	for i := range t.Slots {
+		if err := l.slots.Update(u32FromInt(i), t.Slots[i], ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("write slot %d: %w", i, err)
+		}
+	}
+	for k := range l.names0 {
+		if _, keep := t.Names[k]; keep {
+			continue
+		}
+		if err := l.names.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return fmt.Errorf("remove name: %w", err)
+		}
+		delete(l.names0, k)
+	}
+	for k, mask := range t.Names {
+		if err := l.names.Update(k, mask, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("write name: %w", err)
+		}
+		l.names0[k] = struct{}{}
+	}
+	for p := range l.paths0 {
+		if _, keep := t.Paths[p]; keep {
+			continue
+		}
+		if err := l.paths.Delete(lsmPathKeyOf(p)); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return fmt.Errorf("remove path: %w", err)
+		}
+		delete(l.paths0, p)
+	}
+	for p, mask := range t.Paths {
+		if err := l.paths.Update(lsmPathKeyOf(p), mask, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("write path: %w", err)
+		}
+		l.paths0[p] = struct{}{}
+	}
+	return nil
+}
+
+// lsmStatus is the LSM part of the trace status: the Kill policies that deny,
+// operations they denied, and operations denied for a pending SIGKILL (a kernel
+// rule's, or any other sender's: the process was dying anyway).
+func (tm *TraceManager) lsmStatus() (policies []uint32, denied, deniedKilled uint64) {
+	l := tm.lsm.Load()
+	if l == nil {
+		return nil, 0, 0
+	}
+	l.mu.Lock()
+	policies = slices.Clone(l.policies)
+	l.mu.Unlock()
+	return policies, sumPerCPU(l.stats, 0), sumPerCPU(l.stats, 1)
+}

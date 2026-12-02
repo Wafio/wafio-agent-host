@@ -1,0 +1,437 @@
+//go:build linux
+
+package ebpf
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"unsafe"
+
+	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
+)
+
+// newLSMProtectedMap stands in for the trace object's protected set.
+func newLSMProtectedMap(t *testing.T) *cebpf.Map {
+	t.Helper()
+	m, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: maxProtectedTGIDs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}
+
+// newLSMTraceConfig stands in for the trace object's config, set to cfg.
+func newLSMTraceConfig(t *testing.T, cfg TraceConfigBPF) *cebpf.Map {
+	t.Helper()
+	m, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Array, KeySize: 4, ValueSize: 32, MaxEntries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.Update(uint32(0), cfg, cebpf.UpdateAny); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+var lsmTraceAll = TraceConfigBPF{Enabled: 1, EventMaskLo: ^uint32(0)}
+
+// The LSM object loads on the running kernel. From 5.11 every program must
+// load; before, the exec and open programs may be dropped (bpf_d_path).
+func TestBPFLSMObjectLoads(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" {
+		t.Skip("set WAFIO_TEST_BPF_DIR to the compiled objects (needs root)")
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := cebpf.LoadCollectionSpec(filepath.Join(dir, lsmObjectName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := cebpf.CollectionOptions{MapReplacements: map[string]*cebpf.Map{
+		traceMapProtected: newLSMProtectedMap(t), traceMapConfig: newLSMTraceConfig(t, lsmTraceAll)}}
+	coll, dropped, err := createDroppingOptional(spec.Programs, lsmPrograms,
+		func() (*cebpf.Collection, error) { return cebpf.NewCollectionWithOptions(spec, opts) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coll.Close()
+	var u unix.Utsname
+	_ = unix.Uname(&u)
+	release := unix.ByteSliceToString(u.Release[:])
+	for name, why := range dropped {
+		t.Logf("%s dropped on %s: %v", name, release, why)
+	}
+	if kernelAtLeast(release, 5, 11) && len(dropped) > 0 {
+		t.Fatalf("%d programs dropped on %s", len(dropped), release)
+	}
+	if len(coll.Programs) == 0 {
+		t.Fatal("no program loaded")
+	}
+}
+
+func kernelAtLeast(release string, major, minor int) bool {
+	parts := strings.SplitN(release, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	ma, _ := strconv.Atoi(parts[0])
+	mi, _ := strconv.Atoi(strings.TrimFunc(parts[1], func(r rune) bool { return r < '0' || r > '9' }))
+	return ma > major || (ma == major && mi >= minor)
+}
+
+const lsmHelperEnv = "WAFIO_TEST_LSM_HELPER"
+
+// A Kill policy denies the operation it names, for another process, and only
+// that one: open under a path prefix, connect to an address and port, exec
+// by basename, bpf() by process name. A protected process and an empty policy
+// set are never denied. Needs root, the objects and bpf in the kernel's LSM
+// list.
+func TestKernelLSMDenies(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	data, err := os.ReadFile(kernelLSMListPath)
+	if err != nil || !slices.Contains(parseKernelLSMList(string(data)), "bpf") {
+		t.Skipf("bpf is not in the kernel's LSM list (%q, %v): boot with lsm=...,bpf", data, err)
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	protected := newLSMProtectedMap(t)
+	traceConfig := newLSMTraceConfig(t, lsmTraceAll)
+	l, err := loadLSM(filepath.Join(dir, lsmObjectName), protected, traceConfig, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
+	tm.lsm.Store(l)
+	t.Cleanup(tm.stopLSM)
+	// 5.10 refuses bpf_d_path in exec and open: those ops are not denied there.
+	t.Logf("attached: %v", l.attached)
+	hooked := func(op string) bool {
+		kind, _, _ := strings.Cut(op, " ")
+		return slices.Contains(l.attached, "wafio_lsm_"+kind)
+	}
+
+	tmp := t.TempDir()
+	deny, allow := filepath.Join(tmp, "deny", "secret"), filepath.Join(tmp, "allow", "ok")
+	for _, f := range []string{deny, allow} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	body, err := os.ReadFile(trueBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denyExe, allowExe := filepath.Join(tmp, "lsm-deny-exe"), filepath.Join(tmp, "lsm-allow-exe")
+	for _, f := range []string{denyExe, allowExe} {
+		if err := os.WriteFile(f, body, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ports []string
+	for range 2 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		ports = append(ports, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	}
+
+	tm.writeLSM(compileLSMTables(map[uint32]*EnforcementPolicy{
+		1: lsmKill(1, EnforcementPolicy{EventTypes: []string{"openat"}, MatchFilename: filepath.Join(tmp, "deny") + "/"}),
+		2: lsmKill(2, EnforcementPolicy{EventTypes: []string{"connect"}, MatchDestIP: "127.0.0.1", MatchDestPort: ports[0]}),
+		3: lsmKill(3, EnforcementPolicy{EventTypes: []string{"execve"}, MatchComm: "lsm-deny-exe", MatchCommMode: CommMatchExact}),
+		4: lsmKill(4, EnforcementPolicy{EventTypes: []string{"bpf"}, MatchComm: "lsm-bpf-deny"}),
+	}))
+	wantActive := 0
+	for _, name := range []string{"wafio_lsm_open", "wafio_lsm_connect", "wafio_lsm_exec", "wafio_lsm_bpf"} {
+		if slices.Contains(l.attached, name) {
+			wantActive++
+		}
+	}
+	if p, _, _ := tm.lsmStatus(); len(p) != wantActive {
+		t.Fatalf("policies %v deny, want %d (attached %v)", p, wantActive, l.attached)
+	}
+	ops := []string{
+		"open " + deny, "open " + allow,
+		"connect 127.0.0.1:" + ports[0], "connect 127.0.0.1:" + ports[1],
+		"exec " + denyExe, "exec " + allowExe,
+		"bpf lsm-bpf-deny", "bpf lsm-bpf-allow",
+	}
+	check := func(name string, got []string, denied func(i int) bool) {
+		t.Helper()
+		for i, op := range ops {
+			if want := denied(i); (got[i] == "EPERM") != want {
+				t.Errorf("%s: %s = %s, denied want %t", name, op, got[i], want)
+			}
+		}
+	}
+	want := 0
+	for i, op := range ops {
+		if i%2 == 0 && hooked(op) {
+			want++
+		}
+	}
+	check("policies", runLSMHelper(t, ops, nil), func(i int) bool { return i%2 == 0 && hooked(ops[i]) })
+	if _, n, _ := tm.lsmStatus(); n != uint64(want) {
+		t.Errorf("lsm_denied = %d, want %d", n, want)
+	}
+	// An event the trace configuration drops is never killed: not denied either.
+	for name, cfg := range map[string]TraceConfigBPF{
+		"tracing off":     {EventMaskLo: ^uint32(0)},
+		"severity above":  {Enabled: 1, EventMaskLo: ^uint32(0), MinSeverity: SevLow},
+		"no event chosen": {Enabled: 1},
+	} {
+		if err := traceConfig.Update(uint32(0), cfg, cebpf.UpdateAny); err != nil {
+			t.Fatal(err)
+		}
+		check(name, runLSMHelper(t, ops, nil), func(int) bool { return false })
+	}
+	if err := traceConfig.Update(uint32(0), lsmTraceAll, cebpf.UpdateAny); err != nil {
+		t.Fatal(err)
+	}
+	// The exec runs in a forked child, which is not protected (the trace
+	// object, not loaded here, would have it inherit the entry).
+	check("protected", runLSMHelper(t, ops, protected), func(i int) bool { return i == 4 && hooked(ops[i]) })
+	tm.writeLSM(compileLSMTables(nil))
+	check("no policies", runLSMHelper(t, ops, nil), func(int) bool { return false })
+}
+
+// runLSMHelper runs ops in a child (TestLSMHelper) and returns one result per
+// op. With protected set, the child is put in the protected set first.
+func runLSMHelper(t *testing.T, ops []string, protected *cebpf.Map) []string {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLSMHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), lsmHelperEnv+"="+strings.Join(ops, "\n"))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	if protected != nil {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticks, err := parseProcStatStartTicks(stat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid := u32FromInt(cmd.Process.Pid)
+		if err := protected.Update(pid, ticks, cebpf.UpdateAny); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = protected.Delete(pid) }()
+	}
+	if _, err := io.WriteString(stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	results := map[string]string{}
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		if op, res, ok := strings.Cut(sc.Text(), "\t"); ok {
+			results[op] = res
+		}
+	}
+	out := make([]string, len(ops))
+	for i, op := range ops {
+		if out[i] = results[op]; out[i] == "" {
+			t.Fatalf("no result for %q", op)
+		}
+	}
+	return out
+}
+
+// TestLSMHelper is the child of TestKernelLSMDenies, not a test of its own: it
+// waits for the go-ahead, runs each op and prints "op<TAB>ok" or the errno.
+func TestLSMHelper(t *testing.T) {
+	spec := os.Getenv(lsmHelperEnv)
+	if spec == "" {
+		t.Skip("runs as the child of TestKernelLSMDenies")
+	}
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range strings.Split(spec, "\n") {
+		kind, arg, _ := strings.Cut(op, " ")
+		var err error
+		switch kind {
+		case "open":
+			var f *os.File
+			if f, err = os.Open(arg); err == nil {
+				_ = f.Close()
+			}
+		case "connect":
+			var c net.Conn
+			if c, err = net.Dial("tcp", arg); err == nil {
+				_ = c.Close()
+			}
+		case "exec":
+			var exit *exec.ExitError
+			if err = exec.Command(arg).Run(); errors.As(err, &exit) {
+				err = nil // it ran
+			}
+		case "bpf":
+			err = lsmHelperBPF(arg)
+		case "truncate":
+			var f *os.File
+			if f, err = os.OpenFile(arg, os.O_WRONLY|os.O_TRUNC, 0); err == nil {
+				_ = f.Close()
+			}
+		case "bpfmap":
+			var m *cebpf.Map
+			if m, err = cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1}); err == nil {
+				_ = m.Close()
+			}
+		}
+		res := "ok"
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			res = unix.ErrnoName(errno)
+		} else if err != nil {
+			res = err.Error()
+		}
+		fmt.Printf("%s\t%s\n", op, res)
+	}
+}
+
+// lsmHelperBPF calls bpf(BPF_PROG_GET_NEXT_ID) from a thread named name.
+func lsmHelperBPF(name string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	b := append([]byte(name), 0)
+	if err := unix.Prctl(unix.PR_SET_NAME, uintptr(unsafe.Pointer(&b[0])), 0, 0, 0); err != nil {
+		return err
+	}
+	var attr [16]byte
+	_, _, errno := unix.Syscall(unix.SYS_BPF, uintptr(unix.BPF_PROG_GET_NEXT_ID), uintptr(unsafe.Pointer(&attr[0])), unsafe.Sizeof(attr))
+	if errno == unix.EPERM {
+		return errno
+	}
+	return nil // ENOENT or an id: not denied
+}
+
+// The whole agent path: the trace manager loads wafio_lsm.o next to
+// wafio_trace.o, a Kill policy matched in userspace denies the open before it
+// truncates the file (the kill alone comes after), and a kernel Kill rule
+// (SIGKILL sent at syscall entry) denies the operation it was sent for.
+func TestKernelLSMDeniesBeforeKill(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 || os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
+		t.Skip("kills every bpf() caller for a moment: set WAFIO_EBPF_VM_SCENARIOS=1 as root inside a disposable VM, with WAFIO_TEST_BPF_DIR")
+	}
+	data, err := os.ReadFile(kernelLSMListPath)
+	if err != nil || !slices.Contains(parseKernelLSMList(string(data)), "bpf") {
+		t.Skipf("bpf is not in the kernel's LSM list (%q, %v): boot with lsm=...,bpf", data, err)
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	tm := NewTraceManager(TraceManagerConfig{ObjectPath: filepath.Join(dir, "wafio_trace.o"), LSMDeny: true}, log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := tm.Start(ctx); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tm.ReplacePolicies(nil)
+		cancel()
+		_ = tm.Stop()
+	})
+	if st := tm.Status(); st.LSMState != LSMStateActive {
+		t.Fatalf("lsm_state = %q, want %q", st.LSMState, LSMStateActive)
+	}
+	if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat", "bpf"}, MinSeverity: "info", FilterSelf: true}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "lsm-e2e")
+	self, err := os.ReadFile("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, self, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(op string) string {
+		cmd := exec.Command(bin, "-test.run=^TestLSMHelper$", "-test.count=1")
+		cmd.Env = append(os.Environ(), lsmHelperEnv+"="+op)
+		cmd.Stdin = strings.NewReader("go\n")
+		out, err := cmd.Output()
+		return fmt.Sprintf("%v %s", err, strings.TrimSpace(string(out)))
+	}
+
+	// Matched in userspace: comm and path, so the LSM slot does the denying.
+	if !slices.Contains(tm.lsm.Load().attached, "wafio_lsm_open") {
+		t.Log("wafio_lsm_open not attached on this kernel (bpf_d_path): open case skipped")
+	} else {
+		victim := filepath.Join(tmp, "victim")
+		if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: "lsm e2e", Enabled: true, Action: "kill",
+			EventTypes: []string{"openat"}, MatchComm: "lsm-e2e", MatchCommMode: CommMatchExact, MatchFilename: victim}}); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("truncate: %s", run("truncate "+victim))
+		if b, err := os.ReadFile(victim); err != nil || string(b) != "keep" {
+			t.Errorf("the file the policy names was truncated: %q, %v", b, err)
+		}
+		if st := tm.Status(); st.LSMPolicies != 1 || st.LSMDenied == 0 {
+			t.Errorf("lsm_policies = %d, lsm_denied = %d", st.LSMPolicies, st.LSMDenied)
+		}
+	}
+
+	// A kernel rule (event type and severity only): bpf(BPF_MAP_CREATE) is
+	// MEDIUM, above the floor of bpf, so no slot; the pending SIGKILL denies.
+	l := tm.lsm.Load()
+	before := sumPerCPU(l.stats, 1)
+	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 2, Name: "lsm e2e kernel", Enabled: true, Action: "kill",
+		EventTypes: []string{"bpf"}, MinSeverity: "medium", KernelEnforce: true, KillAcknowledged: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if res := run("bpfmap x"); !strings.Contains(res, "killed") {
+		t.Errorf("bpfmap child: %s, want killed", res)
+	}
+	if after := sumPerCPU(l.stats, 1); after <= before {
+		t.Errorf("pending-SIGKILL denials %d -> %d, want an increase", before, after)
+	}
+}
