@@ -184,6 +184,43 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
+### Correlation chains that kill
+
+A correlation chain of the project set to kill (dashboard: Correlation chains,
+"Kill on completion") runs on the agent as well as at ingest. The control plane
+sends the agent its enabled kill chains (Hello feature `correlation_enforcement`,
+command `trace:correlation`; older agents never get them). The agent feeds its
+own events to the same engine as ingest:
+
+- The event that completes a chain gets its process killed, through the same
+  path as a Kill policy: the protected set is checked first, then a verified
+  pidfd SIGKILL. The enforcement log names the chain (mode `correlation`).
+- The agent classifies each event as ingest does before correlating (paths,
+  lineage, the detection rules its forward filter holds) and leaves out the
+  events ingest suppresses. Fields the agent adds only when it sends an event
+  (container details) are missing at that point, so a detection rule on them
+  does not apply on the agent.
+- When a chain reaches its last stage but one and Kill blocking is on, the
+  agent arms the last step in BPF-LSM for the process or the cgroup, until the
+  stage's window (counted from the event) ends: an exec, a connect or send
+  (only to a public address when the stage names `dest_scope` public), an open
+  and so on fail with `EPERM`. The arm goes when the chain restarts, moves on
+  or completes, and when the kill chains change. A last stage the kernel cannot
+  hold to its meaning (a filename or address condition, the process name of a
+  cgroup chain) is not armed, nor is a protected process or the root cgroup;
+  the kill on completion still applies.
+- An arm reaches the last step only after the agent has read the event before
+  it, usually within milliseconds.
+- A process entity correlates one process (its PID and start time): a shell
+  that runs each command in a child does not complete such a chain, and the
+  arm holds that one process only. Use the cgroup entity for a service.
+- A project has at most 64 enabled chains set to kill, each at most 16 KiB as
+  sent to the agents; the control plane refuses a save past either limit. An
+  agent leaves out a chain it cannot read and runs the others.
+
+The trace status reports `correlation_rules`, `correlation_kills`,
+`correlation_arms` and `lsm_denied_armed`.
+
 ### Protected processes
 
 Kill policies never terminate a protected process. The built-in set is `sshd`

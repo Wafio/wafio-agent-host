@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // TraceManager stub for non-Linux platforms.
@@ -46,4 +48,6 @@ func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry   { retur
 func (tm *TraceManager) DrainEnforcementLog(_ int) []EnforcementLogEntry { return nil }
 func (tm *TraceManager) ClearEnforcementLog()                            {}
 
-func (tm *TraceManager) ReplacePolicies(_ []EnforcementPolicy) error { return ErrTraceNotSupported }
+func (tm *TraceManager) ReplacePolicies(_ []EnforcementPolicy) error          { return ErrTraceNotSupported }
+func (tm *TraceManager) SetCorrelationRules(_ []*tracefilter.CorrelationRule) {}
+func (tm *TraceManager) SetCorrelationClassifier(_ CorrelationClassifier)     {}

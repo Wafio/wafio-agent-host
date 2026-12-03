@@ -1,0 +1,98 @@
+//go:build linux
+
+package ebpf
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
+)
+
+// SetCorrelationRules replaces the kill chains the agent runs on its events
+// (none: nil or empty). The same rules again change nothing; other rules
+// start the chain state over and take every arm away.
+func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule) {
+	digest, _ := json.Marshal(rules)
+	tm.correlationMu.Lock()
+	defer tm.correlationMu.Unlock()
+	if string(digest) == tm.correlationDigest {
+		return
+	}
+	tm.correlationDigest = string(digest)
+	var engine *tracefilter.CorrelationEngine
+	if len(rules) > 0 {
+		engine = tracefilter.NewCorrelationEngine(rules...)
+	}
+	tm.correlation.Store(engine)
+	tm.correlationRules.Store(int32(len(rules)))
+	tm.correlationKills.Store(len(rules) > 0)
+	tm.clearLSMArms()
+	tm.refreshLSMEnabled()
+	tm.log.Printf("correlation enforcement: %d kill chains", len(rules))
+}
+
+// SetCorrelationClassifier sets how an event is classified before the kill
+// chains see it (nil: the raw view, nothing suppressed).
+func (tm *TraceManager) SetCorrelationClassifier(fn CorrelationClassifier) {
+	if fn == nil {
+		tm.correlationView.Store(nil)
+		return
+	}
+	tm.correlationView.Store(&fn)
+}
+
+// correlate runs the kill chains on evt: a completed chain kills its process
+// through the userspace kill path (protected-process guard, verified pidfd);
+// a chain one step from completion arms that step in BPF-LSM.
+func (tm *TraceManager) correlate(evt *TraceEvent) {
+	engine := tm.correlation.Load()
+	if engine == nil {
+		return
+	}
+	ev := correlationEventOf(evt)
+	if !anyStageMatches(engine.Rules(), ev) {
+		return
+	}
+	if view := tm.correlationView.Load(); view != nil {
+		var suppressed, ok bool
+		if ev, suppressed, ok = (*view)(evt); !ok || suppressed {
+			return // ingest drops it before correlating
+		}
+	}
+	applyCorrelation(evt, ev, engine, correlationEffects{
+		kill: func(evt *TraceEvent, label string) {
+			evt.Action, evt.ActionName, evt.PolicyID = ActionKill, actionName(ActionKill), 0
+			tm.policyEngine.RecordCorrelationKill(label, *evt)
+			tm.correlationKilled.Add(1)
+			tm.userspaceKill(evt, 0)
+		},
+		arm: func(evt *TraceEvent, a lsmArmSpec, ruleID string) {
+			if tm.lsm.Load() == nil {
+				return // no BPF-LSM: the chain still kills when it completes
+			}
+			// A protected process is never killed, so its steps are never
+			// denied either (the kernel exempts it only while the protected
+			// set holds it).
+			if a.Key.TGID != 0 && tm.protected.protectedPIDReason(tm.proc(), evt.PID, os.Getpid(), evt.Comm) != "" {
+				return
+			}
+			// The window runs from the event, not from when the agent read it.
+			a.Within -= time.Since(time.Unix(0, evt.TimestampNs))
+			if a.Within <= 0 {
+				return
+			}
+			if err := tm.armLSM(a, ruleID); err != nil {
+				tm.log.Printf("correlation chain %s: arm of its last step failed: %v", ruleID, err)
+				return
+			}
+			tm.correlationArmed.Add(1)
+		},
+		disarm: func(key lsmArmKey, ruleID string) {
+			if err := tm.disarmLSM(key, ruleID); err != nil {
+				tm.log.Printf("correlation chain %s: removing an arm failed: %v", ruleID, err)
+			}
+		},
+	})
+}

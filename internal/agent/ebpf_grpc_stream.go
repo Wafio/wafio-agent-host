@@ -478,6 +478,9 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 	case tracefilter.TraceForwardFilterCommandID:
 		forward.handle(bundle.GetBundleJson()) // not acked: batches report the digest
 		return nil
+	case tracefilter.CorrelationEnforcementCommandID:
+		applyCorrelationEnforcement(bundle.GetBundleJson()) // not acked: the trace status reports the chains held
+		return nil
 	case "ebpf:telemetry:receipt":
 		var receipt struct {
 			BatchID         string `json:"batch_id"`

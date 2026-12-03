@@ -9,6 +9,7 @@ mount -t bpf bpf /sys/fs/bpf 2>/dev/null
 mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
 mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
 ip link set lo up
 ulimit -n 65536
 echo "LAB-BEGIN kernel=$(uname -r) lsm=$(cat /sys/kernel/security/lsm 2>&1)"

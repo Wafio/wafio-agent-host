@@ -756,6 +756,22 @@ func (pe *PolicyEngine) ClearEnforcementLog() {
 	pe.enforcementLog = nil
 }
 
+// RecordCorrelationKill appends the enforcement entry of a correlation chain
+// that kills evt's process (policy 0, mode correlation); the kill's outcome
+// lands on it through RecordSignalOutcome(0, ...).
+func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent) {
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.enforcementLog = append(pe.enforcementLog, EnforcementLogEntry{
+		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
+		Action: "kill", Mode: "correlation", Event: evt,
+	})
+	if len(pe.enforcementLog) > pe.maxLogEntries {
+		pe.droppedLogEntries += u64FromInt(len(pe.enforcementLog) - pe.maxLogEntries)
+		pe.enforcementLog = pe.enforcementLog[len(pe.enforcementLog)-pe.maxLogEntries:]
+	}
+}
+
 // RecordSignalOutcome records helper acceptance, never proof of process exit.
 func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err error) {
 	pe.mu.Lock()

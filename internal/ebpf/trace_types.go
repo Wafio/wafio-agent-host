@@ -672,6 +672,13 @@ type TraceStatus struct {
 	LSMDeniedKilled uint64 `json:"lsm_denied_killed"`
 	// LSMPolicyIDs: the Kill policies that deny on this host (the rest kill only).
 	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
+	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
+	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
+	// Correlation enforcement: the kill chains the agent runs, the processes
+	// they killed and the last steps they armed since start.
+	CorrelationRules int    `json:"correlation_rules"`
+	CorrelationKills uint64 `json:"correlation_kills"`
+	CorrelationArms  uint64 `json:"correlation_arms"`
 	// MapSizing: the scale the trace maps were sized with and how full each
 	// one is. Absent when the maps were not sized.
 	MapSizing *MapSizing `json:"map_sizing,omitempty"`

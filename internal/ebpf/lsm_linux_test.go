@@ -19,10 +19,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -191,7 +193,7 @@ func TestKernelLSMDenies(t *testing.T) {
 			wantActive++
 		}
 	}
-	if p, _, _ := tm.lsmStatus(); len(p) != wantActive {
+	if p, _, _, _ := tm.lsmStatus(); len(p) != wantActive {
 		t.Fatalf("policies %v deny, want %d (attached %v)", p, wantActive, l.attached)
 	}
 	ops := []string{
@@ -231,7 +233,7 @@ func TestKernelLSMDenies(t *testing.T) {
 			t.Errorf("a denied O_CREAT open left the file behind (%v)", err)
 		}
 	}
-	if _, n, _ := tm.lsmStatus(); n != uint64(want) {
+	if _, n, _, _ := tm.lsmStatus(); n != uint64(want) {
 		t.Errorf("lsm_denied = %d, want %d", n, want)
 	}
 	// An event the trace configuration drops is never killed: not denied either.
@@ -250,14 +252,21 @@ func TestKernelLSMDenies(t *testing.T) {
 	}
 	// The exec runs in a forked child, which is not protected (the trace
 	// object, not loaded here, would have it inherit the entry).
-	check("protected", runLSMHelper(t, ops, protected), func(i int) bool { return i == 4 && hooked(ops[i]) })
+	protect := func(pid uint32, ticks uint64) {
+		if err := protected.Update(pid, ticks, cebpf.UpdateAny); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = protected.Delete(pid) })
+	}
+	check("protected", runLSMHelper(t, ops, protect), func(i int) bool { return i == 4 && hooked(ops[i]) })
 	tm.writeLSM(compileLSMTables(nil))
 	check("no policies", runLSMHelper(t, ops, nil), func(int) bool { return false })
 }
 
 // runLSMHelper runs ops in a child (TestLSMHelper) and returns one result per
-// op. With protected set, the child is put in the protected set first.
-func runLSMHelper(t *testing.T, ops []string, protected *cebpf.Map) []string {
+// op. setup, when set, runs with the child's pid and start (USER_HZ ticks)
+// before the child starts on the ops.
+func runLSMHelper(t *testing.T, ops []string, setup func(pid uint32, ticks uint64)) []string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLSMHelper$", "-test.count=1")
 	cmd.Env = append(os.Environ(), lsmHelperEnv+"="+strings.Join(ops, "\n"))
@@ -273,7 +282,7 @@ func runLSMHelper(t *testing.T, ops []string, protected *cebpf.Map) []string {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Wait() }()
-	if protected != nil {
+	if setup != nil {
 		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
 		if err != nil {
 			t.Fatal(err)
@@ -282,11 +291,7 @@ func runLSMHelper(t *testing.T, ops []string, protected *cebpf.Map) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pid := u32FromInt(cmd.Process.Pid)
-		if err := protected.Update(pid, ticks, cebpf.UpdateAny); err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = protected.Delete(pid) }()
+		setup(u32FromInt(cmd.Process.Pid), ticks)
 	}
 	if _, err := io.WriteString(stdin, "go\n"); err != nil {
 		t.Fatal(err)
@@ -361,6 +366,13 @@ func TestLSMHelper(t *testing.T) {
 			err = os.Chown(arg, os.Getuid(), os.Getgid())
 		case "socket":
 			err = lsmHelperSocket(arg)
+		case "sleep":
+			d, _ := time.ParseDuration(arg)
+			time.Sleep(d)
+		case "execself":
+			// In place, so the exec is this process's own: it returns only
+			// when denied.
+			err = syscall.Exec(arg, []string{arg}, os.Environ())
 		case "bpfmap":
 			var m *cebpf.Map
 			if m, err = cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1}); err == nil {
@@ -439,7 +451,7 @@ func TestKernelLSMDeniesBeforeKill(t *testing.T) {
 	if st := tm.Status(); st.LSMState != LSMStateActive {
 		t.Fatalf("lsm_state = %q, want %q", st.LSMState, LSMStateActive)
 	}
-	if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat", "bpf"}, MinSeverity: "info", FilterSelf: true}); err != nil {
+	if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat", "bpf", "execve"}, MinSeverity: "info", FilterSelf: true}); err != nil {
 		t.Fatal(err)
 	}
 	tmp := t.TempDir()
@@ -496,4 +508,192 @@ func TestKernelLSMDeniesBeforeKill(t *testing.T) {
 	if after := sumPerCPU(l.stats, 1); after <= before {
 		t.Errorf("pending-SIGKILL denials %d -> %d, want an increase", before, after)
 	}
+
+	// A correlation chain with action kill, and no Kill policy at all: the
+	// step before the last arms the exec, which fails, and the exec event
+	// completes the chain, which kills the process.
+	if err := tm.ReplacePolicies(nil); err != nil {
+		t.Fatal(err)
+	}
+	mark1, mark2 := filepath.Join(tmp, "mark1"), filepath.Join(tmp, "mark2")
+	for _, f := range []string{mark1, mark2} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.SetCorrelationRules([]*tracefilter.CorrelationRule{{
+		ID: "e2e", Name: "E2E_Chain", Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute, Action: tracefilter.CorrelationActionKill,
+		Stages: []tracefilter.CorrelationStage{
+			{Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "openat"}, {Field: "filename", Op: "eq", Value: mark1}}},
+			{Within: time.Minute, Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "openat"}, {Field: "filename", Op: "eq", Value: mark2}}},
+			{Within: time.Minute, Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "execve"}}},
+		},
+	}})
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	// The pause lets the agent read the second open before the exec: an arm
+	// reaches a last step only once the agent has seen the step before it.
+	res := run("open " + mark1 + "\nopen " + mark2 + "\nsleep 500ms\nexecself " + trueBin)
+	t.Logf("chain: %s", res)
+	// 5.10 has no exec program to arm: the kill alone.
+	execHooked := slices.Contains(tm.lsm.Load().attached, "wafio_lsm_exec")
+	if !waitFor(5*time.Second, func() bool {
+		st := tm.Status()
+		return st.CorrelationKills > 0 && (st.LSMDeniedArmed > 0 || !execHooked)
+	}) {
+		st := tm.Status()
+		t.Errorf("correlation_kills = %d, lsm_denied_armed = %d, correlation_arms = %d (%s)", st.CorrelationKills, st.LSMDeniedArmed, st.CorrelationArms, res)
+	}
+}
+
+// The arm of a correlation chain denies its last step for one process, or
+// for a cgroup, until it expires: exec, and connect to a public address only
+// when the step names dest_scope public. Needs root, the objects and bpf in
+// the kernel's LSM list.
+func TestKernelLSMArms(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	data, err := os.ReadFile(kernelLSMListPath)
+	if err != nil || !slices.Contains(parseKernelLSMList(string(data)), "bpf") {
+		t.Skipf("bpf is not in the kernel's LSM list (%q, %v): boot with lsm=...,bpf", data, err)
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := loadLSM(filepath.Join(dir, lsmObjectName), newLSMProtectedMap(t), newLSMTraceConfig(t, lsmTraceAll), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
+	tm.lsm.Store(l)
+	t.Cleanup(tm.stopLSM)
+	tm.correlationKills.Store(true) // the gate is on with kill chains alone
+	tm.writeLSM(compileLSMTables(nil))
+
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	local := ln.Addr().String()
+	// A public address no lab VM can reach: without the arm the connect
+	// fails with ENETUNREACH or times out, never with EPERM.
+	const public = "192.0.2.1:9"
+	armTask := func(hooks uint64, pub bool, rules ...string) func(pid uint32, ticks uint64) {
+		return func(pid uint32, ticks uint64) {
+			for _, id := range rules {
+				spec := lsmArmSpec{Key: lsmArmKey{TGID: pid, StartTicks: ticks}, Hooks: hooks, Public: pub, Within: time.Minute}
+				if err := tm.armLSM(spec, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	both := func(pid uint32, ticks uint64) {
+		armTask(1<<lsmHookExec, false, "exec-chain")(pid, ticks)
+		armTask(1<<lsmHookConnect, true, "egress-chain")(pid, ticks)
+	}
+	denied := uint64(0)
+	// 5.10 refuses bpf_d_path in the exec program: no exec arm there.
+	if slices.Contains(l.attached, "wafio_lsm_exec") {
+		// The process's own exec is denied, the exec of a child it forks is
+		// not: the control plane counts the process's own steps only.
+		got := runLSMHelper(t, []string{"exec " + trueBin, "execself " + trueBin}, armTask(1<<lsmHookExec, false, "exec-chain"))
+		if got[0] == "EPERM" || got[1] != "EPERM" {
+			t.Errorf("exec arm: %v", got)
+		}
+		// Two chains armed on one process: the union, with public narrowing
+		// the connect only.
+		got = runLSMHelper(t, []string{"connect " + local, "connect " + public, "execself " + trueBin}, both)
+		if got[0] == "EPERM" || got[1] != "EPERM" || got[2] != "EPERM" {
+			t.Errorf("two arms: %v", got)
+		}
+		denied += 3
+	}
+	ops := []string{"exec " + trueBin, "connect " + local, "connect " + public}
+	got := runLSMHelper(t, ops, armTask(1<<lsmHookConnect, true, "egress-chain"))
+	if got[0] == "EPERM" || got[1] == "EPERM" || got[2] != "EPERM" {
+		t.Errorf("public connect arm: %v", got)
+	}
+	denied++
+	// Disarmed again: nothing denied.
+	got = runLSMHelper(t, ops, func(pid uint32, ticks uint64) {
+		armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks)
+		if err := tm.disarmLSM(lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if slices.Contains(got, "EPERM") {
+		t.Errorf("after disarm: %v", got)
+	}
+	// Another process start under the same pid would not match: an arm for
+	// the wrong start ticks denies nothing.
+	got = runLSMHelper(t, ops, func(pid uint32, ticks uint64) { armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks+1) })
+	if slices.Contains(got, "EPERM") {
+		t.Errorf("arm of another start: %v", got)
+	}
+	if _, _, _, armed := tm.lsmStatus(); armed != denied {
+		t.Errorf("lsm_denied_armed = %d, want %d", armed, denied)
+	}
+	// Clearing every arm (new kill chains) leaves none behind.
+	tm.clearLSMArms()
+	// The gate was on for the kill chains alone; without them it goes off.
+	gate := func() uint32 {
+		var ctl lsmCtl
+		if err := l.ctl.Lookup(uint32(0), &ctl); err != nil {
+			t.Fatal(err)
+		}
+		return ctl.Enabled
+	}
+	if gate() != 1 {
+		t.Fatal("gate off with kill chains")
+	}
+	tm.correlationKills.Store(false)
+	tm.refreshLSMEnabled()
+	if gate() != 0 {
+		t.Error("gate still on after the kill chains went")
+	}
+	tm.correlationKills.Store(true)
+	tm.refreshLSMEnabled()
+
+	// A cgroup arm reaches every process of the cgroup but this one (the
+	// agent's pid is never denied).
+	cg, err := ownCgroupID()
+	if err != nil {
+		t.Skipf("no cgroup v2 id: %v", err)
+	}
+	// Connect, not exec: an exec arm would stop this test starting its helper.
+	if err := tm.armLSM(lsmArmSpec{Key: lsmArmKey{Cgroup: cg}, Hooks: 1 << lsmHookConnect, Public: true, Within: time.Minute}, "cgroup-chain"); err != nil {
+		t.Fatal(err)
+	}
+	if got = runLSMHelper(t, ops, nil); got[0] == "EPERM" || got[1] == "EPERM" || got[2] != "EPERM" {
+		t.Errorf("cgroup arm: %v", got)
+	}
+}
+
+// ownCgroupID is the cgroup v2 id of this process: the inode of its cgroup
+// directory.
+func ownCgroupID() (uint64, error) {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "0::"); ok {
+			var st unix.Stat_t
+			if err := unix.Stat(filepath.Join("/sys/fs/cgroup", rest), &st); err != nil {
+				return 0, err
+			}
+			return st.Ino, nil
+		}
+	}
+	return 0, errors.New("no cgroup v2 line")
 }

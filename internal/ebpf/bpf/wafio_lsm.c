@@ -68,7 +68,13 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 
 #define LSM_STAT_POLICY  0 /* denied by a compiled Kill policy */
 #define LSM_STAT_PENDING 1 /* denied because SIGKILL was pending */
-#define LSM_STATS        2
+#define LSM_STAT_ARMED   2 /* denied by an arm of a correlation chain */
+#define LSM_STATS        3
+
+/* lsm_arm.flags and lsm_view.armed: connect and send are denied only to a
+ * public address (dest_scope public of the chain's last stage). */
+#define LSM_ARM_ON     1
+#define LSM_ARM_PUBLIC 2
 
 #define AF_UNSPEC 0
 #define AF_INET   2
@@ -117,6 +123,20 @@ struct lsm_view {
     __u64 need_name;
     __u64 need_path;
     __u64 need_extra;
+    __u32 armed;       /* LSM_ARM_*: an arm of a correlation chain applies */
+    __u32 dest_public; /* connect and send: the destination is public */
+};
+
+/* An arm: a correlation chain with action kill reached its last stage but
+ * one for this process (wafio_lsm_arm_task, by tgid) or cgroup
+ * (wafio_lsm_arm_cgroup), so its last step is denied until expires_ns. The
+ * agent writes the union of the arms of every chain of the entity. */
+struct lsm_arm {
+    __u64 start_ticks; /* the process's start, USER_HZ ticks; 0 for a cgroup */
+    __u64 expires_ns;  /* bpf_ktime_get_ns() deadline */
+    __u64 hooks;       /* 1 << LSM_HOOK_* */
+    __u32 flags;       /* LSM_ARM_PUBLIC */
+    __u32 pad;
 };
 
 struct lsm_path_key {
@@ -194,6 +214,28 @@ struct {
 } trace_config_map SEC(".maps");
 
 struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, __u32); /* tgid */
+    __type(value, struct lsm_arm);
+    __uint(max_entries, 4096);
+} wafio_lsm_arm_task SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, __u64); /* cgroup id */
+    __type(value, struct lsm_arm);
+    __uint(max_entries, 1024);
+} wafio_lsm_arm_cgroup SEC(".maps");
+
+/* The latest expires_ns of any arm: no lookup in the arm maps after it. */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(max_entries, 1);
+} wafio_lsm_arm_until SEC(".maps");
+
+struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key, __u32);   /* tgid */
     __type(value, __u64); /* start time, USER_HZ ticks */
@@ -227,6 +269,8 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
 {
     __u32 zero = 0;
     v->cand = 0;
+    v->armed = 0;
+    v->dest_public = 0;
     struct lsm_ctl *ctl = bpf_map_lookup_elem(&wafio_lsm_ctl, &zero);
     if (!ctl || !ctl->enabled || hook >= LSM_HOOKS)
         return 0;
@@ -239,6 +283,24 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
     v->need_extra = ctl->need_extra;
     struct task_struct *task = (void *)bpf_get_current_task();
     int killed = (BPF_CORE_READ(task, pending.signal.sig[0]) & SIGKILL_BIT) != 0;
+    __u64 *until = bpf_map_lookup_elem(&wafio_lsm_arm_until, &zero);
+    if (until && *until) {
+        __u64 now = bpf_ktime_get_ns();
+        if (now < *until) {
+            /* LSM_ARM_PUBLIC narrows connect and send only. */
+            __u32 net = (hook == LSM_HOOK_CONNECT || hook == LSM_HOOK_SEND) ? LSM_ARM_PUBLIC : 0;
+            struct lsm_arm *a = bpf_map_lookup_elem(&wafio_lsm_arm_task, &tgid);
+            if (a && (a->hooks & (1ULL << hook)) && now < a->expires_ns &&
+                BPF_CORE_READ(task, group_leader, start_boottime) / TRACE_NSEC_PER_USER_HZ_TICK == a->start_ticks)
+                v->armed = LSM_ARM_ON | (a->flags & net);
+            if (!v->armed) {
+                __u64 cg = bpf_get_current_cgroup_id();
+                a = bpf_map_lookup_elem(&wafio_lsm_arm_cgroup, &cg);
+                if (a && (a->hooks & (1ULL << hook)) && now < a->expires_ns)
+                    v->armed = LSM_ARM_ON | (a->flags & net);
+            }
+        }
+    }
     if (v->cand) {
         struct trace_config *tc = bpf_map_lookup_elem(&trace_config_map, &zero);
         __u32 ev = lsm_hook_event[hook];
@@ -246,13 +308,14 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
             tc->min_severity > lsm_hook_floor[hook] || !(tc->event_mask_lo & (1U << (ev - 1))))
             v->cand = 0;
     }
-    if (!v->cand && !killed)
+    if (!v->cand && !killed && !v->armed)
         return 0;
     __u64 *ticks = bpf_map_lookup_elem(&trace_protected_tgids, &tgid);
     if (ticks) {
         __u64 start = BPF_CORE_READ(task, group_leader, start_boottime);
         if (start / TRACE_NSEC_PER_USER_HZ_TICK == *ticks) {
             v->cand = 0;
+            v->armed = 0;
             return 0;
         }
     }
@@ -324,6 +387,10 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
         lsm_count(LSM_STAT_PENDING);
         return lsm_deny();
     }
+    if (v->armed && (!(v->armed & LSM_ARM_PUBLIC) || v->dest_public)) {
+        lsm_count(LSM_STAT_ARMED);
+        return lsm_deny();
+    }
     __u64 cand = v->cand;
     if (cand & v->need_name)
         cand &= ~v->need_name | (s ? lsm_name_mask(s, exec) : 0);
@@ -362,7 +429,7 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
 {
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_EXEC, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
@@ -410,7 +477,7 @@ int BPF_PROG(wafio_lsm_open, struct file *file)
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_OPEN, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
@@ -450,16 +517,48 @@ static __always_inline int lsm_ipv4(struct sockaddr *address, int addrlen, __u16
     return 0;
 }
 
+/* dest_scope public of the control plane (shared/tracefilter destScope): not
+ * loopback, unspecified, multicast, broadcast, private (RFC 1918, RFC 4193),
+ * link-local or CGNAT. */
+static __always_inline int lsm_v4_public(__be32 ip)
+{
+    __u32 a = __builtin_bswap32(ip);
+    if ((a >> 24) == 10 || (a >> 24) == 127 || (a & 0xfff00000) == 0xac100000 ||
+        (a & 0xffff0000) == 0xc0a80000 || (a & 0xffff0000) == 0xa9fe0000 ||
+        (a & 0xffc00000) == 0x64400000 || (a >> 28) == 0xe || a == 0 || a == 0xffffffff)
+        return 0;
+    return 1;
+}
+
+static __always_inline int lsm_v6_public(struct sockaddr *address, int addrlen)
+{
+    struct sockaddr_in6 sin6 = {};
+    if (addrlen < LSM_SIN6_LEN_RFC2133)
+        return 0;
+    bpf_probe_read_kernel(&sin6, sizeof(sin6), address);
+    const __u8 *b = sin6.sin6_addr.in6_u.u6_addr8;
+    const __u32 *w = sin6.sin6_addr.in6_u.u6_addr32;
+    if (b[0] == 0xff || (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80))
+        return 0; /* multicast, ULA, link-local */
+    if (!w[0] && !w[1] && !w[2] && !b[12] && !b[13] && !b[14] && b[15] <= 1)
+        return 0; /* :: and ::1 */
+    return 1;
+}
+
 SEC("lsm/socket_connect")
 int BPF_PROG(wafio_lsm_connect, struct socket *sock, struct sockaddr *address, int addrlen)
 {
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_CONNECT, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     __be32 ip = 0;
     __u16 port = 0;
-    lsm_ipv4(address, addrlen, BPF_CORE_READ(address, sa_family), &ip, &port);
+    __u16 fam = BPF_CORE_READ(address, sa_family);
+    if (lsm_ipv4(address, addrlen, fam, &ip, &port))
+        v.dest_public = lsm_v4_public(ip);
+    else if (fam == AF_INET6)
+        v.dest_public = lsm_v6_public(address, addrlen);
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, ip, port);
 }
 
@@ -475,7 +574,7 @@ int BPF_PROG(wafio_lsm_send, struct socket *sock, struct msghdr *msg, int size)
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_SEND, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     __be32 ip = 0;
     __u16 port = 0;
@@ -483,7 +582,11 @@ int BPF_PROG(wafio_lsm_send, struct socket *sock, struct msghdr *msg, int size)
     /* udp_sendmsg and raw_sendmsg take AF_UNSPEC on an AF_INET socket as AF_INET. */
     if (fam == AF_UNSPEC && BPF_CORE_READ(sock, sk, __sk_common.skc_family) == AF_INET)
         fam = AF_INET;
-    lsm_ipv4(name, BPF_CORE_READ(msg, msg_namelen), fam, &ip, &port);
+    int namelen = BPF_CORE_READ(msg, msg_namelen);
+    if (lsm_ipv4(name, namelen, fam, &ip, &port))
+        v.dest_public = lsm_v4_public(ip);
+    else if (fam == AF_INET6)
+        v.dest_public = lsm_v6_public(name, namelen);
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, ip, port);
 }
 
@@ -494,7 +597,7 @@ int BPF_PROG(wafio_lsm_module_file, struct file *file, enum kernel_read_file_id 
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_MODULE_FILE, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }
@@ -506,7 +609,7 @@ int BPF_PROG(wafio_lsm_module_data, enum kernel_load_data_id id)
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_MODULE_DATA, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }
@@ -516,7 +619,7 @@ int BPF_PROG(wafio_lsm_bpf, int cmd)
 {
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_BPF, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }
@@ -610,7 +713,7 @@ static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struc
 {
     struct lsm_view v;
     int pending = lsm_gate(hook, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
@@ -678,7 +781,7 @@ int BPF_PROG(wafio_lsm_socket, int family, int type, int protocol, int kern)
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_SOCKET, &v);
-    if (!v.cand && !pending)
+    if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }

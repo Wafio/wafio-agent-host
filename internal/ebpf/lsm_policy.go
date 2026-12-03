@@ -54,6 +54,18 @@ type lsmSlot struct {
 	Ports    [lsmPorts]uint16
 }
 
+// lsmArm is struct lsm_arm, the value of the arm maps.
+type lsmArm struct {
+	StartTicks uint64
+	ExpiresNs  uint64
+	Hooks      uint64
+	Flags      uint32
+	Pad        uint32
+}
+
+// lsmArmPublic is LSM_ARM_PUBLIC.
+const lsmArmPublic = 2
+
 // lsmPathKey is struct lsm_path_key, the LPM trie key.
 type lsmPathKey struct {
 	PrefixLen uint32

@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -120,6 +121,16 @@ type TraceManager struct {
 	// connect blocklist). priorityNameKeys is owned by that callback.
 	priorityReader *ringbuf.Reader
 	priorityMaps   atomic.Pointer[priorityMaps]
+	// correlation: the kill chains the agent runs (trace_correlation*.go),
+	// nil for none; the counters feed the status.
+	correlation       atomic.Pointer[tracefilter.CorrelationEngine]
+	correlationView   atomic.Pointer[CorrelationClassifier]
+	correlationMu     sync.Mutex // SetCorrelationRules; guards correlationDigest
+	correlationDigest string
+	correlationKills  atomic.Bool
+	correlationRules  atomic.Int32
+	correlationKilled atomic.Uint64
+	correlationArmed  atomic.Uint64
 	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached;
 	// lsmState is the LSMState* value Status reports.
 	lsm              atomic.Pointer[lsmMaps]
@@ -575,6 +586,8 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		// outcome lands in the enforcement log. Simulate never delivers a
 		// signal — it's a dry run (trace_userspace_action.go).
 		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
+		// Kill chains of the control plane's correlation rules.
+		tm.correlate(&evt)
 
 		// Recent and per-category rings, and the at-most-once push queue
 		// (overflow and send failure can lose data).
@@ -841,7 +854,9 @@ func (tm *TraceManager) Status() TraceStatus {
 	}
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
 	s.LSMState = tm.lsmState
-	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled = tm.lsmStatus()
+	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled, s.LSMDeniedArmed = tm.lsmStatus()
+	s.CorrelationRules = int(tm.correlationRules.Load())
+	s.CorrelationKills, s.CorrelationArms = tm.correlationKilled.Load(), tm.correlationArmed.Load()
 	s.LSMPolicies = len(s.LSMPolicyIDs)
 	for _, n := range tm.readShedCounters() {
 		s.KernelEventsShed += n

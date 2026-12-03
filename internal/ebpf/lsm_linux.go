@@ -5,6 +5,7 @@ package ebpf
 import (
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -26,6 +27,10 @@ const (
 	lsmMapNames = "wafio_lsm_names"
 	lsmMapPaths = "wafio_lsm_paths"
 	lsmMapStats = "wafio_lsm_stats"
+
+	lsmMapArmTask   = "wafio_lsm_arm_task"
+	lsmMapArmCgroup = "wafio_lsm_arm_cgroup"
+	lsmMapArmUntil  = "wafio_lsm_arm_until"
 )
 
 // lsmPrograms are the programs of wafio_lsm.o. Each is optional: a kernel that
@@ -46,12 +51,17 @@ type lsmMaps struct {
 	names    *ebpf.Map
 	paths    *ebpf.Map
 	stats    *ebpf.Map
+	// arms of correlation chains: by tgid, by cgroup, and the latest expiry.
+	armTask, armCgroup, armUntil *ebpf.Map
 
-	mu       sync.Mutex // one writer at a time; guards the fields below
-	names0   map[[lsmNameLen]byte]struct{}
-	paths0   map[string]struct{}
-	last     *lsmTables // last written, nil before the first write
-	policies []uint32   // Kill policies with a hook whose program is attached
+	mu          sync.Mutex // one writer at a time; guards the fields below
+	armEnd      uint64     // the latest arm expiry written to armUntil
+	arms        map[lsmArmKey]map[string]lsmArmEntry
+	lastEnabled bool // the gate as last written with last
+	names0      map[[lsmNameLen]byte]struct{}
+	paths0      map[string]struct{}
+	last        *lsmTables // last written, nil before the first write
+	policies    []uint32   // Kill policies with a hook whose program is attached
 }
 
 // lsmQuiesce is how long writeLSM waits between switching policy matching off
@@ -129,16 +139,20 @@ func loadLSM(path string, protected, traceConfig *ebpf.Map, logf func(string, ..
 		logf("BPF-LSM program %s not loaded: %v", name, why)
 	}
 	l := &lsmMaps{
-		coll:   coll,
-		ctl:    coll.Maps[lsmMapCtl],
-		slots:  coll.Maps[lsmMapSlots],
-		names:  coll.Maps[lsmMapNames],
-		paths:  coll.Maps[lsmMapPaths],
-		stats:  coll.Maps[lsmMapStats],
-		names0: map[[lsmNameLen]byte]struct{}{},
-		paths0: map[string]struct{}{},
+		coll:      coll,
+		ctl:       coll.Maps[lsmMapCtl],
+		slots:     coll.Maps[lsmMapSlots],
+		names:     coll.Maps[lsmMapNames],
+		paths:     coll.Maps[lsmMapPaths],
+		stats:     coll.Maps[lsmMapStats],
+		armTask:   coll.Maps[lsmMapArmTask],
+		armCgroup: coll.Maps[lsmMapArmCgroup],
+		armUntil:  coll.Maps[lsmMapArmUntil],
+		names0:    map[[lsmNameLen]byte]struct{}{},
+		paths0:    map[string]struct{}{},
 	}
-	if l.ctl == nil || l.slots == nil || l.names == nil || l.paths == nil || l.stats == nil {
+	if l.ctl == nil || l.slots == nil || l.names == nil || l.paths == nil || l.stats == nil ||
+		l.armTask == nil || l.armCgroup == nil || l.armUntil == nil {
 		coll.Close()
 		return nil, fmt.Errorf("%s lacks an LSM map", path)
 	}
@@ -191,7 +205,15 @@ func (tm *TraceManager) writeLSM(t lsmTables) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.links == nil || (l.last != nil && lsmTablesEqual(*l.last, t)) {
+	tm.writeLSMLocked(l, t)
+}
+
+// writeLSMLocked is writeLSM with l.mu held. l.last keeps t as compiled from
+// the policies; the gate is on when they or the correlation kill chains need
+// it.
+func (tm *TraceManager) writeLSMLocked(l *lsmMaps, t lsmTables) {
+	enabled := t.Enabled || tm.correlationKills.Load()
+	if l.links == nil || (l.last != nil && lsmTablesEqual(*l.last, t) && l.lastEnabled == enabled) {
 		return // stopped, or nothing changed
 	}
 	l.last = nil
@@ -199,7 +221,7 @@ func (tm *TraceManager) writeLSM(t lsmTables) {
 	// hook that reads half of this and half of another control only loses
 	// candidates. Pending-SIGKILL denial stays on.
 	off := lsmCtl{AgentPID: agentPID(), NeedName: ^uint64(0), NeedPath: ^uint64(0), NeedExtra: ^uint64(0)}
-	if t.Enabled {
+	if enabled {
 		off.Enabled = 1
 	}
 	if err := l.ctl.Update(uint32(0), off, ebpf.UpdateAny); err != nil {
@@ -217,7 +239,7 @@ func (tm *TraceManager) writeLSM(t lsmTables) {
 		tm.log.Printf("BPF-LSM: write control: %v", err)
 		return
 	}
-	l.last = &t
+	l.last, l.lastEnabled = &t, enabled
 	var attached uint64
 	for _, name := range l.attached {
 		attached |= 1 << lsmProgramHook[name]
@@ -282,16 +304,184 @@ func (l *lsmMaps) writeTables(t lsmTables) error {
 	return nil
 }
 
+// refreshLSMEnabled rewrites the control after the correlation kill chains
+// changed, with the tables last written (under one hold of l.mu, so a policy
+// write in between is not undone).
+func (tm *TraceManager) refreshLSMEnabled() {
+	l := tm.lsm.Load()
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last != nil {
+		tm.writeLSMLocked(l, *l.last)
+	}
+}
+
+// lsmArmEntry is one chain's arm of an entity: its hooks until expires
+// (monotonic ns).
+type lsmArmEntry struct {
+	hooks   uint64
+	public  bool
+	expires uint64
+}
+
+// lsmArmSweepAt: above this many armed entities an arm write first drops the
+// expired ones (the kernel maps are LRU and bounded on their own).
+const lsmArmSweepAt = 4096
+
+// armLSM arms the last step of chain ruleID for a.Key. Without the LSM
+// object it does nothing: the chain still kills when it completes.
+func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
+	l := tm.lsm.Load()
+	if l == nil {
+		return nil
+	}
+	now, err := monotonicNow()
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.links == nil {
+		return nil // stopped
+	}
+	if l.arms == nil {
+		l.arms = map[lsmArmKey]map[string]lsmArmEntry{}
+	}
+	if len(l.arms) > lsmArmSweepAt {
+		for key, m := range l.arms {
+			for id, e := range m {
+				if e.expires <= now {
+					delete(m, id)
+				}
+			}
+			if len(m) == 0 {
+				delete(l.arms, key)
+			}
+		}
+	}
+	m := l.arms[a.Key]
+	if m == nil {
+		m = map[string]lsmArmEntry{}
+		l.arms[a.Key] = m
+	}
+	m[ruleID] = lsmArmEntry{hooks: a.Hooks, public: a.Public, expires: now + u64FromInt64(a.Within.Nanoseconds())}
+	return l.writeArmLocked(a.Key, now)
+}
+
+// disarmLSM takes chain ruleID's arm of key away.
+func (tm *TraceManager) disarmLSM(key lsmArmKey, ruleID string) error {
+	l := tm.lsm.Load()
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.links == nil {
+		return nil
+	}
+	if _, ok := l.arms[key][ruleID]; !ok {
+		return nil
+	}
+	delete(l.arms[key], ruleID)
+	now, err := monotonicNow()
+	if err != nil {
+		return err
+	}
+	return l.writeArmLocked(key, now)
+}
+
+// clearLSMArms takes every arm away (the kill chains changed).
+func (tm *TraceManager) clearLSMArms() {
+	l := tm.lsm.Load()
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.links == nil {
+		return
+	}
+	for key := range l.arms {
+		if err := l.deleteArmLocked(key); err != nil {
+			log.Printf("BPF-LSM: remove an arm: %v", err)
+		}
+	}
+	l.arms = nil
+	if err := l.armUntil.Update(uint32(0), uint64(0), ebpf.UpdateAny); err != nil {
+		log.Printf("BPF-LSM: reset the arm deadline: %v", err)
+	}
+	l.armEnd = 0
+}
+
+// writeArmLocked writes the union of the live arms of key, or removes the
+// kernel entry when none is left. LSM_ARM_PUBLIC stays only when every arm
+// that covers connect or send covers only public addresses.
+func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
+	v := lsmArm{StartTicks: key.StartTicks}
+	public, network := true, false
+	for id, e := range l.arms[key] {
+		if e.expires <= now {
+			delete(l.arms[key], id)
+			continue
+		}
+		v.Hooks |= e.hooks
+		if e.hooks&(1<<lsmHookConnect|1<<lsmHookSend) != 0 {
+			network = true
+			public = public && e.public
+		}
+		v.ExpiresNs = max(v.ExpiresNs, e.expires)
+	}
+	if v.Hooks == 0 {
+		delete(l.arms, key)
+		return l.deleteArmLocked(key)
+	}
+	if network && public {
+		v.Flags = lsmArmPublic
+	}
+	var err error
+	if key.Cgroup != 0 {
+		err = l.armCgroup.Update(key.Cgroup, v, ebpf.UpdateAny)
+	} else {
+		err = l.armTask.Update(key.TGID, v, ebpf.UpdateAny)
+	}
+	if err != nil {
+		return err
+	}
+	if v.ExpiresNs > l.armEnd {
+		if err := l.armUntil.Update(uint32(0), v.ExpiresNs, ebpf.UpdateAny); err != nil {
+			return err
+		}
+		l.armEnd = v.ExpiresNs
+	}
+	return nil
+}
+
+func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {
+	var err error
+	if key.Cgroup != 0 {
+		err = l.armCgroup.Delete(key.Cgroup)
+	} else {
+		err = l.armTask.Delete(key.TGID)
+	}
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return nil
+	}
+	return err
+}
+
 // lsmStatus is the LSM part of the trace status: the Kill policies that deny,
 // operations they denied, and operations denied for a pending SIGKILL (a kernel
 // rule's, or any other sender's: the process was dying anyway).
-func (tm *TraceManager) lsmStatus() (policies []uint32, denied, deniedKilled uint64) {
+func (tm *TraceManager) lsmStatus() (policies []uint32, denied, deniedKilled, deniedArmed uint64) {
 	l := tm.lsm.Load()
 	if l == nil {
-		return nil, 0, 0
+		return nil, 0, 0, 0
 	}
 	l.mu.Lock()
 	policies = slices.Clone(l.policies)
 	l.mu.Unlock()
-	return policies, sumPerCPU(l.stats, 0), sumPerCPU(l.stats, 1)
+	return policies, sumPerCPU(l.stats, 0), sumPerCPU(l.stats, 1), sumPerCPU(l.stats, 2)
 }
