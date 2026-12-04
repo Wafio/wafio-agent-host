@@ -3,6 +3,7 @@ package ebpf
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 // PolicyEngine decides whether a process on a customer's host gets killed. It
@@ -474,6 +475,62 @@ func TestDeferredOutcomeSurvivesRequestedDrain(t *testing.T) {
 	}
 	if outcomes[0].Event.TimestampNs != requested[0].Event.TimestampNs || outcomes[0].Timestamp == requested[0].Timestamp {
 		t.Fatal("outcome correlation or record identity lost")
+	}
+}
+
+func TestKillEntryWaitsForItsOutcomeBeforeDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policyID func(*PolicyEngine) uint32
+		record   func(*PolicyEngine, TraceEvent)
+	}{
+		{"policy", func(pe *PolicyEngine) uint32 {
+			return addPolicy(t, pe, EnforcementPolicy{Name: "kill", Enabled: true, Action: "kill", KillAcknowledged: true}).ID
+		}, func(pe *PolicyEngine, evt TraceEvent) { pe.Evaluate(evt) }},
+		{"correlation", func(*PolicyEngine) uint32 { return 0 },
+			func(pe *PolicyEngine, evt TraceEvent) { pe.RecordCorrelationKill("chain", evt) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pe := NewPolicyEngine()
+			id := tc.policyID(pe)
+			evt := TraceEvent{PID: 4242, TimestampNs: 123}
+			tc.record(pe, evt)
+			if pe.EnforcementLogPending() || len(pe.DrainEnforcementLog(10)) != 0 {
+				t.Fatal("kill entry sent before its signal outcome")
+			}
+			pe.RecordSignalOutcome(id, evt, nil)
+			if !pe.EnforcementLogPending() {
+				t.Fatal("entry with its outcome not pending")
+			}
+			got := pe.DrainEnforcementLog(10)
+			if len(got) != 1 || !got[0].Success || got[0].Mode == "deferred_outcome" || got[0].Event.SignalOutcome != "accepted" {
+				t.Fatalf("want one accepted entry, got %+v", got)
+			}
+			if tc.name == "correlation" && (got[0].PolicyName != "Correlation: chain" || got[0].Mode != "correlation") {
+				t.Fatalf("correlation identity lost: %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestKillEntryWithoutOutcomeIsSentAfterHold(t *testing.T) {
+	pe := NewPolicyEngine()
+	addPolicy(t, pe, EnforcementPolicy{Name: "alert", Enabled: true, Action: "alert", EventTypes: []string{"connect"}})
+	evt := TraceEvent{PID: 4242, TimestampNs: 123}
+	pe.RecordCorrelationKill("chain", evt)
+	pe.Evaluate(TraceEvent{PID: 7, TimestampNs: 124, EventName: "connect"})
+	if got := pe.DrainEnforcementLog(10); len(got) != 0 {
+		t.Fatalf("entry behind a waiting kill sent out of order: %+v", got)
+	}
+	pe.enforcementLog[0].awaitingSince = time.Now().Add(-killOutcomeHold)
+	got := pe.DrainEnforcementLog(10)
+	if len(got) != 2 || got[0].Mode != "correlation" || got[0].Success || got[1].Action != "alert" {
+		t.Fatalf("want the expired kill then the alert, got %+v", got)
+	}
+	pe.RecordSignalOutcome(0, evt, nil)
+	late := pe.DrainEnforcementLog(10)
+	if len(late) != 1 || late[0].Mode != "deferred_outcome" || !late[0].Success {
+		t.Fatalf("late outcome lost: %+v", late)
 	}
 }
 

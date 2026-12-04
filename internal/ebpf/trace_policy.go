@@ -377,6 +377,9 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			Severity:           severity,
 			Tags:               tags,
 		}
+		if bestAction == ActionKill {
+			entry.awaitingSince = time.Now()
+		}
 
 		pe.enforcementLog = append(pe.enforcementLog, entry)
 		if len(pe.enforcementLog) > pe.maxLogEntries {
@@ -728,7 +731,7 @@ func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	n := len(pe.enforcementLog)
+	n := pe.drainableLocked(time.Now())
 	if n == 0 {
 		return nil
 	}
@@ -747,7 +750,24 @@ func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 func (pe *PolicyEngine) EnforcementLogPending() bool {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	return len(pe.enforcementLog) > 0
+	return pe.drainableLocked(time.Now()) > 0
+}
+
+// killOutcomeHold is how long a userspace kill entry stays back for its
+// signal outcome. The outcome normally follows within microseconds; sent
+// before it, the entry would reach the control plane as a failure, followed
+// by a separate deferred_outcome record.
+const killOutcomeHold = 2 * time.Second
+
+// drainableLocked is the number of leading entries that may be sent now: up
+// to the first kill entry still waiting for its outcome, in log order.
+func (pe *PolicyEngine) drainableLocked(now time.Time) int {
+	for i := range pe.enforcementLog {
+		if w := pe.enforcementLog[i].awaitingSince; !w.IsZero() && now.Sub(w) < killOutcomeHold {
+			return i
+		}
+	}
+	return len(pe.enforcementLog)
 }
 
 func (pe *PolicyEngine) ClearEnforcementLog() {
@@ -764,7 +784,7 @@ func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent) {
 	defer pe.mu.Unlock()
 	pe.enforcementLog = append(pe.enforcementLog, EnforcementLogEntry{
 		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
-		Action: "kill", Mode: "correlation", Event: evt,
+		Action: "kill", Mode: "correlation", Event: evt, awaitingSince: time.Now(),
 	})
 	if len(pe.enforcementLog) > pe.maxLogEntries {
 		pe.droppedLogEntries += u64FromInt(len(pe.enforcementLog) - pe.maxLogEntries)
@@ -781,6 +801,7 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		if e.PolicyID != policyID || e.Event.TimestampNs != evt.TimestampNs || e.Event.PID != evt.PID {
 			continue
 		}
+		e.awaitingSince = time.Time{}
 		e.Success = err == nil
 		e.Event.SignalOutcome = "accepted"
 		if err != nil {
@@ -825,6 +846,7 @@ func (pe *PolicyEngine) RecordSignalRequested(policyID uint32, evt TraceEvent) {
 	for i := len(pe.enforcementLog) - 1; i >= 0; i-- {
 		e := &pe.enforcementLog[i]
 		if e.PolicyID == policyID && e.Event.TimestampNs == evt.TimestampNs && e.Event.PID == evt.PID {
+			e.awaitingSince = time.Time{} // a kernel request: its outcome may take long, so it is sent as requested
 			e.Mode = "deferred"
 			e.Event.SignalOutcome = "requested"
 			e.Success = false

@@ -804,4 +804,8 @@ type EnforcementLogEntry struct {
 	MITRETactic        string   `json:"mitre_tactic,omitempty"`
 	Severity           string   `json:"severity,omitempty"`
 	Tags               []string `json:"tags,omitempty"`
+
+	// awaitingSince is when a userspace kill entry began waiting for its
+	// signal outcome (RecordSignalOutcome); zero once it has one. Not sent.
+	awaitingSince time.Time
 }

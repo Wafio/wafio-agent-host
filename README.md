@@ -195,6 +195,9 @@ own events to the same engine as ingest:
 - The event that completes a chain gets its process killed, through the same
   path as a Kill policy: the protected set is checked first, then a verified
   pidfd SIGKILL. The enforcement log names the chain (mode `correlation`).
+  A userspace kill entry, of a chain or a Kill policy, is sent with its signal
+  outcome: it waits up to 2 seconds for it, and entries after it wait too.
+  An outcome later than that arrives as a separate `deferred_outcome` record.
 - The agent classifies each event as ingest does before correlating (paths,
   lineage, the detection rules its forward filter holds) and leaves out the
   events ingest suppresses. Fields the agent adds only when it sends an event
