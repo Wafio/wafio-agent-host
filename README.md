@@ -29,7 +29,7 @@ the firewall and trace policy model and a few helpers come from
 
 ## Requirements
 
-- Go toolchain from `go.mod` (`go 1.26.0`, `toolchain go1.26.11`).
+- Go toolchain from `go.mod` (`go 1.26.0`, `toolchain go1.26.12`).
 - To run: Linux x86_64, kernel 5.10 or later with BTF (`/sys/kernel/btf/vmlinux`),
   root or the capabilities listed under "Capabilities".
 - To build the BPF objects: `clang`, `llvm` and `libbpf-dev` on Linux, or Docker.

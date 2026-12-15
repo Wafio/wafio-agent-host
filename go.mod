@@ -2,7 +2,7 @@ module github.com/wafio/wafio-agent-host
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/cilium/ebpf v0.22.0
@@ -10,7 +10,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/valyala/fasthttp v1.80.0
 	github.com/vishvananda/netlink v1.3.1
-	github.com/wafio/wafio-cp-backend/shared v0.3.0
+	github.com/wafio/wafio-cp-backend/shared v0.4.1-0.20261215154354-6e596fecea73
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.85.0
 )
@@ -20,7 +20,7 @@ require (
 	github.com/oschwald/geoip2-golang v1.13.0 // indirect
 	github.com/oschwald/maxminddb-golang v1.13.1 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )

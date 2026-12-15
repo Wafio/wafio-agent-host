@@ -48,7 +48,7 @@ SECTION B: GO STANDARD LIBRARY AND GO MODULES COMPILED INTO wafio-host-agent
 ═══════════════════════════════════════════════════════════════════════════════
 
 ───────────────────────────────────────────────────────────────────────────────
-The Go standard library  go1.26.11
+The Go standard library  go1.26.12
 https://go.dev
 Copyright 2009 The Go Authors.
 
@@ -105,7 +105,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ───────────────────────────────────────────────────────────────────────────────
-github.com/goccy/go-json  v0.10.5
+github.com/goccy/go-json  v0.12.0
 MIT License
 
 Copyright (c) 2020 Masaaki Goshima
@@ -129,7 +129,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ───────────────────────────────────────────────────────────────────────────────
-github.com/klauspost/compress  v1.20.2
+github.com/klauspost/compress  v1.20.4
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
 
@@ -436,7 +436,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ───────────────────────────────────────────────────────────────────────────────
-github.com/molecule-man/go-brrr  v1.0.1
+github.com/molecule-man/go-brrr  v1.3.1
 MIT License
 
 Copyright (c) 2026 Andrii Berezhynskyi
@@ -478,7 +478,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ───────────────────────────────────────────────────────────────────────────────
-github.com/oschwald/maxminddb-golang  v1.13.0
+github.com/oschwald/maxminddb-golang  v1.13.1
 ISC License
 
 Copyright (c) 2015, Gregory J. Oschwald <oschwald@gmail.com>
@@ -729,7 +729,7 @@ SOFTWARE.
 
 
 ───────────────────────────────────────────────────────────────────────────────
-github.com/valyala/fasthttp  v1.74.0
+github.com/valyala/fasthttp  v1.80.0
 The MIT License (MIT)
 
 Copyright (c) 2015-present Aliaksandr Valialkin, VertaMedia, Kirill Danshin, Erik Dubbelboer, FastHTTP Authors
@@ -1131,7 +1131,7 @@ github.com/vishvananda/netns  v0.0.5
    limitations under the License.
 
 ───────────────────────────────────────────────────────────────────────────────
-golang.org/x/net  v0.62.0
+golang.org/x/net  v0.64.0
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -1161,7 +1161,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ───────────────────────────────────────────────────────────────────────────────
-golang.org/x/sys  v0.49.0
+golang.org/x/sys  v0.50.0
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -1191,7 +1191,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ───────────────────────────────────────────────────────────────────────────────
-golang.org/x/text  v0.43.0
+golang.org/x/text  v0.44.0
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -1426,7 +1426,7 @@ google.golang.org/genproto/googleapis/rpc  v0.0.0-20260817212433-ac3dfec99bb1
    limitations under the License.
 
 ───────────────────────────────────────────────────────────────────────────────
-google.golang.org/grpc  v1.85.0-dev.0.20260825072537-93e31b48545e
+google.golang.org/grpc  v1.85.0
 
                                  Apache License
                            Version 2.0, January 2004
