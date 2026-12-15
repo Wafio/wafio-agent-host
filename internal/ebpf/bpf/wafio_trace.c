@@ -1139,21 +1139,30 @@ static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32
  * Verifier safety: fixed compile-time slot offsets via X-macro expansion —
  * every probe_write touches evt->args + <literal>, which the verifier bounds
  * statically. 8 slots × 128 bytes (127 usable per argument). Zero padding
- * between slots is invisible to the userspace NUL-split join. */
+ * between slots is invisible to the userspace NUL-split join.
+ *
+ * A NULL pointer ends the list. What follows it is other memory of the
+ * process, its environment on a fresh stack, and must not be reported. An exec
+ * with an empty list has that NULL in argv[0]. */
 #define READ_ARG_SLOT(N)                                                       \
 	do {                                                                   \
 		arg = NULL;                                                    \
 		bpf_probe_read_user(&arg, sizeof(arg), &argv[N]);              \
-		if (arg)                                                       \
-			bpf_probe_read_user_str(                               \
-				evt->args + ((N) - 1) * TRACE_ARG_CHUNK,       \
-				TRACE_ARG_CHUNK, arg);                         \
+		if (!arg)                                                      \
+			return;                                                \
+		bpf_probe_read_user_str(                                       \
+			evt->args + ((N) - 1) * TRACE_ARG_CHUNK,               \
+			TRACE_ARG_CHUNK, arg);                                 \
 	} while (0)
 
 static __always_inline void
 read_argv_into(struct wafio_event *evt, const char * const *argv)
 {
-	const char *arg;
+	const char *arg = NULL;
+
+	bpf_probe_read_user(&arg, sizeof(arg), &argv[0]);
+	if (!arg)
+		return;
 	READ_ARG_SLOT(1); READ_ARG_SLOT(2); READ_ARG_SLOT(3); READ_ARG_SLOT(4);
 	READ_ARG_SLOT(5); READ_ARG_SLOT(6); READ_ARG_SLOT(7); READ_ARG_SLOT(8);
 }
