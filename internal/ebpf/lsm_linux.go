@@ -325,6 +325,7 @@ type lsmArmEntry struct {
 	hooks   uint64
 	public  bool
 	expires uint64
+	armedAt uint64 // monotonic ns of the first write of this arm
 }
 
 // lsmArmSweepAt: above this many armed entities an arm write first drops the
@@ -367,8 +368,23 @@ func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
 		m = map[string]lsmArmEntry{}
 		l.arms[a.Key] = m
 	}
-	m[ruleID] = lsmArmEntry{hooks: a.Hooks, public: a.Public, expires: now + u64FromInt64(a.Within.Nanoseconds())}
-	return l.writeArmLocked(a.Key, now)
+	old, again := m[ruleID]
+	again = again && old.expires > now // the same arm again: in the kernel since old.armedAt
+	m[ruleID] = lsmArmEntry{hooks: a.Hooks, public: a.Public, expires: now + u64FromInt64(a.Within.Nanoseconds()), armedAt: old.armedAt}
+	if err := l.writeArmLocked(a.Key, now); err != nil {
+		return err
+	}
+	if !again {
+		// In the kernel from here on, not from before the map write.
+		at, err := monotonicNow()
+		if err != nil {
+			return err
+		}
+		e := m[ruleID]
+		e.armedAt = at
+		m[ruleID] = e
+	}
+	return nil
 }
 
 // disarmLSM takes chain ruleID's arm of key away.
@@ -391,6 +407,50 @@ func (tm *TraceManager) disarmLSM(key lsmArmKey, ruleID string) error {
 		return err
 	}
 	return l.writeArmLocked(key, now)
+}
+
+// lsmArmCompletionGrace is how long the arm of a completed chain still
+// denies. The step that completes a chain is traced at syscall entry, so the
+// agent can read it and disarm before that same syscall reaches its LSM hook
+// (seen on a 6.8 VM: the disarm 110 µs after execve entry, bprm_check at
+// 134 µs, and the exec ran). A path lookup on a cold disk takes longer still.
+const lsmArmCompletionGrace = time.Second
+
+// releaseLSMArm ends chain ruleID's arm of key after evt completed the chain:
+// it denies for lsmArmCompletionGrace more (an earlier expiry stays), so the
+// completing step is still denied when its syscall reaches the hook. denied
+// reports that the arm was in the kernel, live and covering evt's hook, with
+// that hook's program attached, before evt entered its syscall: the kernel
+// refused that step.
+func (tm *TraceManager) releaseLSMArm(evt *TraceEvent, key lsmArmKey, ruleID string) (denied bool, err error) {
+	l := tm.lsm.Load()
+	if l == nil {
+		return false, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.links == nil {
+		return false, nil
+	}
+	e, ok := l.arms[key][ruleID]
+	if !ok {
+		return false, nil
+	}
+	if h, ok := lsmEventHooks[evt.EventName]; ok && e.hooks&(1<<h.hook) != 0 &&
+		e.armedAt < evt.MonotonicNs && evt.MonotonicNs < e.expires {
+		for _, name := range l.attached {
+			if lsmProgramHook[name] == h.hook {
+				denied = true
+			}
+		}
+	}
+	now, err := monotonicNow()
+	if err != nil {
+		return denied, err
+	}
+	e.expires = min(e.expires, now+u64FromInt64(lsmArmCompletionGrace.Nanoseconds()))
+	l.arms[key][ruleID] = e
+	return denied, l.writeArmLocked(key, now)
 }
 
 // clearLSMArms takes every arm away (the kill chains changed).

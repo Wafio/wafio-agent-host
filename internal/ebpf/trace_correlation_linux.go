@@ -62,9 +62,9 @@ func (tm *TraceManager) correlate(evt *TraceEvent) {
 		}
 	}
 	applyCorrelation(evt, ev, engine, correlationEffects{
-		kill: func(evt *TraceEvent, label string) {
+		kill: func(evt *TraceEvent, label string, stepDenied bool) {
 			evt.Action, evt.ActionName, evt.PolicyID = ActionKill, actionName(ActionKill), 0
-			tm.policyEngine.RecordCorrelationKill(label, *evt)
+			tm.policyEngine.RecordCorrelationKill(label, *evt, stepDenied)
 			tm.correlationKilled.Add(1)
 			tm.userspaceKill(evt, 0)
 		},
@@ -93,6 +93,13 @@ func (tm *TraceManager) correlate(evt *TraceEvent) {
 			if err := tm.disarmLSM(key, ruleID); err != nil {
 				tm.log.Printf("correlation chain %s: removing an arm failed: %v", ruleID, err)
 			}
+		},
+		release: func(evt *TraceEvent, key lsmArmKey, ruleID string) bool {
+			denied, err := tm.releaseLSMArm(evt, key, ruleID)
+			if err != nil {
+				tm.log.Printf("correlation chain %s: ending an arm failed: %v", ruleID, err)
+			}
+			return denied
 		},
 	})
 }

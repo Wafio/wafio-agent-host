@@ -197,7 +197,15 @@ own events to the same engine as ingest:
   pidfd SIGKILL. The enforcement log names the chain (mode `correlation`).
   A userspace kill entry, of a chain or a Kill policy, is sent with its signal
   outcome: it waits up to 2 seconds for it, and entries after it wait too.
-  An outcome later than that arrives as a separate `deferred_outcome` record.
+  An entry sent without its outcome (past those 2 seconds, or a deferred
+  kernel request) has signal outcome `requested`; the outcome then arrives as
+  a separate `deferred_outcome` record with the same name, chain or policy.
+  When the agent stops, it sends what is still queued in a last batch and
+  waits up to 3 seconds for the control plane's receipt.
+  When an arm (below) refused the step that completed the chain and the
+  process exited before the kill reached it, the entry has signal outcome
+  `blocked` and counts as a success: the step did not happen and nothing was
+  left to kill.
 - The agent classifies each event as ingest does before correlating (paths,
   lineage, the detection rules its forward filter holds) and leaves out the
   events ingest suppresses. Fields the agent adds only when it sends an event
@@ -207,8 +215,10 @@ own events to the same engine as ingest:
   agent arms the last step in BPF-LSM for the process or the cgroup, until the
   stage's window (counted from the event) ends: an exec, a connect or send
   (only to a public address when the stage names `dest_scope` public), an open
-  and so on fail with `EPERM`. The arm goes when the chain restarts, moves on
-  or completes, and when the kill chains change. A last stage the kernel cannot
+  and so on fail with `EPERM`. The arm goes when the chain restarts or moves
+  on, and when the kill chains change. A chain that completes keeps its arm
+  for one more second: the step that completed it is traced when its syscall
+  starts, so the agent can read it before that syscall reaches its LSM hook. A last stage the kernel cannot
   hold to its meaning (a filename or address condition, the process name of a
   cgroup chain) is not armed, nor is a protected process or the root cgroup;
   the kill on completion still applies.

@@ -332,8 +332,10 @@ func TestLSMHelper(t *testing.T) {
 				_ = f.Close()
 			}
 		case "connect":
+			// A denial is EPERM at once; an unreachable public address would
+			// otherwise wait out the kernel's SYN retries (about two minutes).
 			var c net.Conn
-			if c, err = net.Dial("tcp", arg); err == nil {
+			if c, err = net.DialTimeout("tcp", arg, 2*time.Second); err == nil {
 				_ = c.Close()
 			}
 		case "exec":
@@ -633,6 +635,47 @@ func TestKernelLSMArms(t *testing.T) {
 	})
 	if slices.Contains(got, "EPERM") {
 		t.Errorf("after disarm: %v", got)
+	}
+	// Released by the step that completed the chain: still denied for the
+	// grace period (that step may not have reached its hook yet), then not.
+	// The step reports denied only when the arm was in place before it.
+	got = runLSMHelper(t, []string{"connect " + public}, func(pid uint32, ticks uint64) {
+		key := lsmArmKey{TGID: pid, StartTicks: ticks}
+		before, err := monotonicNow()
+		if err != nil {
+			t.Fatal(err)
+		}
+		armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks)
+		after, err := monotonicNow()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: before}, key, "egress-chain"); err != nil || d {
+			t.Errorf("step before the arm: denied %v, %v", d, err)
+		}
+		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: after}, key, "egress-chain"); err != nil || !d {
+			t.Errorf("step after the arm: denied %v, %v", d, err)
+		}
+		if d, _ := tm.releaseLSMArm(&TraceEvent{EventName: "openat", MonotonicNs: after}, key, "egress-chain"); d {
+			t.Error("a step on a hook the arm does not cover reported denied")
+		}
+	})
+	if got[0] != "EPERM" {
+		t.Errorf("within the completion grace: %v", got)
+	}
+	denied++
+	if lsmArmCompletionGrace > 10*time.Second {
+		t.Fatalf("completion grace %s: the next check waits it out", lsmArmCompletionGrace)
+	}
+	got = runLSMHelper(t, []string{"connect " + public}, func(pid uint32, ticks uint64) {
+		armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks)
+		if _, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect"}, lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(lsmArmCompletionGrace + 50*time.Millisecond)
+	})
+	if got[0] == "EPERM" {
+		t.Errorf("after the completion grace: %v", got)
 	}
 	// Another process start under the same pid would not match: an arm for
 	// the wrong start ticks denies nothing.

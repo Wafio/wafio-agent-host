@@ -74,11 +74,20 @@ func TestApplyCorrelation(t *testing.T) {
 	escalate := *three
 	escalate.ID, escalate.Action = "e", tracefilter.CorrelationActionEscalate
 	engine := tracefilter.NewCorrelationEngine(three, &twin, &escalate)
-	var kills, armed, disarmed []string
+	var kills, armed, disarmed, released []string
+	var deniedKills []bool
+	releaseDenies := false
 	fx := correlationEffects{
-		kill:   func(_ *TraceEvent, label string) { kills = append(kills, label) },
+		kill: func(_ *TraceEvent, label string, stepDenied bool) {
+			kills = append(kills, label)
+			deniedKills = append(deniedKills, stepDenied)
+		},
 		arm:    func(_ *TraceEvent, a lsmArmSpec, id string) { armed = append(armed, id) },
 		disarm: func(_ lsmArmKey, id string) { disarmed = append(disarmed, id) },
+		release: func(_ *TraceEvent, _ lsmArmKey, id string) bool {
+			released = append(released, id)
+			return releaseDenies && id == "k2" // one of two chains held the step
+		},
 	}
 	apply := func(evt *TraceEvent) { applyCorrelation(evt, correlationEventOf(evt), engine, fx) }
 	base := time.Now()
@@ -92,18 +101,30 @@ func TestApplyCorrelation(t *testing.T) {
 		t.Fatalf("after stage 1: armed %v disarmed %v kills %v", armed, disarmed, kills)
 	}
 	apply(corrEvent("execve", base.Add(2*time.Second)))
-	if len(kills) != 1 || kills[0] != "Drop_Chmod_Exec" || len(disarmed) != 2 {
-		t.Fatalf("completion: kills %v disarmed %v", kills, disarmed)
+	// The completing step releases the arms (they outlive it briefly), it
+	// does not take them away; the kill names the first chain.
+	if len(kills) != 1 || kills[0] != "Drop_Chmod_Exec" || len(released) != 2 || len(disarmed) != 0 || deniedKills[0] {
+		t.Fatalf("completion: kills %v (denied %v) released %v disarmed %v", kills, deniedKills, released, disarmed)
 	}
+	// Denied by the arm of either chain: the kill hears of it.
+	engine = tracefilter.NewCorrelationEngine(three, &twin)
+	kills, deniedKills, releaseDenies = nil, nil, true
+	apply(corrEvent("openat", base))
+	apply(corrEvent("chmod", base.Add(time.Second)))
+	apply(corrEvent("execve", base.Add(2*time.Second)))
+	if len(kills) != 1 || !deniedKills[0] {
+		t.Fatalf("step denied by the second chain's arm: kills %v denied %v", kills, deniedKills)
+	}
+	releaseDenies = false
 
 	// A chain that starts over takes its arm away.
 	engine = tracefilter.NewCorrelationEngine(three)
-	armed, disarmed, kills = nil, nil, nil
+	armed, disarmed, released, kills = nil, nil, nil, nil
 	apply(corrEvent("openat", base))
 	apply(corrEvent("chmod", base.Add(time.Second)))
 	apply(corrEvent("openat", base.Add(2*time.Second)))
-	if len(armed) != 1 || len(disarmed) != 2 {
-		t.Fatalf("restart: armed %v disarmed %v", armed, disarmed)
+	if len(armed) != 1 || len(disarmed) != 2 || len(released) != 0 {
+		t.Fatalf("restart: armed %v disarmed %v released %v", armed, disarmed, released)
 	}
 
 	// Killed by a policy already: no second kill.

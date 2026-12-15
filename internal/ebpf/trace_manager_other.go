@@ -46,6 +46,7 @@ func (tm *TraceManager) GetPolicy(_ uint32) (*EnforcementPolicy, error) {
 func (tm *TraceManager) ListPolicies() []EnforcementPolicy               { return nil }
 func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry   { return nil }
 func (tm *TraceManager) DrainEnforcementLog(_ int) []EnforcementLogEntry { return nil }
+func (tm *TraceManager) ReleaseOutcomeHold()                             {}
 func (tm *TraceManager) ClearEnforcementLog()                            {}
 
 func (tm *TraceManager) ReplacePolicies(_ []EnforcementPolicy) error          { return ErrTraceNotSupported }

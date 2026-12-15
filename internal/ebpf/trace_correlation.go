@@ -161,11 +161,15 @@ func correlationArmFor(rule *tracefilter.CorrelationRule, evt *TraceEvent, ev tr
 	return a, true
 }
 
-// correlationEffects are what a chain step does on the host.
+// correlationEffects are what a chain step does on the host. release ends
+// the arm of a chain that evt completed (that step's syscall may not have
+// reached its LSM hook yet, so the arm outlives it briefly) and reports
+// whether the arm denied evt's step; kill gets that as stepDenied.
 type correlationEffects struct {
-	kill   func(evt *TraceEvent, label string)
-	arm    func(evt *TraceEvent, a lsmArmSpec, ruleID string)
-	disarm func(key lsmArmKey, ruleID string)
+	kill    func(evt *TraceEvent, label string, stepDenied bool)
+	arm     func(evt *TraceEvent, a lsmArmSpec, ruleID string)
+	disarm  func(key lsmArmKey, ruleID string)
+	release func(evt *TraceEvent, key lsmArmKey, ruleID string) (denied bool)
 }
 
 // applyCorrelation feeds ev, the engine view of evt, to the kill chains. A
@@ -174,7 +178,7 @@ type correlationEffects struct {
 // step takes the rule's arm of that entity away (the chain restarted or moved
 // on).
 func applyCorrelation(evt *TraceEvent, ev tracefilter.CorrelationEvent, engine *tracefilter.CorrelationEngine, fx correlationEffects) {
-	killed := evt.Action == ActionKill
+	label, denied := "", false
 	for _, s := range engine.Steps(ev) {
 		if !s.Rule.Kills() {
 			continue
@@ -186,11 +190,17 @@ func applyCorrelation(evt *TraceEvent, ev tracefilter.CorrelationEvent, engine *
 			}
 		}
 		if key, ok := correlationArmKey(s.Rule, evt); ok {
-			fx.disarm(key, s.Rule.ID)
+			if s.Completed {
+				denied = fx.release(evt, key, s.Rule.ID) || denied
+			} else {
+				fx.disarm(key, s.Rule.ID)
+			}
 		}
-		if s.Completed && !killed {
-			fx.kill(evt, s.Rule.Label())
-			killed = true
+		if s.Completed && label == "" {
+			label = s.Rule.Label()
 		}
+	}
+	if label != "" && evt.Action != ActionKill {
+		fx.kill(evt, label, denied)
 	}
 }

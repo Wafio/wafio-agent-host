@@ -318,6 +318,8 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 
 	select {
 	case <-ctx.Done():
+		// The stream sends its last batch before the trace manager stops.
+		WaitEBPFGRPCStream(ebpfFinalFlushTimeout + time.Second)
 		return nil
 	case err := <-errCh:
 		return err

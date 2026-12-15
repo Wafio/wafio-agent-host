@@ -63,6 +63,9 @@ var (
 	// eBPF managers set by SetEBPFManagers; used to collect telemetry.
 	ebpfGRPCEBPFMgr  *wafebpf.Manager
 	ebpfGRPCTraceMgr *wafebpf.TraceManager
+	// ebpfGRPCDone is closed when the reconnect loop has returned; nil
+	// before StartEBPFGRPCStreamIfConfigured.
+	ebpfGRPCDone chan struct{}
 
 	// ebpfGRPCEnricher is the GeoIPEnricher used for CIDR bulk-loading when
 	// geo-blocked countries change. Set via SetEBPFGeoEnricher.
@@ -194,12 +197,35 @@ func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
 	// The host keeps its last good firewall policy across restarts: re-apply
 	// it before the stream exists, control plane pinned first.
 	restoreLastGoodFirewall(ctx, cfg.serverAddr)
-	go runEBPFGRPCStream(ctx, cfg)
+	done := make(chan struct{})
+	ebpfGRPCMu.Lock()
+	ebpfGRPCDone = done
+	ebpfGRPCMu.Unlock()
+	go func() {
+		defer close(done)
+		runEBPFGRPCStream(ctx, cfg)
+	}()
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Internal reconnect loop
 // ──────────────────────────────────────────────────────────────────────────────
+
+// WaitEBPFGRPCStream waits, at most d, until the stream started by
+// StartEBPFGRPCStreamIfConfigured has ended after its context did, which is
+// after its last telemetry batch. Without a stream it returns at once.
+func WaitEBPFGRPCStream(d time.Duration) {
+	ebpfGRPCMu.Lock()
+	done := ebpfGRPCDone
+	ebpfGRPCMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(d):
+	}
+}
 
 func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 	var backoff agentcore.ReconnectBackoff
@@ -258,8 +284,15 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	}
 	defer func() { _ = conn.Close() }() // shutdown path; nothing left to report
 
+	// The stream outlives ctx by its last telemetry batch (finishEBPFStream);
+	// until it is up, the end of ctx ends it at once.
+	streamCtx, stopStream := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopStream()
+	stopEarly := context.AfterFunc(ctx, stopStream)
+	defer stopEarly()
+
 	client := agentv1.NewAgentControlClient(conn)
-	stream, err := client.Stream(ctx)
+	stream, err := client.Stream(streamCtx)
 	if err != nil {
 		return fmt.Errorf("open stream: %w", err)
 	}
@@ -428,6 +461,18 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 			sendEBPFTelemetry(send, demand, payload)
 		})
 	}()
+
+	// ── Last batch when the agent stops ───────────────────────────────────
+	if stopEarly() {
+		go func() {
+			select {
+			case <-streamCtx.Done():
+			case <-ctx.Done():
+				finishEBPFStream(send, demand, pc, forward, tMgr)
+				stopStream()
+			}
+		}()
+	}
 
 	// ── Receive loop ──────────────────────────────────────────────────────
 	for {
@@ -1060,14 +1105,58 @@ func sendEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetry
 	flushEBPFTelemetry(send, demand)
 }
 
-func flushEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetryDemand) {
+// flushEBPFTelemetry sends the next retained batch that is due; false: none was.
+func flushEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetryDemand) bool {
 	batch := ebpfTelemetryRetention.next(time.Now())
 	if batch == nil {
-		return
+		return false
 	}
 	if err := send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Ack{Ack: telemetryAck(batch.body, demand.gzip())}}); err != nil {
 		ebpfTelemetrySendFailures.Add(1)
 		log.Printf("[ebpf-grpc] telemetry send failed; retained for bounded retry: %v", err)
+	}
+	return true
+}
+
+// ebpfFinalFlushTimeout bounds finishEBPFStream.
+const ebpfFinalFlushTimeout = 3 * time.Second
+
+// finishEBPFStream runs when the agent stops on a connected stream: the events
+// and enforcement entries still queued go in a last batch, every retained
+// batch is sent, and their receipts are awaited (at most
+// ebpfFinalFlushTimeout), so a kill just before a restart still reaches the
+// control plane. Kill entries waiting for their outcome go as they are.
+func finishEBPFStream(send func(*agentv1.AgentMessage) error, demand *telemetryDemand, pc *PushClient,
+	forward *traceForwardFilter, tMgr *wafebpf.TraceManager) {
+	deadline := time.Now().Add(ebpfFinalFlushTimeout)
+	if tMgr != nil {
+		tMgr.ReleaseOutcomeHold()
+	}
+	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
+		payload := &PushPayload{}
+		pc.collectFastBatch(payload, false, forward)
+		if len(payload.Events) == 0 && len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 {
+			break
+		}
+		sendEBPFTelemetry(send, demand, payload)
+		if !payload.fullBatch() {
+			break
+		}
+	}
+	start := time.Now()
+	for {
+		for flushEBPFTelemetry(send, demand) {
+		}
+		pending := ebpfTelemetryRetention.snapshot().PendingBatches
+		if pending == 0 {
+			log.Printf("[ebpf-grpc] stopping: last telemetry confirmed after %s", time.Since(start).Round(time.Millisecond))
+			return
+		}
+		if !time.Now().Before(deadline) {
+			log.Printf("[ebpf-grpc] stopping: %d telemetry batches unconfirmed after %s", pending, ebpfFinalFlushTimeout)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

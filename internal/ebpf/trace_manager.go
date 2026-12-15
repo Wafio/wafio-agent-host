@@ -797,6 +797,12 @@ func (tm *TraceManager) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.DrainEnforcementLog(limit)
 }
 
+// ReleaseOutcomeHold lets the next drain send every enforcement entry, kill
+// entries still waiting for their outcome too; for the last batch at stop.
+func (tm *TraceManager) ReleaseOutcomeHold() {
+	tm.policyEngine.ReleaseOutcomeHold()
+}
+
 func (tm *TraceManager) ClearEnforcementLog() {
 	tm.policyEngine.ClearEnforcementLog()
 }
