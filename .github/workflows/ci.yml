@@ -25,17 +25,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: true
           cache-dependency-path: go.sum
-      - name: Install gitleaks 8.30.1 and golangci-lint 2.13.1
+      - name: Install gitleaks 8.30.1 and golangci-lint 2.16.0
         run: |
           curl -fsSL -o /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
-          curl -fsSL -o /tmp/golangci-lint.tgz https://github.com/golangci/golangci-lint/releases/download/v2.13.1/golangci-lint-2.13.1-linux-amd64.tar.gz
-          echo "b17bfbc9d4aaa48be7f4f1ce3240bc3d8200c870c072bacf15c26219e2cfb9cc  /tmp/golangci-lint.tgz" | sha256sum -c -
-          sudo tar -xzf /tmp/golangci-lint.tgz -C /usr/local/bin --strip-components=1 golangci-lint-2.13.1-linux-amd64/golangci-lint
+          curl -fsSL -o /tmp/golangci-lint.tgz https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz
+          echo "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  /tmp/golangci-lint.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/golangci-lint.tgz -C /usr/local/bin --strip-components=1 golangci-lint-2.16.0-linux-amd64/golangci-lint
       # scripts/build-ebpf.sh builds with the clang of the runner when the libbpf headers are there.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm libbpf-dev
       - run: scripts/ci-local.sh
