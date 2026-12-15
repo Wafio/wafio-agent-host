@@ -531,22 +531,38 @@ func TestKernelLSMDeniesBeforeKill(t *testing.T) {
 			{Within: time.Minute, Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "execve"}}},
 		},
 	}})
-	trueBin, err := exec.LookPath("true")
-	if err != nil {
-		t.Skip("no true binary")
+	ran := filepath.Join(tmp, "ran")
+	lastStep := filepath.Join(tmp, "last-step")
+	if err := os.WriteFile(lastStep, []byte("#!/bin/sh\necho x > "+ran+"\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// The pause lets the agent read the second open before the exec: an arm
-	// reaches a last step only once the agent has seen the step before it.
-	res := run("open " + mark1 + "\nopen " + mark2 + "\nsleep 500ms\nexecself " + trueBin)
-	t.Logf("chain: %s", res)
-	// 5.10 has no exec program to arm: the kill alone.
+	// 5.10 has no exec program to arm: the kill alone, which may come after
+	// the program started.
 	execHooked := slices.Contains(tm.lsm.Load().attached, "wafio_lsm_exec")
-	if !waitFor(5*time.Second, func() bool {
+	// The kill can land before the exec reaches the hook: the kernel then
+	// gives the exec up and no denial is counted. So the program must not run
+	// in any attempt, and the arm must deny in one of them.
+	for attempt := uint64(1); ; attempt++ {
+		// The pause lets the agent read the second open before the exec: an arm
+		// reaches a last step only once the agent has seen the step before it.
+		res := run("open " + mark1 + "\nopen " + mark2 + "\nsleep 500ms\nexecself " + lastStep)
+		t.Logf("chain, attempt %d: %s", attempt, res)
+		if !waitFor(5*time.Second, func() bool { return tm.Status().CorrelationKills >= attempt }) {
+			t.Fatalf("correlation_kills = %d after %d chains", tm.Status().CorrelationKills, attempt)
+		}
+		if !execHooked {
+			break
+		}
+		if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the last step of the chain ran (%v)", err)
+		}
 		st := tm.Status()
-		return st.CorrelationKills > 0 && (st.LSMDeniedArmed > 0 || !execHooked)
-	}) {
-		st := tm.Status()
-		t.Errorf("correlation_kills = %d, lsm_denied_armed = %d, correlation_arms = %d (%s)", st.CorrelationKills, st.LSMDeniedArmed, st.CorrelationArms, res)
+		if st.LSMDeniedArmed > 0 {
+			break
+		}
+		if attempt == 10 {
+			t.Fatalf("lsm_denied_armed = 0 and correlation_arms = %d after %d chains", st.CorrelationArms, attempt)
+		}
 	}
 }
 
