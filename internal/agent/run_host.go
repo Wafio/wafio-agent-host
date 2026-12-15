@@ -35,6 +35,9 @@ type HostConfig struct {
 	// eBPF runtime security tracing (Linux only)
 	TraceEnabled    bool
 	TraceObjectPath string
+	// LSMDeny: Kill policies also deny the operation through BPF-LSM where
+	// the kernel runs it. Off unless set (--lsm-deny or WAFIO_LSM_DENY).
+	LSMDeny bool
 	// Protected processes: never targeted by Kill enforcement. Added
 	// to the built-in list unless ProtectedReplaceDefaults; see
 	// wafebpf.ProtectedProcessConfig and host_protect_config.go.
@@ -190,6 +193,7 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 	if cfg.TraceEnabled && runtime.GOOS == "linux" {
 		tmgr := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{
 			ObjectPath: cfg.TraceObjectPath,
+			LSMDeny:    cfg.LSMDeny,
 
 			ProtectedProcessNames:    cfg.ProtectedProcessNames,
 			ProtectedExePaths:        cfg.ProtectedExePaths,
@@ -314,6 +318,8 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 
 	select {
 	case <-ctx.Done():
+		// The stream sends its last batch before the trace manager stops.
+		WaitEBPFGRPCStream(ebpfFinalFlushTimeout + time.Second)
 		return nil
 	case err := <-errCh:
 		return err

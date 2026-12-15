@@ -34,6 +34,15 @@ type PolicyEngine struct {
 	droppedLogEntries uint64
 	lastLogTime       time.Time
 
+	// sentBeforeOutcome remembers kill entries that left the log before their
+	// signal outcome (a kernel request, or a userspace kill past
+	// killOutcomeHold), so the deferred_outcome record that follows carries
+	// their name; sentBeforeOutcomeOrder evicts the oldest past maxLogEntries.
+	sentBeforeOutcome      map[outcomeKey]EnforcementLogEntry
+	sentBeforeOutcomeOrder []outcomeKey
+	// holdReleased: the agent is stopping, every entry may be sent now.
+	holdReleased bool
+
 	// Callback to push kernel-level rules to BPF map
 	pushKernelRule   func(eventType uint32, rule TraceEnforceRuleBPF) error
 	removeKernelRule func(eventType uint32) error
@@ -376,6 +385,9 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			MITRETactic:        tactic,
 			Severity:           severity,
 			Tags:               tags,
+		}
+		if bestAction == ActionKill {
+			entry.awaitingSince = time.Now()
 		}
 
 		pe.enforcementLog = append(pe.enforcementLog, entry)
@@ -728,7 +740,7 @@ func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	n := len(pe.enforcementLog)
+	n := pe.drainableLocked(time.Now())
 	if n == 0 {
 		return nil
 	}
@@ -737,6 +749,17 @@ func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	}
 	out := make([]EnforcementLogEntry, limit)
 	copy(out, pe.enforcementLog[:limit])
+	for i := range out {
+		e := &out[i]
+		if !e.awaitingSince.IsZero() {
+			// Sent without its outcome: it is still on its way.
+			e.awaitingSince = time.Time{}
+			e.Event.SignalOutcome = "requested"
+		}
+		if e.Action == "kill" && e.Event.SignalOutcome == "requested" {
+			pe.rememberSentBeforeOutcomeLocked(*e)
+		}
+	}
 	// Shift remaining entries to the front so future appends start fresh.
 	pe.enforcementLog = append(pe.enforcementLog[:0], pe.enforcementLog[limit:]...)
 	return out
@@ -747,13 +770,120 @@ func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 func (pe *PolicyEngine) EnforcementLogPending() bool {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	return len(pe.enforcementLog) > 0
+	return pe.drainableLocked(time.Now()) > 0
+}
+
+// killOutcomeHold is how long a userspace kill entry stays back for its
+// signal outcome. The outcome normally follows within microseconds; sent
+// before it, the entry would reach the control plane as a failure, followed
+// by a separate deferred_outcome record.
+const killOutcomeHold = 2 * time.Second
+
+// drainableLocked is the number of leading entries that may be sent now: up
+// to the first kill entry still waiting for its outcome, in log order.
+func (pe *PolicyEngine) drainableLocked(now time.Time) int {
+	if pe.holdReleased {
+		return len(pe.enforcementLog)
+	}
+	for i := range pe.enforcementLog {
+		if w := pe.enforcementLog[i].awaitingSince; !w.IsZero() && now.Sub(w) < killOutcomeHold {
+			return i
+		}
+	}
+	return len(pe.enforcementLog)
+}
+
+// ReleaseOutcomeHold lets every entry be sent at once, outcome or not; the
+// agent calls it when it stops, before the last telemetry batch.
+func (pe *PolicyEngine) ReleaseOutcomeHold() {
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.holdReleased = true
+}
+
+// outcomeKey identifies a kill entry: the policy (0 for a correlation chain)
+// and the event that triggered it.
+type outcomeKey struct {
+	policyID    uint32
+	timestampNs int64
+	pid         uint32
+}
+
+func (pe *PolicyEngine) rememberSentBeforeOutcomeLocked(e EnforcementLogEntry) {
+	if pe.sentBeforeOutcome == nil {
+		pe.sentBeforeOutcome = make(map[outcomeKey]EnforcementLogEntry)
+	}
+	k := outcomeKey{e.PolicyID, e.Event.TimestampNs, e.Event.PID}
+	if _, ok := pe.sentBeforeOutcome[k]; !ok {
+		pe.sentBeforeOutcomeOrder = append(pe.sentBeforeOutcomeOrder, k)
+	}
+	pe.sentBeforeOutcome[k] = e
+	for len(pe.sentBeforeOutcomeOrder) > pe.maxLogEntries {
+		delete(pe.sentBeforeOutcome, pe.sentBeforeOutcomeOrder[0])
+		pe.sentBeforeOutcomeOrder = pe.sentBeforeOutcomeOrder[1:]
+	}
+}
+
+// takeSentBeforeOutcomeLocked returns and forgets the sent entry of k.
+func (pe *PolicyEngine) takeSentBeforeOutcomeLocked(k outcomeKey) (EnforcementLogEntry, bool) {
+	e, ok := pe.sentBeforeOutcome[k]
+	if !ok {
+		return e, false
+	}
+	delete(pe.sentBeforeOutcome, k)
+	for i, o := range pe.sentBeforeOutcomeOrder {
+		if o == k {
+			pe.sentBeforeOutcomeOrder = append(pe.sentBeforeOutcomeOrder[:i], pe.sentBeforeOutcomeOrder[i+1:]...)
+			break
+		}
+	}
+	return e, true
 }
 
 func (pe *PolicyEngine) ClearEnforcementLog() {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 	pe.enforcementLog = nil
+}
+
+// RecordCorrelationKill appends the enforcement entry of a correlation chain
+// that kills evt's process (policy 0, mode correlation); the kill's outcome
+// lands on it through RecordSignalOutcome(0, ...). stepDenied: BPF-LSM
+// refused evt's step. The entry shows evt as critical, as the control plane
+// stores the event that completes a chain.
+func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent, stepDenied bool) {
+	evt.Severity, evt.SeverityName = SevCritical, severityName(SevCritical)
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.enforcementLog = append(pe.enforcementLog, EnforcementLogEntry{
+		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
+		Action: "kill", Mode: "correlation", Event: evt, awaitingSince: time.Now(), stepDenied: stepDenied,
+	})
+	if len(pe.enforcementLog) > pe.maxLogEntries {
+		pe.droppedLogEntries += u64FromInt(len(pe.enforcementLog) - pe.maxLogEntries)
+		pe.enforcementLog = pe.enforcementLog[len(pe.enforcementLog)-pe.maxLogEntries:]
+	}
+}
+
+// errProcessExited marks a kill that found its process gone (ESRCH).
+var errProcessExited = errors.New("process exited before kill")
+
+// setOutcome fills e from a kill's result: accepted, the failure (outcome as
+// given, else failed), or blocked when BPF-LSM refused the step and the
+// process exited before the kill (the step did not happen, nothing was left
+// to kill).
+func (e *EnforcementLogEntry) setOutcome(outcome string, err error) {
+	e.Success, e.FailureReason, e.Event.SignalOutcome = err == nil, "", "accepted"
+	switch {
+	case err == nil:
+	case e.stepDenied && errors.Is(err, errProcessExited):
+		e.Success, e.Event.SignalOutcome = true, "blocked"
+	default:
+		e.Event.SignalOutcome, e.FailureReason = outcome, err.Error()
+		if outcome == "" {
+			e.Event.SignalOutcome = "failed"
+		}
+	}
 }
 
 // RecordSignalOutcome records helper acceptance, never proof of process exit.
@@ -765,30 +895,26 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		if e.PolicyID != policyID || e.Event.TimestampNs != evt.TimestampNs || e.Event.PID != evt.PID {
 			continue
 		}
-		e.Success = err == nil
-		e.Event.SignalOutcome = "accepted"
-		if err != nil {
-			e.Event.SignalOutcome = evt.SignalOutcome
-			if e.Event.SignalOutcome == "" {
-				e.Event.SignalOutcome = "failed"
-			}
-			e.FailureReason = err.Error()
-		}
+		e.awaitingSince = time.Time{}
+		e.setOutcome(evt.SignalOutcome, err)
 		return
 	}
 	// The requested record may already have been drained for telemetry. Emit
 	// a distinct outcome record while retaining the original event identity.
-	outcome := evt.SignalOutcome
-	evt.SignalOutcome = "accepted"
-	entry := EnforcementLogEntry{Timestamp: pe.nextLogTimestampLocked(), PolicyID: policyID, Action: "kill", Mode: "deferred_outcome", Success: err == nil, Event: evt}
-	if err != nil {
-		entry.Event.SignalOutcome = "failed"
-		if outcome != "" {
-			entry.Event.SignalOutcome = outcome
-		}
-		entry.FailureReason = err.Error()
-	}
-	if p := pe.policies[policyID]; p != nil {
+	entry := EnforcementLogEntry{Timestamp: pe.nextLogTimestampLocked(), PolicyID: policyID, Action: "kill", Mode: "deferred_outcome", Event: evt}
+	sent, wasSent := pe.takeSentBeforeOutcomeLocked(outcomeKey{policyID, evt.TimestampNs, evt.PID})
+	entry.stepDenied = wasSent && sent.stepDenied
+	entry.setOutcome(evt.SignalOutcome, err)
+	if wasSent {
+		// The entry it completes: same name, also for a correlation chain
+		// (policy 0) and a policy changed since.
+		entry.PolicyName = sent.PolicyName
+		entry.MITRETechniqueID = sent.MITRETechniqueID
+		entry.MITRETechniqueName = sent.MITRETechniqueName
+		entry.MITRETactic = sent.MITRETactic
+		entry.Severity = sent.Severity
+		entry.Tags = append([]string(nil), sent.Tags...)
+	} else if p := pe.policies[policyID]; p != nil {
 		entry.PolicyName = p.Name
 		entry.MITRETechniqueID = p.MITRETechniqueID
 		entry.MITRETechniqueName = p.MITRETechniqueName
@@ -809,7 +935,10 @@ func (pe *PolicyEngine) RecordSignalRequested(policyID uint32, evt TraceEvent) {
 	for i := len(pe.enforcementLog) - 1; i >= 0; i-- {
 		e := &pe.enforcementLog[i]
 		if e.PolicyID == policyID && e.Event.TimestampNs == evt.TimestampNs && e.Event.PID == evt.PID {
-			e.Mode = "deferred"
+			e.awaitingSince = time.Time{} // a kernel request: its outcome may take long, so it is sent as requested
+			if e.Mode != "correlation" {
+				e.Mode = "deferred"
+			}
 			e.Event.SignalOutcome = "requested"
 			e.Success = false
 			return

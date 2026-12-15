@@ -1,8 +1,11 @@
 package ebpf
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // PolicyEngine decides whether a process on a customer's host gets killed. It
@@ -474,6 +477,175 @@ func TestDeferredOutcomeSurvivesRequestedDrain(t *testing.T) {
 	}
 	if outcomes[0].Event.TimestampNs != requested[0].Event.TimestampNs || outcomes[0].Timestamp == requested[0].Timestamp {
 		t.Fatal("outcome correlation or record identity lost")
+	}
+}
+
+func TestKillEntryWaitsForItsOutcomeBeforeDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policyID func(*PolicyEngine) uint32
+		record   func(*PolicyEngine, TraceEvent)
+	}{
+		{"policy", func(pe *PolicyEngine) uint32 {
+			return addPolicy(t, pe, EnforcementPolicy{Name: "kill", Enabled: true, Action: "kill", KillAcknowledged: true}).ID
+		}, func(pe *PolicyEngine, evt TraceEvent) { pe.Evaluate(evt) }},
+		{"correlation", func(*PolicyEngine) uint32 { return 0 },
+			func(pe *PolicyEngine, evt TraceEvent) { pe.RecordCorrelationKill("chain", evt, false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pe := NewPolicyEngine()
+			id := tc.policyID(pe)
+			evt := TraceEvent{PID: 4242, TimestampNs: 123}
+			tc.record(pe, evt)
+			if pe.EnforcementLogPending() || len(pe.DrainEnforcementLog(10)) != 0 {
+				t.Fatal("kill entry sent before its signal outcome")
+			}
+			pe.RecordSignalOutcome(id, evt, nil)
+			if !pe.EnforcementLogPending() {
+				t.Fatal("entry with its outcome not pending")
+			}
+			got := pe.DrainEnforcementLog(10)
+			if len(got) != 1 || !got[0].Success || got[0].Mode == "deferred_outcome" || got[0].Event.SignalOutcome != "accepted" {
+				t.Fatalf("want one accepted entry, got %+v", got)
+			}
+			if tc.name == "correlation" && (got[0].PolicyName != "Correlation: chain" || got[0].Mode != "correlation") {
+				t.Fatalf("correlation identity lost: %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestKillEntryWithoutOutcomeIsSentAfterHold(t *testing.T) {
+	pe := NewPolicyEngine()
+	addPolicy(t, pe, EnforcementPolicy{Name: "alert", Enabled: true, Action: "alert", EventTypes: []string{"connect"}})
+	evt := TraceEvent{PID: 4242, TimestampNs: 123}
+	pe.RecordCorrelationKill("chain", evt, false)
+	pe.Evaluate(TraceEvent{PID: 7, TimestampNs: 124, EventName: "connect"})
+	if got := pe.DrainEnforcementLog(10); len(got) != 0 {
+		t.Fatalf("entry behind a waiting kill sent out of order: %+v", got)
+	}
+	pe.enforcementLog[0].awaitingSince = time.Now().Add(-killOutcomeHold)
+	got := pe.DrainEnforcementLog(10)
+	if len(got) != 2 || got[0].Mode != "correlation" || got[0].Success || got[0].Event.SignalOutcome != "requested" || got[1].Action != "alert" {
+		t.Fatalf("want the expired kill (requested) then the alert, got %+v", got)
+	}
+	pe.RecordSignalOutcome(0, evt, nil)
+	late := pe.DrainEnforcementLog(10)
+	if len(late) != 1 || late[0].Mode != "deferred_outcome" || !late[0].Success || late[0].PolicyName != "Correlation: chain" {
+		t.Fatalf("late outcome lost or unnamed: %+v", late)
+	}
+	// Taken once: a second outcome for the same event has no entry to name.
+	pe.RecordSignalOutcome(0, evt, nil)
+	if again := pe.DrainEnforcementLog(10); len(again) != 1 || again[0].PolicyName != "" {
+		t.Fatalf("sent entry not forgotten after its outcome: %+v", again)
+	}
+}
+
+// A chain kill that falls back to a kernel request keeps its mode and name:
+// the request is sent at once, and the outcome record names the chain.
+func TestCorrelationKernelRequestOutcomeNamesChain(t *testing.T) {
+	pe := NewPolicyEngine()
+	evt := TraceEvent{PID: 4242, TimestampNs: 123}
+	pe.RecordCorrelationKill("chain", evt, false)
+	pe.RecordSignalRequested(0, evt)
+	got := pe.DrainEnforcementLog(10)
+	if len(got) != 1 || got[0].Mode != "correlation" || got[0].Event.SignalOutcome != "requested" || got[0].PolicyName != "Correlation: chain" {
+		t.Fatalf("kernel request of a chain: %+v", got)
+	}
+	failed := evt
+	failed.SignalOutcome = "expired"
+	pe.RecordSignalOutcome(0, failed, errors.New("deferred termination expired before a covered hook"))
+	out := pe.DrainEnforcementLog(10)
+	if len(out) != 1 || out[0].Mode != "deferred_outcome" || out[0].Success || out[0].Event.SignalOutcome != "expired" || out[0].PolicyName != "Correlation: chain" {
+		t.Fatalf("outcome of a chain's kernel request: %+v", out)
+	}
+	// A Kill policy's request keeps its own mode.
+	addPolicy(t, pe, EnforcementPolicy{Name: "kill nc", Enabled: true, Action: "kill", EventTypes: []string{"connect"}, MatchComm: "nc", KillAcknowledged: true})
+	pevt := TraceEvent{PID: 7, TimestampNs: 9, Comm: "nc", EventName: "connect"}
+	if action, id := pe.Evaluate(pevt); action != ActionKill {
+		t.Fatalf("policy did not match")
+	} else {
+		pevt.PolicyID = id
+	}
+	pe.RecordSignalRequested(pevt.PolicyID, pevt)
+	if got := pe.DrainEnforcementLog(10); len(got) != 1 || got[0].Mode != "deferred" {
+		t.Fatalf("policy kernel request: %+v", got)
+	}
+}
+
+// A chain whose last step BPF-LSM refused, and whose process then exited
+// before the kill, is blocked, not a failed kill. Without the denial, or with
+// another failure, the kill failed.
+func TestCorrelationDeniedStepExitedIsBlocked(t *testing.T) {
+	exited := fmt.Errorf("%w: %w", errProcessExited, syscall.ESRCH)
+	cases := []struct {
+		name       string
+		denied     bool
+		err        error
+		success    bool
+		outcome    string
+		withReason bool
+	}{
+		{"denied, exited", true, exited, true, "blocked", false},
+		{"denied, killed", true, nil, true, "accepted", false},
+		{"not denied, exited", false, exited, false, "failed", true},
+		{"denied, protected", true, errors.New("refusing to kill protected process: sshd"), false, "failed", true},
+	}
+	for _, c := range cases {
+		pe := NewPolicyEngine()
+		evt := TraceEvent{PID: 4242, TimestampNs: 123}
+		pe.RecordCorrelationKill("chain", evt, c.denied)
+		pe.RecordSignalOutcome(0, evt, c.err)
+		got := pe.DrainEnforcementLog(10)
+		if len(got) != 1 || got[0].Success != c.success || got[0].Event.SignalOutcome != c.outcome || (got[0].FailureReason != "") != c.withReason || got[0].Event.SeverityName != "critical" {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+	// Sent before its outcome (at stop): the outcome record is blocked too.
+	pe := NewPolicyEngine()
+	evt := TraceEvent{PID: 4242, TimestampNs: 123}
+	pe.RecordCorrelationKill("chain", evt, true)
+	pe.ReleaseOutcomeHold()
+	pe.DrainEnforcementLog(10)
+	pe.RecordSignalOutcome(0, evt, exited)
+	if got := pe.DrainEnforcementLog(10); len(got) != 1 || got[0].Mode != "deferred_outcome" || !got[0].Success || got[0].Event.SignalOutcome != "blocked" || got[0].PolicyName != "Correlation: chain" {
+		t.Fatalf("outcome record of a denied step: %+v", got)
+	}
+}
+
+// The memory of entries sent before their outcome is bounded.
+func TestSentBeforeOutcomeIsBounded(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 1
+	first, second := TraceEvent{PID: 1, TimestampNs: 1}, TraceEvent{PID: 2, TimestampNs: 2}
+	for _, e := range []TraceEvent{first, second} {
+		pe.RecordCorrelationKill("chain", e, false)
+		pe.RecordSignalRequested(0, e)
+		pe.DrainEnforcementLog(10)
+	}
+	if len(pe.sentBeforeOutcome) != 1 || len(pe.sentBeforeOutcomeOrder) != 1 {
+		t.Fatalf("kept %d/%d, want 1", len(pe.sentBeforeOutcome), len(pe.sentBeforeOutcomeOrder))
+	}
+	pe.RecordSignalOutcome(0, second, nil)
+	if got := pe.DrainEnforcementLog(10); len(got) != 1 || got[0].PolicyName != "Correlation: chain" {
+		t.Fatalf("newest entry forgotten: %+v", got)
+	}
+}
+
+// At stop every entry may go, a kill still waiting for its outcome too.
+func TestReleaseOutcomeHoldSendsWaitingKill(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.RecordCorrelationKill("chain", TraceEvent{PID: 4242, TimestampNs: 123}, false)
+	if got := pe.DrainEnforcementLog(10); len(got) != 0 {
+		t.Fatalf("sent before its outcome: %+v", got)
+	}
+	pe.ReleaseOutcomeHold()
+	if !pe.EnforcementLogPending() {
+		t.Fatal("released entry not pending")
+	}
+	got := pe.DrainEnforcementLog(10)
+	if len(got) != 1 || got[0].Event.SignalOutcome != "requested" {
+		t.Fatalf("released kill: %+v", got)
 	}
 }
 

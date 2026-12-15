@@ -318,7 +318,7 @@ func TestTraceForwardFilterPanicFailsOpen(t *testing.T) {
 
 func TestHostAgentHelloFeatures(t *testing.T) {
 	got := hostAgentFeatures()
-	for _, want := range []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature} {
+	for _, want := range []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature, tracefilter.CorrelationEnforcementFeature} {
 		if !slices.Contains(got, want) {
 			t.Errorf("Hello features %v lack %s", got, want)
 		}

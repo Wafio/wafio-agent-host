@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -118,8 +119,22 @@ type TraceManager struct {
 	// routing callback under the engine lock: atomic, so Stop detaches it
 	// without taking that lock (policy sync already takes tm.mu through the
 	// connect blocklist). priorityNameKeys is owned by that callback.
-	priorityReader   *ringbuf.Reader
-	priorityMaps     atomic.Pointer[priorityMaps]
+	priorityReader *ringbuf.Reader
+	priorityMaps   atomic.Pointer[priorityMaps]
+	// correlation: the kill chains the agent runs (trace_correlation*.go),
+	// nil for none; the counters feed the status.
+	correlation       atomic.Pointer[tracefilter.CorrelationEngine]
+	correlationView   atomic.Pointer[CorrelationClassifier]
+	correlationMu     sync.Mutex // SetCorrelationRules; guards correlationDigest
+	correlationDigest string
+	correlationKills  atomic.Bool
+	correlationRules  atomic.Int32
+	correlationKilled atomic.Uint64
+	correlationArmed  atomic.Uint64
+	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached;
+	// lsmState is the LSMState* value Status reports.
+	lsm              atomic.Pointer[lsmMaps]
+	lsmState         string
 	priorityNameKeys map[uint64]struct{}
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
@@ -393,6 +408,9 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.openPendingMap = coll.Maps[traceMapOpenPending]
 	tm.armOpenResult()
 
+	// BPF-LSM denial, before the first kill-route write fills its tables.
+	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
+
 	// Kill-candidate priority ring: read by its own goroutine, so a
 	// backlog on the shared ring never delays a kill candidate. Routes follow
 	// the policy set from here on.
@@ -493,6 +511,7 @@ func (tm *TraceManager) Stop() error {
 	tm.wg.Wait()
 
 	tm.closeLinks()
+	tm.stopLSM()
 
 	if tm.coll != nil {
 		tm.coll.Close()
@@ -567,6 +586,8 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		// outcome lands in the enforcement log. Simulate never delivers a
 		// signal — it's a dry run (trace_userspace_action.go).
 		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
+		// Kill chains of the control plane's correlation rules.
+		tm.correlate(&evt)
 
 		// Recent and per-category rings, and the at-most-once push queue
 		// (overflow and send failure can lose data).
@@ -776,6 +797,12 @@ func (tm *TraceManager) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.DrainEnforcementLog(limit)
 }
 
+// ReleaseOutcomeHold lets the next drain send every enforcement entry, kill
+// entries still waiting for their outcome too; for the last batch at stop.
+func (tm *TraceManager) ReleaseOutcomeHold() {
+	tm.policyEngine.ReleaseOutcomeHold()
+}
+
 func (tm *TraceManager) ClearEnforcementLog() {
 	tm.policyEngine.ClearEnforcementLog()
 }
@@ -832,6 +859,11 @@ func (tm *TraceManager) Status() TraceStatus {
 		OpenResult:             tm.openResultArmed,
 	}
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
+	s.LSMState = tm.lsmState
+	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled, s.LSMDeniedArmed = tm.lsmStatus()
+	s.CorrelationRules = int(tm.correlationRules.Load())
+	s.CorrelationKills, s.CorrelationArms = tm.correlationKilled.Load(), tm.correlationArmed.Load()
+	s.LSMPolicies = len(s.LSMPolicyIDs)
 	for _, n := range tm.readShedCounters() {
 		s.KernelEventsShed += n
 	}

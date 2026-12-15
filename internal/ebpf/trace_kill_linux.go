@@ -51,18 +51,22 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 	fd, err := unix.PidfdOpen(int(pid), 0)
 	if err != nil {
 		if errors.Is(err, unix.ESRCH) {
-			return fmt.Errorf("process exited before kill: %w", err)
+			return fmt.Errorf("%w: %w", errProcessExited, err)
 		}
 		return fmt.Errorf("%w: pidfd_open: %v", errPidfdFallback, err)
 	}
 	defer func() { _ = unix.Close(fd) }() // read-only pidfd
 	stat, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
 	if err != nil {
+		// Reaped between pidfd_open and the read: the pinned process is gone.
+		if errors.Is(unix.PidfdSendSignal(fd, 0, nil, 0), unix.ESRCH) {
+			return fmt.Errorf("%w: %w", errProcessExited, unix.ESRCH)
+		}
 		return fmt.Errorf("%w: read stat: %v", errPidfdFallback, err)
 	}
 	if err := unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		if errors.Is(err, unix.ESRCH) {
-			return fmt.Errorf("process exited before kill: %w", err)
+			return fmt.Errorf("%w: %w", errProcessExited, err)
 		}
 		return fmt.Errorf("%w: liveness probe: %v", errPidfdFallback, err)
 	}
@@ -74,6 +78,9 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 		return fmt.Errorf("%w: %v", errPidfdFallback, err)
 	}
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
+		if errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("%w: %w", errProcessExited, err)
+		}
 		return fmt.Errorf("pidfd_send_signal: %w", err)
 	}
 	return nil

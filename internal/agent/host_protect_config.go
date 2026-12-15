@@ -28,6 +28,26 @@ const (
 // flag was not given, like the protected-process settings above.
 const EnvEBPFMapScale = "WAFIO_EBPF_MAP_SCALE"
 
+// EnvLSMDeny is the environment fallback of --lsm-deny: a boolean, read only
+// when the flag was not given.
+const EnvLSMDeny = "WAFIO_LSM_DENY"
+
+// LoadLSMDeny resolves whether Kill policies deny through BPF-LSM: the flag
+// when it was given, else the environment. An invalid value stops the agent.
+func (c *HostConfig) LoadLSMDeny(getenv func(string) string, flagSet bool) error {
+	if flagSet {
+		return nil
+	}
+	if v := strings.TrimSpace(getenv(EnvLSMDeny)); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("%s: invalid boolean %q", EnvLSMDeny, v)
+		}
+		c.LSMDeny = b
+	}
+	return nil
+}
+
 // LoadMapScale resolves the eBPF map scale: the flag when it was given, else
 // the environment. An invalid value stops the agent at startup.
 func (c *HostConfig) LoadMapScale(getenv func(string) string, flagSet bool) error {

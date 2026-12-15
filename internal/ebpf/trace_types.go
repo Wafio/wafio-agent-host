@@ -15,6 +15,9 @@ import (
 
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
+	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
+	// the operation where the kernel runs BPF-LSM. Off: Kill only kills.
+	LSMDeny bool
 
 	// Protected processes are never killed by enforcement. Names are added to
 	// DefaultProtectedProcessNames and match the executable basename in a
@@ -659,6 +662,23 @@ type TraceStatus struct {
 	RingbufSizeMB         int      `json:"ringbuf_size_mb"` // ring buffer size in MB
 	Enforcement           bool     `json:"enforcement"`     // enforcement engine active
 	PoliciesTotal         int      `json:"policies_total"`  // number of loaded policies
+	// BPF-LSM denial for Kill policies: LSMState is an LSMState* value,
+	// LSMPolicies the Kill policies that deny in the kernel, LSMDenied the
+	// operations they denied since load, LSMDeniedKilled the operations denied
+	// because SIGKILL was already pending (a kernel rule's, or any sender's).
+	LSMState        string `json:"lsm_state"`
+	LSMPolicies     int    `json:"lsm_policies"`
+	LSMDenied       uint64 `json:"lsm_denied"`
+	LSMDeniedKilled uint64 `json:"lsm_denied_killed"`
+	// LSMPolicyIDs: the Kill policies that deny on this host (the rest kill only).
+	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
+	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
+	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
+	// Correlation enforcement: the kill chains the agent runs, the processes
+	// they killed and the last steps they armed since start.
+	CorrelationRules int    `json:"correlation_rules"`
+	CorrelationKills uint64 `json:"correlation_kills"`
+	CorrelationArms  uint64 `json:"correlation_arms"`
 	// MapSizing: the scale the trace maps were sized with and how full each
 	// one is. Absent when the maps were not sized.
 	MapSizing *MapSizing `json:"map_sizing,omitempty"`
@@ -784,4 +804,12 @@ type EnforcementLogEntry struct {
 	MITRETactic        string   `json:"mitre_tactic,omitempty"`
 	Severity           string   `json:"severity,omitempty"`
 	Tags               []string `json:"tags,omitempty"`
+
+	// awaitingSince is when a userspace kill entry began waiting for its
+	// signal outcome (RecordSignalOutcome); zero once it has one. Not sent.
+	awaitingSince time.Time
+	// stepDenied: BPF-LSM refused the step that completed this correlation
+	// chain (its arm held it). Not sent; it turns "process exited before the
+	// kill" into the outcome blocked.
+	stepDenied bool
 }

@@ -65,8 +65,9 @@ func TestKillVerifiedPidfdKillsExactProcess(t *testing.T) {
 	if ws, ok := exit.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
 		t.Fatalf("unexpected child exit: %v", err)
 	}
-	// The reaped PID is gone: no signal may be attempted by number.
-	if err := killVerifiedPidfd(uint32(child.Process.Pid), startNs); err == nil {
-		t.Fatal("kill reported success for a reaped process")
+	// The reaped PID is gone: no signal may be attempted by number, and the
+	// error says the process exited (a denied chain step reads it as blocked).
+	if err := killVerifiedPidfd(uint32(child.Process.Pid), startNs); !errors.Is(err, errProcessExited) {
+		t.Fatalf("kill of a reaped process: want errProcessExited, got %v", err)
 	}
 }
