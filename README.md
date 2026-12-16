@@ -34,7 +34,7 @@ the firewall and trace policy model and a few helpers come from
   root or the capabilities listed under "Capabilities".
 - To build the BPF objects: `clang`, `llvm` and `libbpf-dev` on Linux, or Docker.
 - For the gates: `golangci-lint`, and `gitleaks` or Docker.
-- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.1.0`, which `go`
+- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.5.0`, which `go`
   fetches from the public wafio-cp-backend repository. To change `shared` and this
   agent together, check out wafio-cp-backend next to this repo and use an untracked
   workspace that replaces the module (`go.work` is in `.gitignore`):
