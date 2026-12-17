@@ -74,7 +74,7 @@ func summary(r lab.Result) []line {
 		{"kernel", m.Release},
 		{"vCPUs, memory MB", fmt.Sprintf("%d, %d", m.VCPUs, m.MemMB)},
 		{"startup: xdp, ready, first policy ms", fmt.Sprintf("%.0f, %.0f, %.0f", r.Startup.XDPMs, r.Startup.ReadyMs, r.Startup.FirstPolicyMs)},
-		{"idle: cpu % (cgroup %), rss MB, threads", fmt.Sprintf("%.2f (%.2f), %.1f, %d", r.Idle.CPUPct, cgroupPct(r.Idle), mb(r.Idle.RSSKB), r.Idle.Threads)},
+		{"idle: cpu % (cgroup %), steal %, rss MB, threads", fmt.Sprintf("%.2f (%.2f), %.1f, %.1f, %d", r.Idle.CPUPct, cgroupPct(r.Idle), stealPct(r.Idle), mb(r.Idle.RSSKB), r.Idle.Threads)},
 	}
 	out = append(out, loadLines("steady", r.Steady)...)
 	out = append(out, loadLines("burst", r.Burst)...)
@@ -92,7 +92,7 @@ func summary(r lab.Result) []line {
 			line{"block control plane p50, p99 ms, api p50 us", blockPath(r.Block.CP)})
 	}
 	for _, p := range r.Packets {
-		out = append(out, line{"packets " + p.Kind + ": pps, cpu % (cgroup %), us/packet", fmt.Sprintf("%.0f, %.1f (%.1f), %.2f", p.Achieved, p.CPUPct, cgroupPct(p.Resource), p.CPUUsPerPacket)})
+		out = append(out, line{"packets " + p.Kind + ": pps, cpu % (cgroup %), steal %, us/packet", fmt.Sprintf("%.0f, %.1f (%.1f), %.1f, %.2f", p.Achieved, p.CPUPct, cgroupPct(p.Resource), stealPct(p.Resource), p.CPUUsPerPacket)})
 	}
 	return out
 }
@@ -102,7 +102,7 @@ func loadLines(name string, l lab.Load) []line {
 		return nil
 	}
 	return []line{
-		{name + ": ops/s, cpu % (cgroup %), rss peak MB", fmt.Sprintf("%.0f, %.1f (%.1f), %.1f", l.Achieved, l.CPUPct, cgroupPct(l.Resource), mb(l.RSSPeakKB))},
+		{name + ": ops/s, cpu % (cgroup %), steal %, rss peak MB", fmt.Sprintf("%.0f, %.1f (%.1f), %.1f, %.1f", l.Achieved, l.CPUPct, cgroupPct(l.Resource), stealPct(l.Resource), mb(l.RSSPeakKB))},
 		{name + ": cpu us per event gross, net", fmt.Sprintf("%.2f, %.2f", l.CPUUsPerEvent, l.CPUUsNet)},
 		{name + ": produced, read, delivered", fmt.Sprintf("%d, %d, %d", l.Produced, l.AgentRead, l.Delivered)},
 		{name + ": kernel dropped, shed, queue, lost", fmt.Sprintf("%d, %d, %d, %d", l.KernelDropped, l.Shed, l.QueueDropped, l.DeliveryLost)},
@@ -115,6 +115,13 @@ func cgroupPct(r lab.Resource) float64 {
 		return 0
 	}
 	return r.CgroupMs / 10 / r.Secs
+}
+
+func stealPct(r lab.Resource) float64 {
+	if r.Secs == 0 {
+		return 0
+	}
+	return r.StealMs / 10 / r.Secs
 }
 
 func mb(kb uint64) float64 { return float64(kb) / 1024 }

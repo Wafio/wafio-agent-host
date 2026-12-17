@@ -117,3 +117,19 @@ func ReadCgroup(dir string) (Cgroup, error) {
 func ResetPeak(pid int) error {
 	return os.WriteFile("/proc/"+strconv.Itoa(pid)+"/clear_refs", []byte("5"), 0o200)
 }
+
+// ReadSteal returns the CPU time the host took from this guest, in clock
+// ticks, from the first line of /proc/stat.
+func ReadSteal() (uint64, error) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, err
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	// cpu user nice system idle iowait irq softirq steal ...
+	f := strings.Fields(line)
+	if len(f) < 9 || f[0] != "cpu" {
+		return 0, errors.New("proc stat: no steal column")
+	}
+	return strconv.ParseUint(f[8], 10, 64)
+}

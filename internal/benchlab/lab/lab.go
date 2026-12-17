@@ -28,15 +28,15 @@ func Emit(w io.Writer, kind, name string, v any) error {
 
 // Meta says what was measured.
 type Meta struct {
-	Release     string  `json:"kernel_release"`
-	VCPUs       int     `json:"vcpus"`
-	MemMB       int     `json:"mem_mb"`
-	Agent       string  `json:"agent"`
-	CPUQuotaPct int     `json:"cpu_quota_pct"`
-	MemHighMB   int     `json:"memory_high_mb"`
-	MemMaxMB    int     `json:"memory_max_mb"`
-	TraceRingMB int     `json:"trace_ring_mb"`
-	Probes      int     `json:"trace_probes"`
+	Release     string `json:"kernel_release"`
+	VCPUs       int    `json:"vcpus"`
+	MemMB       int    `json:"mem_mb"`
+	Agent       string `json:"agent"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	MemHighMB   int    `json:"memory_high_mb"`
+	MemMaxMB    int    `json:"memory_max_mb"`
+	TraceRingMB int    `json:"trace_ring_mb"`
+	Probes      int    `json:"trace_probes"`
 }
 
 // Startup is the time from the exec of the agent to each milestone.
@@ -53,16 +53,19 @@ type Startup struct {
 
 // Resource is what the agent used in one window.
 type Resource struct {
-	Secs        float64 `json:"secs"`
-	CPUMs       float64 `json:"cpu_ms"`
-	CPUPct      float64 `json:"cpu_pct"`
-	RSSKB       uint64  `json:"rss_kb"`
-	RSSPeakKB   uint64  `json:"rss_peak_kb"`
-	HWMKB       uint64  `json:"hwm_kb"`
-	Threads     int     `json:"threads"`
+	Secs      float64 `json:"secs"`
+	CPUMs     float64 `json:"cpu_ms"`
+	CPUPct    float64 `json:"cpu_pct"`
+	RSSKB     uint64  `json:"rss_kb"`
+	RSSPeakKB uint64  `json:"rss_peak_kb"`
+	HWMKB     uint64  `json:"hwm_kb"`
+	Threads   int     `json:"threads"`
 	// CgroupMs is the CPU time the scheduler charged to the agent's cgroup,
 	// a check on CPUMs, which counts clock ticks.
-	CgroupMs    float64 `json:"cgroup_cpu_ms"`
+	CgroupMs float64 `json:"cgroup_cpu_ms"`
+	// StealMs is the CPU time the host took from the guest in the window. A
+	// window with much of it measured a busy host and should be run again.
+	StealMs     float64 `json:"steal_ms"`
 	NrThrottled uint64  `json:"nr_throttled"`
 	ThrottledMs float64 `json:"throttled_ms"`
 }
@@ -132,13 +135,13 @@ type Step struct {
 
 // Latency summarises a series of time spans in microseconds.
 type Latency struct {
-	N      int     `json:"n"`
-	Failed int     `json:"failed"`
+	N      int `json:"n"`
+	Failed int `json:"failed"`
 	// FirstError is the first reason a sample failed.
-	FirstError string `json:"first_error,omitempty"`
-	P50Us  float64 `json:"p50_us"`
-	P99Us  float64 `json:"p99_us"`
-	MaxUs  float64 `json:"max_us"`
+	FirstError string  `json:"first_error,omitempty"`
+	P50Us      float64 `json:"p50_us"`
+	P99Us      float64 `json:"p99_us"`
+	MaxUs      float64 `json:"max_us"`
 }
 
 // Summarize builds a Latency from spans in nanoseconds; failed counts the

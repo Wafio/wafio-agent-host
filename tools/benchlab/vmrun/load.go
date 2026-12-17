@@ -16,7 +16,7 @@ const (
 	// that still count as quiet.
 	settleNoise = 10
 	settleDepth = 50
-	wireLimit  = 25 * time.Second
+	wireLimit   = 25 * time.Second
 )
 
 // settle waits for the agent to read what is left in the ring and for its send

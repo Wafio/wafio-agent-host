@@ -34,6 +34,8 @@ type Snapshot struct {
 	FW     agentapi.FirewallStatus `json:"firewall"`
 	Series map[string]float64      `json:"series,omitempty"`
 	Errs   []string                `json:"errs,omitempty"`
+	// StealTicks is the time the host took from the guest, in clock ticks.
+	StealTicks uint64 `json:"steal_ticks"`
 }
 
 // Snap reads everything once. The monotonic time is taken before the reads, so
@@ -46,6 +48,9 @@ func (s *Sampler) Snap(ctx context.Context) Snapshot {
 		errs = append(errs, err)
 	}
 	if snap.Mem, err = proc.ReadMem(s.PID); err != nil {
+		errs = append(errs, err)
+	}
+	if snap.StealTicks, err = proc.ReadSteal(); err != nil {
 		errs = append(errs, err)
 	}
 	if s.Cgroup != "" {
@@ -79,6 +84,7 @@ func Window(a, b Snapshot) lab.Resource {
 		RSSKB:       b.Mem.RSSKB,
 		HWMKB:       b.Mem.HWMKB,
 		Threads:     b.Mem.Threads,
+		StealMs:     float64(b.StealTicks-a.StealTicks) * 1000 / proc.TicksPerSec,
 		CgroupMs:    float64(b.Cgroup.UsageUs-a.Cgroup.UsageUs) / 1e3,
 		NrThrottled: b.Cgroup.NrThrottled - a.Cgroup.NrThrottled,
 		ThrottledMs: float64(b.Cgroup.ThrottledUs-a.Cgroup.ThrottledUs) / 1e3,

@@ -24,3 +24,9 @@ func TestReadMemOwnProcess(t *testing.T) {
 		t.Fatalf("implausible memory reading: %+v", m)
 	}
 }
+
+func TestReadSteal(t *testing.T) {
+	if _, err := ReadSteal(); err != nil {
+		t.Fatal(err)
+	}
+}
