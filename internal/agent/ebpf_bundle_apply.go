@@ -19,109 +19,38 @@ func applyEBPFBundle(bundleJSON []byte, generation int64) error {
 // applyEBPFBundleWith applies a bundle; save=true records an applied
 // ebpf_state as the last good policy (false for the start-up restore).
 func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (resultErr error) {
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(bundleJSON, &keys); err != nil {
+	keys, err := parseHostBundleSections(bundleJSON)
+	if err != nil {
 		return err
-	}
-	if len(keys) == 0 {
-		return fmt.Errorf("empty host bundle")
-	}
-	for kind := range keys {
-		if kind != "trace_policies" && kind != "ebpf_state" {
-			return fmt.Errorf("unsupported host bundle section %q", kind)
-		}
 	}
 	var policies []wafebpf.EnforcementPolicy
 	var state *ebpfDesiredState
 	scopedSkipped := 0
 	policyRaw, hasPolicies := keys["trace_policies"]
 	if hasPolicies {
-		if string(policyRaw) == "null" {
-			return fmt.Errorf("trace_policies must be an array")
-		}
-		if err := json.Unmarshal(policyRaw, &policies); err != nil {
+		if policies, err = parseBundlePolicies(policyRaw); err != nil {
 			return err
-		}
-		seen := make(map[uint32]bool)
-		for i := range policies {
-			// Mixed-version safety: a broad kill without kill_acknowledged is
-			// applied as alert instead of failing the whole bundle (see
-			// DowngradeUnacknowledgedBroadKill).
-			if wafebpf.DowngradeUnacknowledgedBroadKill(&policies[i]) {
-				log.Printf("[ebpf-grpc] trace policy id=%d %q: kill without narrowing match (UID 0, \"/\", bare system directories and terms under 3 characters do not narrow) and without kill_acknowledged; applied as alert", policies[i].ID, policies[i].Name)
-			}
-		}
-		for _, p := range policies {
-			if err := wafebpf.ValidateEnforcementPolicy(p); err != nil {
-				return err
-			}
-			if p.ID == 0 || seen[p.ID] {
-				return fmt.Errorf("invalid or duplicate policy identity")
-			}
-			seen[p.ID] = true
-		}
-		if ebpfGRPCTraceMgr == nil {
-			return fmt.Errorf("runtime tracing unavailable")
 		}
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
-		if string(raw) == "null" {
-			return fmt.Errorf("ebpf_state must be an object")
-		}
-		state = &ebpfDesiredState{}
-		if err := json.Unmarshal(raw, state); err != nil {
-			return refuseApply(err)
-		}
-		normalizeEBPFState(state)
-		// Port-scoped allowlist entries join the allowlist only when the
-		// attached object matches scopes; otherwise they are left out before
-		// the lockout check, so an entry this agent never enforces cannot
-		// count as an escape hatch.
-		scopedSkipped = mergeScopedAllowlist(state, allowlistPortsSupported())
-		if err := validateEBPFState(state); err != nil {
-			return refuseApply(err)
-		}
-	}
-	var firewall *wafebpf.FirewallSnapshot
-	var previousConfig *wafebpf.TraceConfigAPI
-	var previousPolicies []wafebpf.EnforcementPolicy
-	if state != nil && ebpfGRPCEBPFMgr != nil {
-		var err error
-		firewall, err = ebpfGRPCEBPFMgr.CaptureFirewallState()
-		if err != nil {
+		if state, scopedSkipped, err = parseBundleState(raw); err != nil {
 			return err
 		}
 	}
-	if state != nil && state.TraceConfig != nil && ebpfGRPCTraceMgr != nil {
-		var err error
-		previousConfig, err = ebpfGRPCTraceMgr.GetConfig()
-		if err != nil {
-			return err
-		}
-	}
-	if hasPolicies {
-		previousPolicies = ebpfGRPCTraceMgr.ListPolicies()
+	rollback, err := captureHostRollback(state, hasPolicies)
+	if err != nil {
+		return err
 	}
 	defer func() {
 		if resultErr == nil {
 			return
 		}
-		var rollbackErrors []error
-		if firewall != nil {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCEBPFMgr.RestoreFirewallState(firewall))
-		}
-		if previousConfig != nil {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.UpdateConfig(*previousConfig))
-		}
-		if hasPolicies {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.ReplacePolicies(previousPolicies))
-		}
-		if err := errors.Join(rollbackErrors...); err != nil {
+		if err := rollback(); err != nil {
 			resultErr = fmt.Errorf("apply failed: %w; rollback failed, state degraded: %v", resultErr, err)
 		}
 	}()
 	if hasPolicies {
-		if err := applyTracePoliciesFromBundle(policyRaw, policies); err != nil {
+		if err := applyTracePoliciesFromBundle(policies); err != nil {
 			return err
 		}
 	}
@@ -141,9 +70,120 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 	return nil
 }
 
+// parseHostBundleSections splits a bundle into its top-level sections and
+// refuses an empty bundle or a section this agent does not know.
+func parseHostBundleSections(bundleJSON []byte) (map[string]json.RawMessage, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(bundleJSON, &keys); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("empty host bundle")
+	}
+	for kind := range keys {
+		if kind != "trace_policies" && kind != "ebpf_state" {
+			return nil, fmt.Errorf("unsupported host bundle section %q", kind)
+		}
+	}
+	return keys, nil
+}
+
+// parseBundlePolicies decodes and validates the trace_policies section before
+// anything is applied.
+func parseBundlePolicies(raw json.RawMessage) ([]wafebpf.EnforcementPolicy, error) {
+	if string(raw) == "null" {
+		return nil, fmt.Errorf("trace_policies must be an array")
+	}
+	var policies []wafebpf.EnforcementPolicy
+	if err := json.Unmarshal(raw, &policies); err != nil {
+		return nil, err
+	}
+	seen := make(map[uint32]bool)
+	for i := range policies {
+		// Mixed-version safety: a broad kill without kill_acknowledged is
+		// applied as alert instead of failing the whole bundle (see
+		// DowngradeUnacknowledgedBroadKill).
+		if wafebpf.DowngradeUnacknowledgedBroadKill(&policies[i]) {
+			log.Printf("[ebpf-grpc] trace policy id=%d %q: kill without narrowing match (UID 0, \"/\", bare system directories and terms under 3 characters do not narrow) and without kill_acknowledged; applied as alert", policies[i].ID, policies[i].Name)
+		}
+	}
+	for _, p := range policies {
+		if err := wafebpf.ValidateEnforcementPolicy(p); err != nil {
+			return nil, err
+		}
+		if p.ID == 0 || seen[p.ID] {
+			return nil, fmt.Errorf("invalid or duplicate policy identity")
+		}
+		seen[p.ID] = true
+	}
+	if ebpfGRPCTraceMgr == nil {
+		return nil, fmt.Errorf("runtime tracing unavailable")
+	}
+	return policies, nil
+}
+
+// parseBundleState decodes and validates the ebpf_state section before
+// anything is applied. skipped counts the port-scoped allowlist entries this
+// agent leaves out.
+func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int, err error) {
+	if string(raw) == "null" {
+		return nil, 0, fmt.Errorf("ebpf_state must be an object")
+	}
+	state = &ebpfDesiredState{}
+	if err := json.Unmarshal(raw, state); err != nil {
+		return nil, 0, refuseApply(err)
+	}
+	normalizeEBPFState(state)
+	// Port-scoped allowlist entries join the allowlist only when the
+	// attached object matches scopes; otherwise they are left out before
+	// the lockout check, so an entry this agent never enforces cannot
+	// count as an escape hatch.
+	skipped = mergeScopedAllowlist(state, allowlistPortsSupported())
+	if err := validateEBPFState(state); err != nil {
+		return nil, 0, refuseApply(err)
+	}
+	return state, skipped, nil
+}
+
+// captureHostRollback reads what a failed apply puts back: the firewall maps,
+// the trace config and the trace policies, each only when the bundle changes
+// it. The returned function restores them and joins what failed.
+func captureHostRollback(state *ebpfDesiredState, hasPolicies bool) (func() error, error) {
+	var firewall *wafebpf.FirewallSnapshot
+	var previousConfig *wafebpf.TraceConfigAPI
+	var previousPolicies []wafebpf.EnforcementPolicy
+	var err error
+	if state != nil && ebpfGRPCEBPFMgr != nil {
+		if firewall, err = ebpfGRPCEBPFMgr.CaptureFirewallState(); err != nil {
+			return nil, err
+		}
+	}
+	if state != nil && state.TraceConfig != nil && ebpfGRPCTraceMgr != nil {
+		if previousConfig, err = ebpfGRPCTraceMgr.GetConfig(); err != nil {
+			return nil, err
+		}
+	}
+	if hasPolicies {
+		previousPolicies = ebpfGRPCTraceMgr.ListPolicies()
+	}
+	return func() error {
+		var rollbackErrors []error
+		if firewall != nil {
+			rollbackErrors = append(rollbackErrors, ebpfGRPCEBPFMgr.RestoreFirewallState(firewall))
+		}
+		if previousConfig != nil {
+			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.UpdateConfig(*previousConfig))
+		}
+		if hasPolicies {
+			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.ReplacePolicies(previousPolicies))
+		}
+		return errors.Join(rollbackErrors...)
+	}, nil
+}
+
 // applyTracePoliciesFromBundle applies a pre-parsed list of trace policies
-// to the local PolicyEngine. Called from applyEBPFBundle.
-func applyTracePoliciesFromBundle(_ json.RawMessage, policies []wafebpf.EnforcementPolicy) error {
+// to the local PolicyEngine.
+func applyTracePoliciesFromBundle(policies []wafebpf.EnforcementPolicy) error {
 	if ebpfGRPCTraceMgr == nil {
 		return fmt.Errorf("runtime tracing unavailable")
 	}
