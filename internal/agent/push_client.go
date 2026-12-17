@@ -19,22 +19,10 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// PushClient — sends eBPF telemetry from agent → wafio server (authenticated)
-// ──────────────────────────────────────────────────────────────────────────────
-//
-// Architecture:
-//   Agent (eBPF) → PushClient → HTTP POST /api/internal/host/ingest → Server → PostgreSQL
-//
-// The agent periodically collects metrics, events, connections, bandwidth, trace
-// events, stats, and enforcement log entries — then POSTs them as a single batch
-// to the server's ingestion endpoint. The server checks the host key and
-// stores data in PostgreSQL.
-//
-// Push intervals:
-//   • metrics + events + trace + enforcement  → every 1s
-//   • connections + bandwidth + stats/status   → every 3s
-
+// PushClient posts the agent's telemetry as one batch to
+// /api/internal/host/ingest. The server checks the host key and stores the data
+// in PostgreSQL. Metrics, events, trace and the enforcement log go every 1s;
+// connections, bandwidth, stats and status every 3s.
 type PushClient struct {
 	httpSendFailures  atomic.Uint64
 	httpDroppedEvents atomic.Uint64
@@ -113,25 +101,12 @@ type PushPayload struct {
 	EBPFStatus  json.RawMessage `json:"ebpf_status,omitempty"`
 	TraceStatus json.RawMessage `json:"trace_status,omitempty"`
 
-	// Metrics
-	Metrics json.RawMessage `json:"metrics,omitempty"`
-
-	// Events (firewall)
-	Events []json.RawMessage `json:"events,omitempty"`
-
-	// Connections snapshot
+	Metrics     json.RawMessage   `json:"metrics,omitempty"`
+	Events      []json.RawMessage `json:"events,omitempty"`
 	Connections []json.RawMessage `json:"connections,omitempty"`
-
-	// Bandwidth snapshot
-	Bandwidth []json.RawMessage `json:"bandwidth,omitempty"`
-
-	// Trace events
+	Bandwidth   []json.RawMessage `json:"bandwidth,omitempty"`
 	TraceEvents []json.RawMessage `json:"trace_events,omitempty"`
-
-	// Trace stats
-	TraceStats json.RawMessage `json:"trace_stats,omitempty"`
-
-	// Enforcement log
+	TraceStats  json.RawMessage   `json:"trace_stats,omitempty"`
 	Enforcement []json.RawMessage `json:"enforcement,omitempty"`
 
 	// RuleStats reports current hit counts from BPF maps so the UI can
@@ -204,7 +179,6 @@ func (pc *PushClient) Run(ctx context.Context) {
 	mediumTick := time.NewTicker(3 * time.Second)
 	defer mediumTick.Stop()
 
-	// Send initial burst
 	pc.pushAll(ctx)
 
 	for {
@@ -278,7 +252,6 @@ func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilt
 // forwarding filter; nil (HTTP push) sends every event and
 // no report.
 func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *traceForwardFilter) {
-	// Metrics
 	if metrics && pc.ebpfMgr != nil {
 		if m, err := pc.ebpfMgr.ReadMetrics(); err == nil {
 			if b, err := json.Marshal(m); err == nil {
@@ -287,7 +260,7 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		}
 	}
 
-	// Events (firewall perf events — drain since last push)
+	// Events (firewall perf events: drain since last push)
 	if pc.ebpfMgr != nil {
 		evts := pc.ebpfMgr.DrainRecentEvents(fastBatchLimit)
 		if len(evts) > 0 {
@@ -299,12 +272,10 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		}
 	}
 
-	// Trace events
 	if pc.traceMgr != nil {
 		tevts := pc.traceMgr.DrainRecentTraceEvents(fastBatchLimit)
 		if len(tevts) > 0 {
 			for i := range tevts {
-				// Enrich with container metadata from Docker socket
 				if pc.containerEnricher != nil {
 					pc.enrichTraceEvent(&tevts[i])
 				}
@@ -319,7 +290,7 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		payload.TraceForward = fwd.report()
 	}
 
-	// Enforcement log — Drain (not Get) so the same entries are not
+	// Enforcement log: Drain (not Get) so the same entries are not
 	// re-pushed every tick. Server has ON CONFLICT DO NOTHING as a
 	// safety-net (migration 000026) for any retry path that may be
 	// added later.
@@ -342,12 +313,27 @@ func (pc *PushClient) collectMedium(payload *PushPayload) { pc.collectMediumWith
 // them on demand); rules, when set, keeps the rule hit counts to the lists
 // that changed.
 func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, rules *ruleStatsDelta) {
-	// Host info — attached on every medium push so the server can keep the
+	// Host info: attached on every medium push so the server can keep the
 	// agents table in sync with what the host currently looks like.
 	info := collectHostInfo("ebpf")
 	payload.HostInfo = &info
 
-	// Status
+	pc.collectStatus(payload)
+	if snapshots {
+		pc.collectSnapshots(payload)
+	}
+	if pc.ebpfMgr != nil || pc.traceMgr != nil {
+		// BPF map hit counts for display in the UI
+		snap := pc.collectRuleStats()
+		payload.RuleStats = snap
+		if rules != nil {
+			payload.RuleStats = rules.filter(snap, time.Now())
+		}
+	}
+}
+
+// collectStatus adds the firewall status, the trace status and the trace stats.
+func (pc *PushClient) collectStatus(payload *PushPayload) {
 	if pc.ebpfMgr != nil {
 		st := pc.ebpfMgr.Status()
 		if b, err := json.Marshal(st); err == nil {
@@ -361,8 +347,6 @@ func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, ru
 			payload.TraceStatus = b
 		}
 	}
-
-	// Trace stats
 	if pc.traceMgr != nil {
 		if s, err := pc.traceMgr.GetStats(); err == nil {
 			if b, err := json.Marshal(s); err == nil {
@@ -370,62 +354,57 @@ func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, ru
 			}
 		}
 	}
+}
 
-	// Connections
-	if snapshots && pc.ebpfMgr != nil {
-		conns, err := pc.ebpfMgr.ListConnections(500)
-		if err == nil && len(conns) > 0 {
-			for _, c := range conns {
-				if b, err := json.Marshal(c); err == nil {
-					payload.Connections = append(payload.Connections, b)
-				}
+// collectSnapshots adds up to 500 connections and 500 bandwidth entries.
+func (pc *PushClient) collectSnapshots(payload *PushPayload) {
+	if pc.ebpfMgr == nil {
+		return
+	}
+	if conns, err := pc.ebpfMgr.ListConnections(500); err == nil {
+		for _, c := range conns {
+			if b, err := json.Marshal(c); err == nil {
+				payload.Connections = append(payload.Connections, b)
 			}
 		}
 	}
-
-	// Bandwidth
-	if snapshots && pc.ebpfMgr != nil {
-		bw, err := pc.ebpfMgr.ListBandwidth(500)
-		if err == nil && len(bw) > 0 {
-			for _, e := range bw {
-				if b, err := json.Marshal(e); err == nil {
-					payload.Bandwidth = append(payload.Bandwidth, b)
-				}
+	if bw, err := pc.ebpfMgr.ListBandwidth(500); err == nil {
+		for _, e := range bw {
+			if b, err := json.Marshal(e); err == nil {
+				payload.Bandwidth = append(payload.Bandwidth, b)
 			}
 		}
 	}
+}
 
-	// Rule stats — BPF map hit counts for display in the UI
-	if pc.ebpfMgr != nil || pc.traceMgr != nil {
-		snap := &RuleStatsSnapshot{}
-		if pc.ebpfMgr != nil {
-			if bl, err := pc.ebpfMgr.ListBlocklist(0); err == nil {
-				snap.Blocklist = bl
-			}
-			if al, err := pc.ebpfMgr.ListAllowlist(0); err == nil {
-				snap.Allowlist = al
-			}
-			if pp, err := pc.ebpfMgr.ListPortPolicies(0); err == nil {
-				snap.PortPolicies = pp
-			}
-			if eg, err := pc.ebpfMgr.ListEgressBlocklist(0); err == nil {
-				snap.EgressBlocklist = eg
-			}
+// collectRuleStats reads the hit counts of the firewall lists and the trace
+// policies, each list ordered by its key.
+func (pc *PushClient) collectRuleStats() *RuleStatsSnapshot {
+	snap := &RuleStatsSnapshot{}
+	if pc.ebpfMgr != nil {
+		if bl, err := pc.ebpfMgr.ListBlocklist(0); err == nil {
+			snap.Blocklist = bl
 		}
-		if pc.traceMgr != nil {
-			for _, p := range pc.traceMgr.ListPolicies() {
-				snap.TracePolicies = append(snap.TracePolicies, tracePolicyHitEntry{
-					PolicyID: p.ID,
-					HitCount: p.HitCount,
-				})
-			}
+		if al, err := pc.ebpfMgr.ListAllowlist(0); err == nil {
+			snap.Allowlist = al
 		}
-		snap.sort()
-		payload.RuleStats = snap
-		if rules != nil {
-			payload.RuleStats = rules.filter(snap, time.Now())
+		if pp, err := pc.ebpfMgr.ListPortPolicies(0); err == nil {
+			snap.PortPolicies = pp
+		}
+		if eg, err := pc.ebpfMgr.ListEgressBlocklist(0); err == nil {
+			snap.EgressBlocklist = eg
 		}
 	}
+	if pc.traceMgr != nil {
+		for _, p := range pc.traceMgr.ListPolicies() {
+			snap.TracePolicies = append(snap.TracePolicies, tracePolicyHitEntry{
+				PolicyID: p.ID,
+				HitCount: p.HitCount,
+			})
+		}
+	}
+	snap.sort()
+	return snap
 }
 
 func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {

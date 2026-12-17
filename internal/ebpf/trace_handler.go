@@ -50,14 +50,12 @@ func (h *TraceFastHTTPHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 	case path == "/api/ebpf/trace/types" && method == "GET":
 		h.getEventTypes(ctx)
 
-	// ── Enforcement Policy Endpoints (read-only) ──────────────────────────
 	// Policies are pushed exclusively from the control plane via gRPC BundleUpdate.
 	case path == "/api/ebpf/trace/policies" && method == "GET":
 		h.listPolicies(ctx)
 	case strings.HasPrefix(path, "/api/ebpf/trace/policies/") && method == "GET":
 		h.getPolicy(ctx, path)
 
-	// ── Enforcement Log Endpoints ─────────────────────────────────────────
 	case path == "/api/ebpf/trace/enforcement-log" && method == "GET":
 		h.getEnforcementLog(ctx)
 	case path == "/api/ebpf/trace/enforcement-log" && method == "DELETE":
@@ -70,14 +68,10 @@ func (h *TraceFastHTTPHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 	return true
 }
 
-// ── GET /api/ebpf/trace/status ───────────────────────────────────────────
-
 func (h *TraceFastHTTPHandler) getStatus(ctx *fasthttp.RequestCtx) {
 	status := h.Trace.Status()
 	writeJSON(ctx, fasthttp.StatusOK, status)
 }
-
-// ── GET /api/ebpf/trace/config ───────────────────────────────────────────
 
 func (h *TraceFastHTTPHandler) getConfig(ctx *fasthttp.RequestCtx) {
 	cfg, err := h.Trace.GetConfig()
@@ -87,8 +81,6 @@ func (h *TraceFastHTTPHandler) getConfig(ctx *fasthttp.RequestCtx) {
 	}
 	writeJSON(ctx, fasthttp.StatusOK, cfg)
 }
-
-// ── GET /api/ebpf/trace/events ──────────────────────────────────────────
 
 func (h *TraceFastHTTPHandler) getEvents(ctx *fasthttp.RequestCtx) {
 	limit := traceQueryInt(ctx, "limit", 200)
@@ -107,8 +99,6 @@ func (h *TraceFastHTTPHandler) getEvents(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, events)
 }
 
-// ── GET /api/ebpf/trace/events/{category} ──────────────────────────────
-
 func (h *TraceFastHTTPHandler) getEventsByCategory(ctx *fasthttp.RequestCtx, category string) {
 	limit := traceQueryInt(ctx, "limit", 200)
 	minSev := traceQuerySeverity(ctx, "min_severity")
@@ -120,8 +110,6 @@ func (h *TraceFastHTTPHandler) getEventsByCategory(ctx *fasthttp.RequestCtx, cat
 	writeJSON(ctx, fasthttp.StatusOK, events)
 }
 
-// ── GET /api/ebpf/trace/stats ──────────────────────────────────────────
-
 func (h *TraceFastHTTPHandler) getStats(ctx *fasthttp.RequestCtx) {
 	stats, err := h.Trace.GetStats()
 	if err != nil {
@@ -130,8 +118,6 @@ func (h *TraceFastHTTPHandler) getStats(ctx *fasthttp.RequestCtx) {
 	}
 	writeJSON(ctx, fasthttp.StatusOK, stats)
 }
-
-// ── GET /api/ebpf/trace/types ──────────────────────────────────────────
 
 func (h *TraceFastHTTPHandler) getEventTypes(ctx *fasthttp.RequestCtx) {
 	type eventTypeInfo struct {
@@ -154,12 +140,6 @@ func (h *TraceFastHTTPHandler) getEventTypes(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, types)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  ENFORCEMENT POLICY ENDPOINTS (read-only)
-// ═══════════════════════════════════════════════════════════════════════════
-
-// ── GET /api/ebpf/trace/policies ─────────────────────────────────────────
-
 func (h *TraceFastHTTPHandler) listPolicies(ctx *fasthttp.RequestCtx) {
 	policies := h.Trace.ListPolicies()
 	if policies == nil {
@@ -167,8 +147,6 @@ func (h *TraceFastHTTPHandler) listPolicies(ctx *fasthttp.RequestCtx) {
 	}
 	writeJSON(ctx, fasthttp.StatusOK, policies)
 }
-
-// ── GET /api/ebpf/trace/policies/:id ─────────────────────────────────────
 
 func (h *TraceFastHTTPHandler) getPolicy(ctx *fasthttp.RequestCtx, path string) {
 	id := extractPolicyID(path)
@@ -184,12 +162,6 @@ func (h *TraceFastHTTPHandler) getPolicy(ctx *fasthttp.RequestCtx, path string) 
 	writeJSON(ctx, fasthttp.StatusOK, p)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  ENFORCEMENT LOG ENDPOINTS
-// ═══════════════════════════════════════════════════════════════════════════
-
-// ── GET /api/ebpf/trace/enforcement-log ──────────────────────────────────
-
 func (h *TraceFastHTTPHandler) getEnforcementLog(ctx *fasthttp.RequestCtx) {
 	limit := traceQueryInt(ctx, "limit", 200)
 	entries := h.Trace.GetEnforcementLog(limit)
@@ -199,14 +171,10 @@ func (h *TraceFastHTTPHandler) getEnforcementLog(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, entries)
 }
 
-// ── DELETE /api/ebpf/trace/enforcement-log ───────────────────────────────
-
 func (h *TraceFastHTTPHandler) clearEnforcementLog(ctx *fasthttp.RequestCtx) {
 	h.Trace.ClearEnforcementLog()
 	writeJSON(ctx, fasthttp.StatusOK, map[string]string{"status": "cleared"})
 }
-
-// ── Helpers ─────────────────────────────────────────────────────────────
 
 func traceQueryInt(ctx *fasthttp.RequestCtx, key string, def int) int {
 	v := string(ctx.QueryArgs().Peek(key))

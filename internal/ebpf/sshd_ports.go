@@ -17,7 +17,7 @@ import (
 // in HostInfo (ssh_ports) so the control plane applies the same guard before
 // it stores a desired state. Not detected: socket-activated sshd before its
 // first connection (the listener belongs to systemd), a daemon in another
-// PID namespace — the guard then assumes 22 and says so (SSH_PORT_ASSUMED).
+// PID namespace: the guard then assumes 22 and says so (SSH_PORT_ASSUMED).
 
 const sshdPortsTTL = time.Minute
 

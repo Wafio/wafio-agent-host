@@ -5,33 +5,31 @@ import (
 	"sync/atomic"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace push queue
+// Trace push queue
 //
-//  Every traced event the agent keeps waits here until the telemetry loop
-//  sends it to the control plane. The queue is bounded: when the control
-//  plane acknowledges slower than the host produces events (a burst of file
-//  activity on a small control plane, or a control plane that is down), it
-//  has to drop something. Events fall in three classes (TraceClass), dropped
-//  in this order:
+// Every traced event the agent keeps waits here until the telemetry loop
+// sends it to the control plane. The queue is bounded: when the control
+// plane acknowledges slower than the host produces events (a burst of file
+// activity on a small control plane, or a control plane that is down), it
+// has to drop something. Events fall in three classes (TraceClass), dropped
+// in this order:
 //
-//    noise        observed file/network events below MEDIUM — the class the
-//                 kernel sheds first for ring headroom (TRACE_NOISE_TYPES)
-//                 and the one ingest stores only after a later raise;
-//    watched      such an openat the kernel never sheds either: a path
-//                 component in the shed-exemption names (traceKeepBuiltin:
-//                 the credential, auth and persistence files ingest may
-//                 raise, plus the filename terms of this host's
-//                 Kill/Alert/Simulate policies) or a relative write;
-//    significant  process, security, MEDIUM+, enforced events and kill
-//                 outcomes, which ingest always stores.
+//   noise        observed file/network events below MEDIUM, the class the
+//                kernel sheds first for ring headroom (TRACE_NOISE_TYPES)
+//                and the one ingest stores only after a later raise;
+//   watched      such an openat the kernel never sheds either: a path
+//                component in the shed-exemption names (traceKeepBuiltin:
+//                the credential, auth and persistence files ingest may
+//                raise, plus the filename terms of this host's
+//                Kill/Alert/Simulate policies) or a relative write;
+//   significant  process, security, MEDIUM+, enforced events and kill
+//                outcomes, which ingest always stores.
 //
-//  A full queue drops the oldest event of the most droppable class it holds,
-//  or the new event when that is more droppable than everything queued. So a
-//  flood of cheap reads cannot push out a read of /etc/pam.d/…, and a flood
-//  of reads of commonly read sensitive files (/etc/passwd, nsswitch.conf)
-//  cannot push out an exec, a setuid or an enforced event.
-// ────────────────────────────────────────────────────────────────────────────
+// A full queue drops the oldest event of the most droppable class it holds,
+// or the new event when that is more droppable than everything queued. So a
+// flood of cheap reads cannot push out a read of /etc/pam.d/…, and a flood
+// of reads of commonly read sensitive files (/etc/passwd, nsswitch.conf)
+// cannot push out an exec, a setuid or an enforced event.
 
 // tracePushQueueCap bounds the push queue (all classes together). A queued
 // event takes 496 bytes plus its strings; the buffers grow only while a
@@ -69,7 +67,7 @@ type queuedTraceEvent struct {
 
 // traceEventUrgent reports whether evt makes the telemetry loop send at its
 // next 250 ms tick instead of with the next one-second batch:
-// HIGH and above, enforced events and kill outcomes — what an operator acts
+// HIGH and above, enforced events and kill outcomes: what an operator acts
 // on. Everything else waits at most a second, so batches carry more events
 // and compress better.
 func traceEventUrgent(evt *TraceEvent) bool {

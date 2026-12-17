@@ -1,4 +1,4 @@
-// Command wafio-host-agent — host-scoped eBPF kernel firewall + runtime
+// Command wafio-host-agent: host-scoped eBPF kernel firewall + runtime
 // tracing agent. This binary does NOT perform L7 WAF analysis; pair it with
 // wafio-waf-agent if you need HTTP inspection on the same host.
 //
@@ -91,7 +91,7 @@ func init() {
 		"replace the built-in protected names and unit-bound paths (WAF agent, systemd-networkd) instead of extending them (env "+agent.EnvProtectedReplaceDefaults+")")
 
 	// Local control/callback listener. Only used for ops callbacks from the
-	// control plane (block-ip, reload, etc.) — NOT for HTTP analysis.
+	// control plane (block-ip, reload, etc.), NOT for HTTP analysis.
 	rootCmd.Flags().StringVar(&cfg.ListenAddr, "listen", "127.0.0.1:18089", "local control/callback HTTP listen address")
 	// Local API token: generated each start, required as Bearer on
 	// every local route except /healthz.
@@ -130,8 +130,42 @@ func run(cmd *cobra.Command, _ []string) error {
 		log.Printf("[wafio-host-agent] WARN: remove memlock rlimit: %v (relying on LimitMEMLOCK)", err)
 	}
 
-	// Env-var fallbacks so systemd units can inject secrets without exposing
-	// them on the command line (where they would show up in `ps`).
+	applyEnvFallbacks()
+	flags := cmd.Flags()
+	if err := cfg.LoadProtectedProcesses(os.Getenv, agent.ProtectedFlagsSet{
+		Names:           flags.Changed(flagProtectedProcesses),
+		ExePaths:        flags.Changed(flagProtectedExePaths),
+		ReplaceDefaults: flags.Changed(flagProtectedReplaceDefaults),
+	}); err != nil {
+		return fmt.Errorf("invalid protected-process configuration: %w", err)
+	}
+	if err := cfg.LoadMapScale(os.Getenv, flags.Changed(flagMapScale)); err != nil {
+		return err
+	}
+	if err := cfg.LoadLSMDeny(os.Getenv, flags.Changed(flagLSMDeny)); err != nil {
+		return err
+	}
+	if !cfg.EBPFEnabled && !cfg.TraceEnabled {
+		return fmt.Errorf("neither --ebpf nor --trace is enabled; nothing to do")
+	}
+
+	registerComponentPaths()
+
+	stopMetrics, err := startMetricsListener()
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
+
+	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return agent.RunHost(runCtx, cfg)
+}
+
+// applyEnvFallbacks fills the settings left empty by their flags from the
+// environment, so systemd units can inject secrets without exposing them on
+// the command line (where they would show up in `ps`).
+func applyEnvFallbacks() {
 	if cfg.HostKey == "" {
 		cfg.HostKey = os.Getenv("WAFIO_HOST_KEY")
 	}
@@ -144,7 +178,6 @@ func run(cmd *cobra.Command, _ []string) error {
 	if cfg.AgentName == "" {
 		cfg.AgentName = os.Getenv("WAFIO_AGENT_NAME")
 	}
-	// gRPC stream env fallbacks.
 	if cfg.GRPCServer == "" {
 		cfg.GRPCServer = os.Getenv("WAFIO_GRPC_SERVER")
 	}
@@ -169,51 +202,38 @@ func run(cmd *cobra.Command, _ []string) error {
 	if cfg.LocalAPITokenGroup == "" {
 		cfg.LocalAPITokenGroup = os.Getenv(agentcore.EnvLocalAPITokenGroup)
 	}
-	flags := cmd.Flags()
-	if err := cfg.LoadProtectedProcesses(os.Getenv, agent.ProtectedFlagsSet{
-		Names:           flags.Changed(flagProtectedProcesses),
-		ExePaths:        flags.Changed(flagProtectedExePaths),
-		ReplaceDefaults: flags.Changed(flagProtectedReplaceDefaults),
-	}); err != nil {
-		return fmt.Errorf("invalid protected-process configuration: %w", err)
-	}
-	if err := cfg.LoadMapScale(os.Getenv, flags.Changed(flagMapScale)); err != nil {
-		return err
-	}
-	if err := cfg.LoadLSMDeny(os.Getenv, flags.Changed(flagLSMDeny)); err != nil {
-		return err
-	}
-	if !cfg.EBPFEnabled && !cfg.TraceEnabled {
-		return fmt.Errorf("neither --ebpf nor --trace is enabled; nothing to do")
-	}
+}
 
-	// Register explicit component paths so the control plane receives accurate
-	// install locations — same pattern as WAF agent. Explicit path wins over
-	// secDataDir derivation. secDataDir is still set as fallback for any
-	// component not explicitly configured.
-	if cfg.GeoIPDBPath != "" {
-		agent.SetEBPFComponentPaths(map[string]string{
-			"geoip-country": cfg.GeoIPDBPath,
-		})
-		// Derive secDataDir (parent of geoip/) as fallback base for future components.
-		agent.SetEBPFSecurityDataDir(filepath.Dir(filepath.Dir(cfg.GeoIPDBPath)))
+// registerComponentPaths tells the control plane where the GeoIP database
+// lives, as the WAF agent does. The explicit path wins over deriving it from
+// the security-data directory, which stays the fallback base (the parent of
+// geoip/) for components not configured explicitly.
+func registerComponentPaths() {
+	if cfg.GeoIPDBPath == "" {
+		return
 	}
+	agent.SetEBPFComponentPaths(map[string]string{
+		"geoip-country": cfg.GeoIPDBPath,
+	})
+	agent.SetEBPFSecurityDataDir(filepath.Dir(filepath.Dir(cfg.GeoIPDBPath)))
+}
 
-	// OpenMetrics listener: loopback only.
-	if addr := os.Getenv(metrics.EnvAddr); addr != "" {
-		reg := metrics.NewRegistry()
-		agent.RegisterHostMetrics(reg)
-		ln, err := metrics.Listen(addr, nil)
-		if err != nil {
-			return err
-		}
-		defer metrics.Serve(ln, reg, log.Printf)()
-		log.Printf("[wafio-host-agent] metrics listening on %s/metrics", ln.Addr())
+// startMetricsListener serves OpenMetrics on the loopback address named by the
+// environment, if any. The returned function stops it.
+func startMetricsListener() (func(), error) {
+	addr := os.Getenv(metrics.EnvAddr)
+	if addr == "" {
+		return func() {}, nil
 	}
-
-	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	return agent.RunHost(runCtx, cfg)
+	reg := metrics.NewRegistry()
+	agent.RegisterHostMetrics(reg)
+	ln, err := metrics.Listen(addr, nil)
+	if err != nil {
+		return nil, err
+	}
+	stop := metrics.Serve(ln, reg, log.Printf)
+	log.Printf("[wafio-host-agent] metrics listening on %s/metrics", ln.Addr())
+	return stop, nil
 }
 
 func main() {

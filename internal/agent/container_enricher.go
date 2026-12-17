@@ -38,7 +38,7 @@ type ContainerInfo struct {
 // (see container_cgroup.go); an unknown ID triggers a rate-limited rescan.
 //
 // If the Docker socket is not available (non-containerized host), the enricher
-// degrades gracefully — all Enrich calls return nil.
+// degrades gracefully: all Enrich calls return nil.
 type ContainerEnricher struct {
 	mu              sync.RWMutex
 	byCgroupID      map[uint64]*ContainerInfo // cgroup_id → container
@@ -68,7 +68,7 @@ const (
 
 // containerSocketCandidates lists Docker-compatible unix sockets in probe
 // order. containerd's own socket (/run/containerd/containerd.sock) is NOT
-// here: it speaks containerd gRPC, not the Docker HTTP API — a constant
+// here: it speaks containerd gRPC, not the Docker HTTP API. A constant
 // pointing at it used to suggest a fallback that could never work. Podman and
 // rootless Docker ship Docker-compatible endpoints and are probed instead.
 // WAFIO_CONTAINER_SOCKET overrides the list entirely.
@@ -151,8 +151,6 @@ func (e *ContainerEnricher) Start(ctx context.Context) {
 	}()
 }
 
-// ── Docker event stream (sub-millisecond container discovery) ────────────────
-
 // dockerEvent is a minimal subset of the GET /events NDJSON stream.
 type dockerEvent struct {
 	Action string `json:"Action"`
@@ -208,7 +206,7 @@ func (e *ContainerEnricher) streamEvents(ctx context.Context) error {
 	for {
 		var ev dockerEvent
 		if err := dec.Decode(&ev); err != nil {
-			return err // stream ended or malformed — caller reconnects
+			return err // stream ended or malformed: caller reconnects
 		}
 		switch ev.Action {
 		case "start", "restart", "rename":
@@ -236,7 +234,7 @@ type dockerInspectFull struct {
 }
 
 // enrichContainerNow upserts one container into the lookup maps right after
-// a runtime start/restart event — no waiting for the next poll tick.
+// a runtime start/restart event: no waiting for the next poll tick.
 func (e *ContainerEnricher) enrichContainerNow(containerID string) {
 	req, err := http.NewRequest("GET", e.baseURL+"/containers/"+containerID+"/json", nil)
 	if err != nil {
@@ -483,7 +481,7 @@ type dockerInspect struct {
 	HostConfig struct {
 		Privileged bool `json:"Privileged"`
 	} `json:"HostConfig"`
-	// cgroupID must be derived from /proc/<pid>/cgroup — Docker API doesn't expose it directly.
+	// cgroupID must be derived from /proc/<pid>/cgroup: Docker API doesn't expose it directly.
 	// We use the container's first process PID if available.
 	State struct {
 		Pid int `json:"Pid"`

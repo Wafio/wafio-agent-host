@@ -18,9 +18,7 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  BPF map key / value types  (must match C structs in wafio_common.h)
-// ────────────────────────────────────────────────────────────────────────────
+// BPF map key and value types. They must match the C structs in wafio_common.h.
 
 // IPKey mirrors struct ip_key (20 bytes, packed).
 type IPKey struct {
@@ -365,10 +363,6 @@ func (p *PortScanConfig) FromAPI(a PortScanConfigAPI) {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Port policy types (enterprise ingress/egress port firewall)
-// ────────────────────────────────────────────────────────────────────────────
-
 // Port direction constants (match C defines PORT_DIR_*)
 const (
 	PortDirIngress uint8 = 0
@@ -392,10 +386,7 @@ type PortPolicyVal struct {
 	ExpiresNs uint64
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Event-reason constants (match EVENT_REASON_* in wafio_common.h)
-// ────────────────────────────────────────────────────────────────────────────
-
+// Event reasons. They match EVENT_REASON_* in wafio_common.h.
 const (
 	EventReasonBlocklist    uint8 = 1
 	EventReasonRateLimitPPS uint8 = 2
@@ -410,10 +401,6 @@ const (
 	EventReasonPortPolicy   uint8 = 11
 	EventReasonEgressIP     uint8 = 12
 )
-
-// ────────────────────────────────────────────────────────────────────────────
-//  XDP attach modes
-// ────────────────────────────────────────────────────────────────────────────
 
 // XDPAttachMode controls how the XDP program is attached to the NIC.
 type XDPAttachMode int
@@ -437,10 +424,6 @@ func (m XDPAttachMode) String() string {
 		return "auto"
 	}
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  High-level API types (JSON-friendly for HTTP handlers & UI)
-// ────────────────────────────────────────────────────────────────────────────
 
 // ManagerConfig holds startup configuration for the eBPF manager.
 type ManagerConfig struct {
@@ -541,15 +524,13 @@ type Metrics struct {
 	// ConntrackEntries counts connection-tracking entries created since the
 	// programs loaded (XDP and TC, IPv4 and IPv6), not the live table size;
 	// it used to count IPv4 packets.
-	ConntrackEntries uint64 `json:"conntrack_entries"`
-	PortScanDrops    uint64 `json:"port_scan_drops"`
-	PortPolicyDrops  uint64 `json:"port_policy_drops"`
-	EgressIPDrops    uint64 `json:"egress_ip_drops"`
-	// Calculated rates
-	PPS      float64 `json:"pps"`
-	BPS      float64 `json:"bps"`
-	DropRate float64 `json:"drop_rate_pct"`
-	// Snapshot time
+	ConntrackEntries    uint64    `json:"conntrack_entries"`
+	PortScanDrops       uint64    `json:"port_scan_drops"`
+	PortPolicyDrops     uint64    `json:"port_policy_drops"`
+	EgressIPDrops       uint64    `json:"egress_ip_drops"`
+	PPS                 float64   `json:"pps"`
+	BPS                 float64   `json:"bps"`
+	DropRate            float64   `json:"drop_rate_pct"`
 	Timestamp           time.Time `json:"timestamp"`
 	WouldDropPackets    uint64    `json:"would_drop_packets"`
 	WouldDropBytes      uint64    `json:"would_drop_bytes"`
@@ -600,10 +581,6 @@ type BandwidthEntry struct {
 	IngressBPS     float64 `json:"ingress_bps"`
 	EgressBPS      float64 `json:"egress_bps"`
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Conversion helpers
-// ────────────────────────────────────────────────────────────────────────────
 
 // PackCountry packs a 2-char ISO country code into a uint16.
 func PackCountry(c0, c1 byte) uint16 {
@@ -706,10 +683,6 @@ func (a *AnomalyConfig) FromAPI(api AnomalyConfigAPI) {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Perf-event parsing helper
-// ────────────────────────────────────────────────────────────────────────────
-
 // ParsePerfEvent decodes raw perf ring bytes into a PerfEventData.
 // The raw data is 64 bytes in native (little-endian) byte order,
 // except src_port/dst_port which are big-endian (network order).
@@ -771,8 +744,6 @@ func (ev *PerfEventData) ToEvent() Event {
 	}
 	return e
 }
-
-// ── string helpers ──
 
 func eventReasonString(r uint8) string {
 	switch r {

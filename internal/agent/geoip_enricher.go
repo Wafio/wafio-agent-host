@@ -83,7 +83,7 @@ func (e *GeoIPEnricher) EnrichIP(ip string) {
 		return
 	}
 	if err := e.ebpfMgr.LoadGeoIPEntry(parsed, country); err != nil {
-		// couldn't push — clear cache so we retry on next tick
+		// couldn't push: clear cache so we retry on next tick
 		e.mu.Lock()
 		delete(e.seen, ip)
 		e.mu.Unlock()

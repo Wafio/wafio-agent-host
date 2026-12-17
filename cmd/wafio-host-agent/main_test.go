@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wafio/wafio-agent-host/internal/agent"
+	"github.com/wafio/wafio-cp-backend/shared/agentcore"
 )
 
 // The protected-process flags parse into the agent config and, being set,
@@ -151,5 +152,61 @@ func TestRetiredLSMFlagsAreAccepted(t *testing.T) {
 	cfg.TraceEnabled = before.TraceEnabled
 	if !reflect.DeepEqual(cfg, before) {
 		t.Errorf("retired flags changed the config: %+v, was %+v", cfg, before)
+	}
+}
+
+// An empty setting is filled from the environment before the checks run, and a
+// value given as a flag is kept. An invalid map scale stops run right after.
+func TestRunFillsEmptySettingsFromTheEnvironment(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("run stops on the OS check first")
+	}
+	saved := cfg
+	t.Cleanup(func() { cfg = saved })
+	t.Setenv(agent.EnvEBPFMapScale, "1.5")
+	for k, v := range map[string]string{
+		"WAFIO_HOST_KEY":                "env-host-key",
+		"WAFIO_AGENT_API_KEY":           "env-api-key",
+		"WAFIO_SERVER_URL":              "http://cp.example",
+		"WAFIO_AGENT_NAME":              "env-name",
+		"WAFIO_GRPC_SERVER":             "cp.example:9090",
+		"WAFIO_GRPC_SERVER_NAME":        "cp.example",
+		"WAFIO_GRPC_CLIENT_CERT":        "/env/client.crt",
+		"WAFIO_GRPC_CLIENT_KEY":         "/env/client.key",
+		"WAFIO_GRPC_CA_CERT":            "/env/ca.crt",
+		agentcore.EnvLocalAPITokenFile:  "/env/token",
+		agentcore.EnvLocalAPITokenGroup: "env-group",
+	} {
+		t.Setenv(k, v)
+	}
+	cfg = agent.HostConfig{AgentName: "flag-name"}
+	if err := run(rootCmd, nil); err == nil {
+		t.Fatal("run went past the invalid map scale")
+	}
+	got := []string{
+		cfg.HostKey, cfg.AgentAPIKey, cfg.ServerURL, cfg.AgentName, cfg.GRPCServer, cfg.GRPCServerName,
+		cfg.GRPCClientCert, cfg.GRPCClientKey, cfg.GRPCCACert, cfg.LocalAPITokenFile, cfg.LocalAPITokenGroup,
+	}
+	want := []string{
+		"env-host-key", "env-api-key", "http://cp.example", "flag-name", "cp.example:9090", "cp.example",
+		"/env/client.crt", "/env/client.key", "/env/ca.crt", "/env/token", "env-group",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("settings after the fallbacks\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunDefaultsTheTokenFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("run stops on the OS check first")
+	}
+	saved := cfg
+	t.Cleanup(func() { cfg = saved })
+	t.Setenv(agent.EnvEBPFMapScale, "1.5")
+	t.Setenv(agentcore.EnvLocalAPITokenFile, "")
+	cfg = agent.HostConfig{}
+	_ = run(rootCmd, nil)
+	if cfg.LocalAPITokenFile != agentcore.DefaultLocalAPITokenFile {
+		t.Fatalf("token file %q, want the default %q", cfg.LocalAPITokenFile, agentcore.DefaultLocalAPITokenFile)
 	}
 }

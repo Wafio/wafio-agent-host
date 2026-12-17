@@ -157,7 +157,7 @@ func TestKernelRateLimitSparesRepliesAndAcceptedFlows(t *testing.T) {
 		{"accepted-inbound", ConnKey{Src: peer, Dst: self, Sport: ntohs(12345), Dport: ntohs(443), Proto: 6},
 			ConnVal{TCPState: 1, FlagsSeen: 0x12 | ConnVerified | ConnHostAcked}, true},
 		// Verified (the host sent a SYN-ACK) but the host never spoke after
-		// the handshake — a blind spoofed handshake looks like this: counted.
+		// the handshake: a blind spoofed handshake looks like this: counted.
 		{"verified-host-silent", ConnKey{Src: peer, Dst: self, Sport: ntohs(12345), Dport: ntohs(443), Proto: 6},
 			ConnVal{TCPState: 1, FlagsSeen: 0x12 | ConnVerified}, false},
 		// Established in XDP's own view only (a blind SYN + ACK): counted.
@@ -219,8 +219,8 @@ func tcpFromAddr(src string) []byte {
 	return p
 }
 
-// Prefixes are stored natively — an IPv6 /64 and an IPv4 /15 are one
-// entry each — and an allow and a block of the same prefix live side by side.
+// Prefixes are stored natively: an IPv6 /64 and an IPv4 /15 are one
+// entry each, and an allow and a block of the same prefix live side by side.
 func TestKernelPrefixListsNative(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

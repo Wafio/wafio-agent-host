@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// wafio_xdp.c — Wafio enterprise XDP firewall program.
+// wafio_xdp.c: Wafio enterprise XDP firewall program.
 //
 // Runs at XDP hook (driver level) for wire-speed packet filtering:
 //   1. IP blocklist / allowlist (O(1) hash lookup)
@@ -12,7 +12,7 @@
 //   8. Per-event audit trail via perf ring buffer
 //   9. Atomic metrics counters
 //
-// All configuration is done at runtime via BPF maps — no recompilation needed.
+// All configuration is done at runtime via BPF maps: no recompilation needed.
 // Master kill-switch: global_config.enabled = 0 → XDP_PASS everything.
 
 #include "wafio_common.h"
@@ -125,7 +125,7 @@ struct {
     __type(value, __u64);
 } wafio_state_full SEC(".maps");
 
-/* Global SYN pressure (per-CPU window) — stateless-ish flood detector that
+/* Global SYN pressure (per-CPU window): stateless-ish flood detector that
  * costs no shared memory and cannot be exhausted by spoofed sources. */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -158,7 +158,7 @@ struct {
     __type(value, struct geo_country_val);
 } wafio_geo_blocked SEC(".maps");
 
-/* Geo CIDR ranges for IPv4 — pre-populated from the GeoIP country database
+/* Geo CIDR ranges for IPv4: pre-populated from the GeoIP country database
  * at config time. LPM lookup: {prefixlen=32, addr=src_ip} finds the longest
  * matching CIDR. The value says which list the range belongs to
  * (GEO_CIDR_BLOCKED in block mode, GEO_CIDR_ALLOWED in allow mode), so the
@@ -222,8 +222,8 @@ struct {
 } wafio_geo_config SEC(".maps");
 
 /* The subnets of the interface this program is attached to (agent-filled,
- * key as wafio_geo_cidr4/6; other interfaces' subnets — docker0, bridges,
- * VPN tunnels, a second NIC — are never on-link for packets seen here).
+ * key as wafio_geo_cidr4/6; other interfaces' subnets (docker0, bridges,
+ * VPN tunnels, a second NIC) are never on-link for packets seen here).
  * Allow mode exempts private and special sources only for TCP (no
  * handshake for a spoofed source) and ICMP; any other protocol's private
  * source must lie in one of these subnets (geo_exempt_source_v4/v6). */
@@ -339,7 +339,7 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } wafio_egress_blocklist SEC(".maps");
 
-/* Control-plane endpoints — shared with TC; see wafio_common.h. */
+/* Control-plane endpoints: shared with TC; see wafio_common.h. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, MAX_CP_ENDPOINTS);
@@ -347,7 +347,7 @@ struct {
     __type(value, __u32);
 } wafio_cp_endpoints SEC(".maps");
 
-/* DHCPv4 client state — shared by XDP and TC; see
+/* DHCPv4 client state: shared by XDP and TC; see
  * wafio_common.h. */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -493,7 +493,7 @@ state_full(__u32 slot) {
 #define LISTS_SKIP_WILDCARD 1
 #define LISTS_L4(proto, dport) ((((__u32)(proto)) & 0xff) << 8 | ((__u32)(dport)) << 16)
 
-/* allow_scope_hit: a port-scoped allowlist entry covers the packet — TCP or
+/* allow_scope_hit: a port-scoped allowlist entry covers the packet: TCP or
  * UDP with a readable destination port inside one of its first nscopes
  * scopes (proto 0 = TCP and UDP). ICMP, other protocols and frames whose
  * port could not be read never match a scope. */
@@ -527,7 +527,7 @@ allow_decides(const struct allow_val *v, __u64 now_ns, __u32 flags) {
 
 /* allow_walk_v4 / allow_walk_v6: the first allowlist entry that decides for
  * the packet (allow_decides), longest prefix first (wafio_common.h); an
- * entry that does not decide — lapsed, or scoped to other ports — sends the
+ * entry that does not decide (lapsed, or scoped to other ports) sends the
  * walk one bit shorter than its prefix, at most LIST_WALK_MAX levels.
  * Returns the deciding prefix length, or -1. */
 static __always_inline int
@@ -815,7 +815,7 @@ conntrack_established(struct conn_key *ck) {
 }
 
 /* tcp_flow_accepted: the packet belongs to an inbound TCP connection
- * this host accepted — the conntrack entry for exactly this tuple is
+ * this host accepted: the conntrack entry for exactly this tuple is
  * established (tcp_state 1), TC verified it (CONN_VERIFIED: the host
  * answered the SYN with a SYN-ACK, or the kernel holds the connection and a
  * listener owns the port) and the host has since sent a segment
@@ -874,7 +874,7 @@ check_syn_flood(struct ip_key *src_ip, struct ip_key *dst_ip, __u32 ports,
      *   2. drop SYNs from sources without an established conntrack entry.
      * Established flows keep flowing; brand-new legitimate connections are
      * shed for the duration of the flood (full stateless SYN cookies are
-     * tracked separately — kernel 5.17+ helpers). */
+     * tracked separately: kernel 5.17+ helpers). */
     if (syn_pressure_over(rcfg, now_ns)) {
         /* The flow key is built here, in this helper's frame, not the
          * packet program's (TestXDPStackHeadroom). ports: sport << 16 |
@@ -933,7 +933,7 @@ check_syn_flood(struct ip_key *src_ip, struct ip_key *dst_ip, __u32 ports,
  * This ensures the very first packet from a geo-blocked country is dropped. */
 static __always_inline int
 check_geoblock_v4(struct ip_key *src_ip, __be32 raw_saddr) {
-    /* LPM lookup — covers all pre-loaded CIDRs for blocked countries. An
+    /* LPM lookup: covers all pre-loaded CIDRs for blocked countries. An
      * allowed range (left over while the agent switches modes) is not a
      * blocked one. */
     struct geo_cidr_v4_key lk = { .prefixlen = 32, .addr = raw_saddr };
@@ -941,7 +941,7 @@ check_geoblock_v4(struct ip_key *src_ip, __be32 raw_saddr) {
     if (cidr_blocked && *cidr_blocked == GEO_CIDR_BLOCKED)
         return ACTION_DROP;
 
-    /* Reactive hash map fallback — for IPs enriched via conntrack */
+    /* Reactive hash map fallback: for IPs enriched via conntrack */
     struct geo_val *geo = bpf_map_lookup_elem(&wafio_geoip, src_ip);
     if (!geo) return ACTION_ALLOW;
     struct geo_country_val *blocked = bpf_map_lookup_elem(&wafio_geo_blocked, &geo->country_code);
@@ -982,7 +982,7 @@ check_geoblock(struct ip_key *src_ip) {
 
 /* ── Geo allow mode ("only these countries") ─────────────────────────────
  * Allow mode drops an inbound packet whose source lies outside every
- * allowed country's ranges — addresses missing from the GeoIP data
+ * allowed country's ranges, addresses missing from the GeoIP data
  * included. The caller exempts, before any lookup: the IP allowlist (it
  * runs first), replies to flows this host opened (is_reply), the
  * control plane (passes before the lists), request-bound DHCP replies,
@@ -999,7 +999,7 @@ geo_config_get(void) {
     return bpf_map_lookup_elem(&wafio_geo_config, &key);
 }
 
-/* geo_exempt_v4: IPv4 sources that are not in the GeoIP data — "this
+/* geo_exempt_v4: IPv4 sources that are not in the GeoIP data: "this
  * network" (0.0.0.0/8, DHCP clients), private (RFC 1918), CGNAT
  * (100.64.0.0/10), loopback, link-local and multicast. Dropping them would
  * cut the LAN, container and VPN networks; geo_exempt_source_v4 decides
@@ -1016,7 +1016,7 @@ geo_exempt_v4(__be32 saddr) {
            (o1 & 0xf0) == 0xe0;                 /* 224.0.0.0/4    */
 }
 
-/* geo_exempt_v6: the IPv6 counterpart — unspecified (::, duplicate address
+/* geo_exempt_v6: the IPv6 counterpart: unspecified (::, duplicate address
  * detection), loopback, link-local (fe80::/10), unique local (fc00::/7)
  * and multicast (ff00::/8). */
 static __always_inline int
@@ -1049,7 +1049,7 @@ geo_exempt_source_v4(__be32 saddr, __u8 proto, __be16 dport) {
 }
 
 /* key: the source as a /128 LPM key, shared with the caller's country
- * lookup — a second 20-byte key on the IPv6 program's stack pushed its
+ * lookup: a second 20-byte key on the IPv6 program's stack pushed its
  * frame past the 32-byte-rounded budget older kernels apply. */
 static __always_inline int
 geo_exempt_source_v6(const struct in6_addr *saddr, __u8 proto,
@@ -1061,7 +1061,7 @@ geo_exempt_source_v6(const struct in6_addr *saddr, __u8 proto,
     return bpf_map_lookup_elem(&wafio_geo_local6, key) != NULL;
 }
 
-/* geo_icmp4_exempt / geo_icmp6_exempt: ICMP messages allow mode passes —
+/* geo_icmp4_exempt / geo_icmp6_exempt: ICMP messages allow mode passes:
  * echo replies and errors (destination unreachable incl. fragmentation
  * needed, time exceeded, parameter problem; ICMPv6 also packet too big),
  * so path-MTU discovery and diagnostics of connections this host opens to
@@ -1078,7 +1078,7 @@ geo_icmp6_exempt(__u8 type) {
 
 /* geo_tracked_inbound: the packet continues an inbound TCP connection that
  * was established, and verified by TC (the host answered it), before allow
- * mode went live — the session an operator had open at the switch (a
+ * mode went live: the session an operator had open at the switch (a
  * policy change never cuts an open connection). Never a SYN: an entry left
  * by an earlier connection on the same ports must not admit a new one.
  * Only entries first seen before allow_since_ns count, so no connection
@@ -1149,7 +1149,7 @@ geo_allow_verdict(__u8 *cidr, struct ip_key *src, struct ip_key *dst,
  *
  * DHCP server replies (UDP 67 → 68, DHCPv6 547 → 546) are never tracked:
  * as an inbound connection they made TC pass the client's
- * next request to that server as a reply — past egress Deny All, family-wide
+ * next request to that server as a reply, past egress Deny All, family-wide
  * blocks and the expiry of the learned server. DHCP rides only on the
  * request-bound exemptions (xdp_dhcp4_reply / tc_dhcp_client). */
 
@@ -1202,11 +1202,11 @@ update_conntrack_ool(struct ip_key *src, struct ip_key *dst, __u32 ports, __u32 
         else if ((tcp_flags & 0x12) == 0x10 && cv->tcp_state == 0)
             cv->tcp_state = 1; /* ACK after SYN → established */
     } else {
-        /* Pressure mode: do not allocate new conntrack entries — a spoofed
+        /* Pressure mode: do not allocate new conntrack entries: a spoofed
          * SYN flood must not evict legitimate flows from this LRU table.
          * A pure ACK (a completed handshake) still allocates, and so does
          * an allowlisted (trusted) source: TC exempts a
-         * connection's replies — its SYN-ACK included — only with the entry. */
+         * connection's replies, its SYN-ACK included, only with the entry. */
         struct rate_config *prcfg = get_rate_config();
         if (!trusted && syn_pressure_active(prcfg, now_ns) && (tcp_flags & 0x17) != 0x10)
             return 0;
@@ -1217,7 +1217,7 @@ update_conntrack_ool(struct ip_key *src, struct ip_key *dst, __u32 ports, __u32 
         b->cv.bytes = pkt_len;
         b->cv.flags_seen = tcp_flags | mark;
         /* A whole-value write: it replaces an entry TC adopted (already
-         * CONN_VERIFIED) between the lookup above and here — the same lost
+         * CONN_VERIFIED) between the lookup above and here: the same lost
          * mark as the read-modify-write above. */
         if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
             /* conntrack_entries counts entries created (both families, XDP
@@ -1404,7 +1404,7 @@ conntrack_reply_proof(struct xdp_md *ctx, struct ip_key *src_key, struct ip_key 
 
 /* xdp_dhcp4_reply: a DHCPv4 BOOTREPLY (67→68) passes the ingress default
  * deny only when it answers a broadcast BOOTREQUEST this host sent within
- * DHCP_PENDING_TTL_NS — same xid and chaddr — and is addressed to broadcast
+ * DHCP_PENDING_TTL_NS (same xid and chaddr) and is addressed to broadcast
  * or to that hardware address; covers the unicast
  * OFFER/ACK of a first lease or a rebind. The answering server is learned
  * (wafio_dhcp_servers) so TC passes the later unicast RENEW to it. */
@@ -1528,7 +1528,7 @@ live_port_rule(struct port_policy_key *k, __u64 now_ns) {
     return pv;
 }
 
-/* match_port_rule: first live rule in lookup order — exact protocol before
+/* match_port_rule: first live rule in lookup order: exact protocol before
  * any protocol, the packet's direction before "both". The Go lockout guard
  * (firewall_validation.go, matchPortRule) evaluates this same order. */
 static __always_inline struct port_policy_val *
@@ -1588,7 +1588,7 @@ port_policy_has_explicit_allow(__u16 dport_host, __u8 proto, __u64 now_ns) {
     __u32 cfg_key = 0;
     struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
     if (!pcfg || !pcfg->enabled)
-        return 0; /* Port Policies disabled — no explicit allow */
+        return 0; /* Port Policies disabled: no explicit allow */
     struct port_policy_val *pv = match_port_rule(dport_host, proto, PORT_DIR_INGRESS, now_ns);
     return pv && pv->action == ACTION_ALLOW;
 }
@@ -1597,8 +1597,8 @@ port_policy_has_explicit_allow(__u16 dport_host, __u8 proto, __u64 now_ns) {
  *  L4 STAGE (both families)
  * ═══════════════════════════════════════════════════════════════════════════
  *
- * The checks after the IP lists, geo and the payload limit — SYN flood, port
- * scan, port policy, per-IP rate limit, conntrack update — are the same for
+ * The checks after the IP lists, geo and the payload limit (SYN flood, port
+ * scan, port policy, per-IP rate limit, conntrack update) are the same for
  * IPv4 and IPv6 and read no packet bytes: the family programs extract the
  * ports and TCP flags first and hand them over in a per-CPU value (XDP does
  * not nest on a CPU). xdp_l4_stage is a global function (BTF linkage global,
@@ -1682,7 +1682,7 @@ xdp_l4_stage(struct xdp_md *ctx) {
          * Ports carrying an explicit ingress ALLOW rule are exempt from the
          * unique-dst-port tally: an administrator legitimately touches SSH +
          * dashboard + app ports from one address, and counting those ports
-         * flagged the operator instead of the attacker — with the port
+         * flagged the operator instead of the attacker, with the port
          * policy allow rules never consulted because this check drops
          * first. Scanners hitting non-allowed ports still trip it. */
         if (!port_policy_has_explicit_allow(bpf_ntohs(a->dport), IPPROTO_TCP, a->now_ns)) {
@@ -1794,7 +1794,7 @@ xdp_l4_handoff(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  MAIN XDP PROGRAM — IPv4
+ *  MAIN XDP PROGRAM: IPv4
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 static __always_inline int
@@ -1854,7 +1854,7 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
     /* ── 2. Conntrack reply bypass ────────────────────────────────────── */
     /* Replies to a fresh outbound flow of this host skip the ingress default
      * deny and family-wide (0.0.0.0/0) blocklist entries. Specific IP and
-     * subnet blocks, geo, explicit port rules and rate limits still apply —
+     * subnet blocks, geo, explicit port rules and rate limits still apply,
      * except for the configured control-plane endpoint, whose replies always
      * pass so the agent can never be cut off from its control plane. */
     int cp_peer = control_plane_peer(&src_key, sport, iph->protocol);
@@ -1979,7 +1979,7 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
         __u32 ip_total = bpf_ntohs(iph->tot_len);
         if (ip_total > ip_hdr_len) {
             __u32 payload_len = ip_total - ip_hdr_len;
-            /* Subtract TCP/UDP header later — just check total L4 payload */
+            /* Subtract TCP/UDP header later: just check total L4 payload */
             if (payload_len > cfg->max_payload_bytes) {
                 struct metrics_val *metrics = get_metrics();
                 if (metrics) record_firewall_drop(metrics, pkt_len, cfg->mode);
@@ -1998,7 +1998,7 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  MAIN XDP PROGRAM — IPv6
+ *  MAIN XDP PROGRAM: IPv6
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 static __always_inline int
@@ -2163,7 +2163,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
         }
     }
 
-    /* L4 header cut by the RX buffer — lists and geo decided; pass. */
+    /* L4 header cut by the RX buffer: lists and geo decided; pass. */
     if (l4_cut)
         return XDP_PASS;
 
@@ -2191,7 +2191,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
 /* ═══════════════════════════════════════════════════════════════════════════
  *  XDP SUB-PROGRAMS (tail-call targets)
  *
- * process_ipv4/process_ipv6 stay __always_inline — each inlines into its
+ * process_ipv4/process_ipv6 stay __always_inline: each inlines into its
  * own top-level program, giving every family an independent 1M-insn
  * verifier budget and a fresh stack (kernel 5.15).
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -2245,11 +2245,11 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
             }
             /* Malformed (-1) and unsupported-but-valid (-2: IP fragments,
              * >2 VLAN tags, long IPv6 ext chains) are rejected in enforce
-             * mode — fragment reassembly is unavailable, so passing them
+             * mode: fragment reassembly is unavailable, so passing them
              * would bypass every L3/L4 check. Monitor mode stays
              * fail-open (would-drop visibility only). -3 (RX buffer
              * truncation, virtio mergeable RX) is never dropped for the
-             * truncation itself — dropping it locks the host out — but the
+             * truncation itself (dropping it locks the host out), but the
              * IP lists and geo still apply to it (below). */
             if (parsed == -1 || parsed == -2) {
                 if (metrics)
@@ -2262,7 +2262,7 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
         if (parsed != -3)
             return XDP_PASS;
         /* -3: the IP header is sound but the RX buffer cut the TCP/UDP
-         * header. It used to pass here, before every check — the IP lists
+         * header. It used to pass here, before every check, the IP lists
          * included. It now goes to the family program, which applies
          * the IP lists and geo (and the reply / control-plane exemptions
          * when the ports are readable) and passes everything else, so the
@@ -2273,7 +2273,7 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
         return XDP_PASS;
     }
     if (headers.parse_flags & PH_DECLARED_EXCEEDS) {
-        /* Declared IP length exceeds the linear buffer — legit on
+        /* Declared IP length exceeds the linear buffer: legit on
          * scatter-gather, counted for visibility, never dropped here. */
         struct metrics_val *metrics = get_metrics();
         if (metrics)

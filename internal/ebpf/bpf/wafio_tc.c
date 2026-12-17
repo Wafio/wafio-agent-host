@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-// wafio_tc.c — Wafio enterprise TC classifier program.
+// wafio_tc.c: Wafio enterprise TC classifier program.
 //
 // Runs at TC ingress/egress hook for deeper packet inspection than XDP:
-//   1. HTTP method + URI pattern matching (L7 DPI — first bytes of TCP payload)
+//   1. HTTP method + URI pattern matching (L7 DPI: first bytes of TCP payload)
 //   2. Egress connection tracking (outbound data exfiltration detection)
 //   3. DNS query logging (UDP/53 → log domain being resolved)
 //   4. TCP flag anomaly detection (XMAS, NULL scans)
@@ -15,7 +15,7 @@
 #include "wafio_packet.h"
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  SHARED MAPS (from XDP — access same maps)
+ *  SHARED MAPS (from XDP: access same maps)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Presence identifies the bounded dual-stack packet parser ABI to userspace. */
@@ -26,7 +26,7 @@ struct {
     __type(value, __u32);
 } wafio_packet_abi SEC(".maps");
 
-/* Global configuration — shared with XDP */
+/* Global configuration: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
@@ -34,7 +34,7 @@ struct {
     __type(value, struct global_config);
 } wafio_config SEC(".maps");
 
-/* Connection tracking — shared with XDP */
+/* Connection tracking: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_CONNTRACK_SIZE);
@@ -42,14 +42,14 @@ struct {
     __type(value, struct conn_val);
 } wafio_conntrack SEC(".maps");
 
-/* Perf event output — shared with XDP */
+/* Perf event output: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
     __uint(key_size, sizeof(__u32));
     __uint(value_size, sizeof(__u32));
 } wafio_events SEC(".maps");
 
-/* Per-CPU metrics — shared with XDP */
+/* Per-CPU metrics: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __uint(max_entries, 1);
@@ -140,7 +140,7 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } wafio_egress_subnet_v6 SEC(".maps");
 
-/* Control-plane endpoints — shared with XDP; see wafio_common.h. */
+/* Control-plane endpoints: shared with XDP; see wafio_common.h. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, MAX_CP_ENDPOINTS);
@@ -148,7 +148,7 @@ struct {
     __type(value, __u32);
 } wafio_cp_endpoints SEC(".maps");
 
-/* DHCPv4 client state — shared by XDP and TC; see
+/* DHCPv4 client state: shared by XDP and TC; see
  * wafio_common.h. */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -275,7 +275,7 @@ update_bandwidth(struct ip_key *ip, __u32 pkt_len, int is_egress, __u64 now_ns) 
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  TC INGRESS — deep packet inspection
+ *  TC INGRESS: deep packet inspection
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 SEC("tc")
@@ -449,7 +449,7 @@ check_egress_ip(struct ip_key *dst_ip, __u64 now_ns, int skip_wildcard) {
         }
     }
 
-    /* Family-specific wildcard sentinel — block destinations in that family */
+    /* Family-specific wildcard sentinel: block destinations in that family */
     if (skip_wildcard)
         return ACTION_ALLOW;
     struct ip_key wc = {};
@@ -493,7 +493,7 @@ tc_control_plane(struct ip_key *dst, __be16 dport, __u8 proto) {
  * egress blocks only to where a client legitimately sends them:
  * a DHCPv4 BOOTREQUEST to 255.255.255.255 (its xid and chaddr
  * are recorded for XDP) or to a server that answered one within
- * DHCP_SERVER_TTL_NS; DHCPv6 from a link-local address to ff02::1:2 — and
+ * DHCP_SERVER_TTL_NS; DHCPv6 from a link-local address to ff02::1:2, and
  * only DHCP-sized. */
 static __always_inline int
 tc_dhcp_client(struct packet_headers *h, void *data, void *data_end,
@@ -571,12 +571,12 @@ tc_inbound_state(struct ip_key *local, struct ip_key *remote,
 }
 
 /* tc_bare_rst: 1 for a reset that may pass an unverified inbound entry without
- * the check (tc_verify_inbound) — the host's answer to a SYN on a closed port,
+ * the check (tc_verify_inbound): the host's answer to a SYN on a closed port,
  * or the reset of a socket already closed, which no socket lookup finds.
  * off_flags and flags are bytes 12 and 13 of the TCP header. Only RST or
  * RST|ACK with the reserved/AE bits clear, a header of at least 20 bytes, no
- * payload — nothing past the header up to skb_len, the length of the whole
- * packet from l4_offset's origin, so bytes past the IP length count too —
+ * payload (nothing past the header up to skb_len, the length of the whole
+ * packet from l4_offset's origin, so bytes past the IP length count too)
  * and not a fragment (the rest of its datagram would follow it). Anything else
  * with RST set goes through the check: a reset carrying data or other flags
  * passed egress Deny All. */
@@ -619,8 +619,8 @@ egress_port_rules_on(void) {
  *    family-wide one included: no reply exemption can be proven without
  *    ports) or egress Deny All is on: a port rule has nothing to match, and
  *    the first fragment, which carries the ports, met the rule.
- *  - Anything else has an L4 header that should be there and cannot be read
- *    — a first fragment whose L4 header is cut (tiny fragment), or a packet
+ *  - Anything else has an L4 header that should be there and cannot be read:
+ *    a first fragment whose L4 header is cut (tiny fragment), or a packet
  *    the parser rejects (-1; -2 for >2 VLAN tags or a long IPv6 extension
  *    chain; -3 still cut after bpf_skb_pull_data): fails closed on a
  *    matching egress block or whenever the port policy is enabled, since a
@@ -721,7 +721,7 @@ tc_frag_passed(struct packet_headers *h, struct ip_key *src, struct ip_key *dst,
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  TC EGRESS — enterprise outbound firewall
+ *  TC EGRESS: enterprise outbound firewall
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Inbound flows TC finds without proof. The
@@ -767,13 +767,13 @@ tc_adopt_lookup(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *ck,
 }
 
 /* tc_inbound_socket: 1 when the kernel accepted the connection of the
- * outbound key ck — it holds a socket for exactly this 4-tuple in an
+ * outbound key ck: it holds a socket for exactly this 4-tuple in an
  * established-side state AND a TCP listener owns the local port.
  *
  * Both checks are needed. The 4-tuple lookup limits the exemption to tuples the
  * kernel holds a connection for: a lone ACK sourced from a listening port
- * (sshd :22) to a peer the host has no connection with — to any destination,
- * or to a remote that sent to that port first — is neither adopted nor
+ * (sshd :22) to a peer the host has no connection with (to any destination,
+ * or to a remote that sent to that port first) is neither adopted nor
  * verified. A full tuple never matches a listener, but a request or time-wait
  * socket can come back: only an established-side state counts. The listener
  * lookup (sport 0, so only the listener matches; a dual-stack [::] listener
@@ -818,7 +818,7 @@ tc_inbound_socket(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *c
  * lost CONN_REPLY only means the next host packet is checked again (same
  * result); a lost CONN_VERIFIED means a re-check too, which fails for a
  * connection whose socket is not in the host namespace (DNAT) or whose
- * listener has gone — the entry then turns CONN_REPLY. */
+ * listener has gone: the entry then turns CONN_REPLY. */
 static __always_inline int
 tc_verify_inbound(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *ck,
                   struct conn_val *iv, __u32 tcp_flags) {
@@ -835,7 +835,7 @@ tc_verify_inbound(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *c
 
 /* tc_adopt_inbound: a flow first seen mid-flow at egress with no entry
  * in either direction is the reply side of an inbound connection when the
- * kernel accepted it (tc_inbound_socket) — a session that predates the attach
+ * kernel accepted it (tc_inbound_socket): a session that predates the attach
  * (SSH) whose first packet after the attach is one the host sends. Treating it
  * as host-opened put it under the egress port policy with the client's
  * ephemeral port as destination and stalled it under Deny All. On a hit the
@@ -1032,7 +1032,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
         }
     }
     /* ── 2. Exemptions ────────────────────────────────────────────────── */
-    /* cp_peer: the agent's control plane — never cut by egress policy.
+    /* cp_peer: the agent's control plane, never cut by egress policy.
      * host_flow: a flow this host opened (CONN_OUTBOUND); egress policy
      * applies to it in full, even when XDP holds an entry for its replies.
      * inbound: the reply side of an inbound connection XDP accepted (SSH

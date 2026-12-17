@@ -13,14 +13,12 @@ import (
 	"sync/atomic"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Protected-process set
+// Protected-process set
 //
-//  A broad Kill policy must never take down the daemons that keep the host
-//  reachable and manageable. Every userspace and deferred kill consults this
-//  set first; the kernel kill paths consult the trace_protected_tgids map that
-//  the TraceManager populates from the same set (when the loaded object has it).
-// ────────────────────────────────────────────────────────────────────────────
+// A broad Kill policy must never take down the daemons that keep the host
+// reachable and manageable. Every userspace and deferred kill consults this
+// set first; the kernel kill paths consult the trace_protected_tgids map that
+// the TraceManager populates from the same set (when the loaded object has it).
 
 // DefaultProtectedProcessNames are executable basenames that are never killed
 // by enforcement. The agent itself is protected by PID (userspace self-check
@@ -401,9 +399,9 @@ func kernelThread(statPath string) tri {
 // Kill policy targets to exempt themselves.
 //
 // When exe is unknown (unreadable link) comm decides only for a kernel thread
-// in the host mount namespace (both verified). Anything else without an exe —
-// an exited or zombie leader whose live threads renamed themselves with
-// prctl(PR_SET_NAME), a vanished process — is NOT protected: the name is the
+// in the host mount namespace (both verified). Anything else without an exe
+// (an exited or zombie leader whose live threads renamed themselves with
+// prctl(PR_SET_NAME), a vanished process) is NOT protected: the name is the
 // process's own choice, and trusting it would let any user join the set (and,
 // through the kernel map, get exe_verified on its events).
 func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
@@ -1020,10 +1018,6 @@ func reconcileProtectedEntries(have, want map[uint32]uint64, scanStartTicks uint
 	return del, put
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Process start-time verification
-// ────────────────────────────────────────────────────────────────────────────
-
 // userHZ is USER_HZ, the unit of /proc/<pid>/stat starttime. It is part of the
 // Linux userspace ABI and 100 on every architecture the agent ships for
 // (amd64, arm64); the kernel converts with nsec_to_clock_t (truncating).
@@ -1065,7 +1059,7 @@ func startNsToTicks(ns uint64) uint64 {
 }
 
 // errStartTimeMismatch: the PID now belongs to a different process than the
-// one that produced the event (PID reuse) — never signal it by number.
+// one that produced the event (PID reuse): never signal it by number.
 var errStartTimeMismatch = errors.New("process start time mismatch (pid reused or process exited)")
 
 // verifyStartTime compares the /proc stat starttime with the event identity.

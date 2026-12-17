@@ -16,7 +16,7 @@ type userspaceActionEffects struct {
 // applyUserspacePolicy evaluates the userspace policies for an event the
 // kernel did not already kill and, when their verdict outranks the event's
 // action, records it on evt and runs its effect: Kill goes to the signal
-// path; Simulate only logs that the process would have been killed — it
+// path; Simulate only logs that the process would have been killed: it
 // never reaches the signal path. Returns whether a userspace verdict was
 // applied.
 func applyUserspacePolicy(evt *TraceEvent, pe *PolicyEngine, fx userspaceActionEffects) bool {

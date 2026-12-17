@@ -74,7 +74,7 @@ func TestMatchPolicyDestIP(t *testing.T) {
 }
 
 // The destination-IP scenario end to end through Evaluate: a narrowed kill
-// policy must leave every other connect — and every other event — alone.
+// policy must leave every other connect, and every other event, alone.
 func TestEvaluateDestIPKillOnlyHitsThatDestination(t *testing.T) {
 	for _, eventTypes := range [][]string{{"connect"}, nil} {
 		pe := NewPolicyEngine()

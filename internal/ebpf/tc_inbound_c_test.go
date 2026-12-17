@@ -6,10 +6,10 @@ import (
 )
 
 // Native C harness for the TC inbound check (tc_confirm_inbound). An inbound
-// entry XDP wrote (remote → local) is verified once — by the host's SYN-ACK
+// entry XDP wrote (remote → local) is verified once, by the host's SYN-ACK
 // to the SYN XDP saw, or by the socket check (a connection for exactly
 // the 4-tuple in an established-side state and a TCP listener on the local
-// port) — or marked CONN_REPLY: the remote side of a flow this host opened,
+// port), or marked CONN_REPLY: the remote side of a flow this host opened,
 // which egress policy then governs. No entry at all is adopted only on the
 // same socket check, and the entry adoption writes starts verified.
 // BPF helpers and maps are mocked; the whole program (BPF_PROG_TEST_RUN, real
@@ -135,8 +135,8 @@ static void adopt(const char *name, int socks, __u32 conn_state) {
 int main(void) {
   printf("marks %08x %08x %08x\n", (unsigned)CONN_OUTBOUND, (unsigned)CONN_REPLY, (unsigned)CONN_VERIFIED);
   /* The remote side spoke first on a flow nobody tracked (predates the
-   * attach, or its entries were evicted). Only an accepted connection — the
-   * 4-tuple's socket and a listener — verifies it. A listener alone is what a
+   * attach, or its entries were evicted). Only an accepted connection (the
+   * 4-tuple's socket and a listener) verifies it. A listener alone is what a
    * forged reply from a listening port (CAP_NET_RAW) finds; a connection
    * alone is a flow the host opened. */
   verify("midflow_no_socket", 0, 0x18, 0x18, NONE, 0);

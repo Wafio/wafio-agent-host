@@ -198,7 +198,7 @@ func openEvt(tid uint32, path string, flags uint32) TraceEvent {
 }
 
 // An openat the kernel would not shed is not noise in the
-// push queue either — same names, same component rules.
+// push queue either: same names, same component rules.
 func TestTraceOpenKept(t *testing.T) {
 	names := shedKeepNames(map[uint32]*EnforcementPolicy{
 		1: {Enabled: true, Action: "alert", MatchFilename: "/opt/app/secret.key,/srv/vault/"},

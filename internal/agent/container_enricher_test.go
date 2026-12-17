@@ -105,7 +105,7 @@ func TestContainerEventStreamEnrichAndEvict(t *testing.T) {
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if e.EnrichByShortID("abcdef1234567890") == nil {
-			return // evicted — success
+			return // evicted: success
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

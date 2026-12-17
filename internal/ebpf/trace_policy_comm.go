@@ -5,14 +5,12 @@ import (
 	"unicode/utf8"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Process-name matching modes
+// Process-name matching modes
 //
-//  A MatchComm term used to be a case-insensitive substring, so a kill policy
-//  for "nc" also killed runc and rsync. New policies compare whole words; the
-//  substring mode stays available, and policies written before the field keep
-//  it, because silently narrowing them would stop alerts their owners rely on.
-// ────────────────────────────────────────────────────────────────────────────
+// A MatchComm term used to be a case-insensitive substring, so a kill policy
+// for "nc" also killed runc and rsync. New policies compare whole words; the
+// substring mode stays available, and policies written before the field keep
+// it, because silently narrowing them would stop alerts their owners rely on.
 
 // effectiveCommMatchMode is the mode matchPolicy applies. An empty mode can
 // only reach matching from a caller that bypassed the engine's normalization
@@ -81,5 +79,3 @@ func letterAt(s string, i int) bool {
 func isLetter(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
-
-// ── Narrowing strength ──────────────────────────────────────────────────────

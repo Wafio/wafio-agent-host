@@ -10,7 +10,7 @@ import (
 )
 
 // Every tracepoint program of wafio_trace.c is attached by traceProbes under
-// its own tracepoint, and every probe names a program the object has — a hook
+// its own tracepoint, and every probe names a program the object has: a hook
 // added in C but not here would never run (the legacy file syscalls added nine
 // at once).
 func TestTraceProbesMatchObjectSource(t *testing.T) {

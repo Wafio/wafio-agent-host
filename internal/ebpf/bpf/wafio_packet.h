@@ -21,12 +21,12 @@ struct packet_headers {
     __u16 frag_offset;      /* PH_FRAGMENT: offset in 8-byte units */
     __u8 proto;
     __u8 family;
-    /* parse_flags: PH_DECLARED_EXCEEDS — the declared IP total length exceeds
+    /* parse_flags: PH_DECLARED_EXCEEDS: the declared IP total length exceeds
      * the linear RX buffer. Legit on virtio_net mergeable RX / scatter-gather,
      * so the packet is NOT dropped for it; the caller counts it for
-     * visibility only. PH_FRAG* — see below. */
+     * visibility only. PH_FRAG*: see below. */
     __u8 parse_flags;
-    /* PH_FRAGMENT: the protocol every fragment of the datagram names — IPv4
+    /* PH_FRAGMENT: the protocol every fragment of the datagram names: IPv4
      * protocol, or the IPv6 fragment header's next header. */
     __u8 frag_proto;
 };
@@ -42,7 +42,7 @@ struct packet_headers {
 /* A first fragment (offset 0) whose L4 header passed the same checks as an
  * unfragmented packet: its ports can be policed. IPv6: only when the fragment
  * header is the first extension header and the upper-layer header follows it
- * directly — how Linux fragments a datagram without per-fragment or
+ * directly, how Linux fragments a datagram without per-fragment or
  * fragmentable-part extension headers (RFC 8200 4.5). Any other IPv6 first
  * fragment gets no PH_FRAG_L4 (no readable ports): walking on past a
  * fragment header tripled the verifier's work on every program that parses
@@ -57,7 +57,7 @@ parse_l4(void *data, void *data_end, __u32 l4_offset, __u32 end_offset, __u8 pro
     if (proto == IPPROTO_TCP) {
         /* Truncation (buffer ends first) is -3: pass, virtio mergeable RX.
          * An L4 header that IS in the buffer but beyond the declared IP
-         * length is a spec violation — malformed, callers drop it. */
+         * length is a spec violation: malformed, callers drop it. */
         if (data + l4_offset + sizeof(struct tcphdr) > data_end)
             return -3;
         if (l4_offset + sizeof(struct tcphdr) > end_offset)
@@ -94,7 +94,7 @@ parse_l4(void *data, void *data_end, __u32 l4_offset, __u32 end_offset, __u8 pro
  *      fragment with a complete L4 header (IPv6: see PH_FRAG_L4). A
  *      non-atomic fragment header ends the IPv6 walk, so a second one is
  *      never read
- *   -3 TRUNCATED frame — header is valid but the RX buffer ends before the
+ *   -3 TRUNCATED frame: header is valid but the RX buffer ends before the
  *      declared IP total length. virtio_net mergeable RX hands XDP only the
  *      first buffer, so full-size (1500B) data frames truncate here. Dropping
  *      these in enforce mode locks the whole host out; callers must treat -3
@@ -138,7 +138,7 @@ parse_packet(void *data, void *data_end, struct packet_headers *h) {
         /* When wire_len == 0 (TSO/GSO offload super-packet) or the declared
          * total length exceeds this linear RX buffer (scatter-gather / paged
          * frags), bound end_offset to the current buffer end. The exceeds
-         * case is flagged, not failed — virtio_net mergeable RX legitimately
+         * case is flagged, not failed: virtio_net mergeable RX legitimately
          * truncates the linear buffer. */
         if (wire_len == 0 || data + off + len > data_end) {
             if (wire_len != 0)

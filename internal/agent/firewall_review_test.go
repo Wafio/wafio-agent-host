@@ -77,7 +77,7 @@ func TestLastGoodFallsBackToSecondPath(t *testing.T) {
 	}
 }
 
-// With records in /var/lib and /run, the newer one wins —
+// With records in /var/lib and /run, the newer one wins:
 // higher generation first, then the later save.
 func TestLastGoodPrefersNewerRecord(t *testing.T) {
 	dir := t.TempDir()

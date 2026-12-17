@@ -6,17 +6,14 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace event store (shared by the ring readers)
+// Trace event store (shared by the ring readers)
 //
-//  Every event the trace ring readers decode lands in three places: the
-//  newest-N query ring, a per-category ring (so file events cannot drown out
-//  process/network/security ones) and the destructive push queue. The reader
-//  goroutine is the bottleneck of the shared trace ring: when it falls
-//  behind, the kernel drops events (trace_stats[0]). The rings are allocated
-//  once — the former slices re-sliced from the front and re-allocated, copying
-//  thousands of ~600-byte events, every few thousand events.
-// ────────────────────────────────────────────────────────────────────────────
+// Every event the trace ring readers decode lands in three places: the
+// newest-N query ring, a per-category ring (so file events cannot drown out
+// process/network/security ones) and the destructive push queue. The reader
+// goroutine is the bottleneck of the shared trace ring: when it falls
+// behind, the kernel drops events (trace_stats[0]). The rings are allocated
+// once, so a busy reader never copies events.
 
 // eventRing is a bounded, non-destructive ring of the newest events.
 type eventRing[T any] struct {

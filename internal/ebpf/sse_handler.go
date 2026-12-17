@@ -11,11 +11,7 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// SSE (Server-Sent Events) Handler — Enterprise real-time streaming endpoint
-// ──────────────────────────────────────────────────────────────────────────────
-//
-// Endpoint: GET /api/ebpf/stream?channels=metrics,events,connections,...
+// GET /api/ebpf/stream?channels=metrics,events,connections,...
 //
 // Supported channels:
 //   metrics      – eBPF firewall metrics          (1s interval)
@@ -27,13 +23,9 @@ import (
 //   stats        – trace aggregate statistics       (3s interval)
 //   enforcement  – enforcement audit log            (1s interval)
 //
-// Protocol features:
-//   • Multiplexed event types on single connection
-//   • Monotonic sequence IDs (Last-Event-ID reconnection)
-//   • Heartbeat keep-alive comments every tick
-//   • Channel-based subscription via query params
-//   • Graceful disconnect detection via flush errors
-// ──────────────────────────────────────────────────────────────────────────────
+// Event types are multiplexed on one connection with monotonic sequence IDs
+// (Last-Event-ID reconnection). A heartbeat comment goes out every tick, and a
+// flush error ends the stream.
 
 // SSEHandler serves Server-Sent Events for real-time eBPF data streaming.
 type SSEHandler struct {
@@ -71,7 +63,6 @@ func (h *SSEHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 		channels = allChannels(h.Manager != nil, h.Trace != nil)
 	}
 
-	// SSE response headers
 	ctx.SetContentType("text/event-stream")
 	ctx.Response.Header.Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	ctx.Response.Header.Set("Connection", "keep-alive")
@@ -84,8 +75,6 @@ func (h *SSEHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 
 	return true
 }
-
-// ── Channel parsing ─────────────────────────────────────────────────────────
 
 var validChannels = map[string]bool{
 	"metrics": true, "events": true, "connections": true, "bandwidth": true,
@@ -132,15 +121,12 @@ func setCORSHeaders(ctx *fasthttp.RequestCtx) {
 	ctx.Response.Header.Set("Access-Control-Allow-Headers", "Cache-Control, Last-Event-ID")
 }
 
-// ── Stream loop ─────────────────────────────────────────────────────────────
-
 func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 	tick := time.NewTicker(1 * time.Second)
 	defer tick.Stop()
 
 	var seq uint64
 
-	// Send initial burst immediately
 	h.sendInitialBurst(w, channels, &seq)
 	if err := w.Flush(); err != nil {
 		return
@@ -149,7 +135,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 	for range tick.C {
 		seq++
 
-		// ── Fast channels (every 1s) ──
+		// Fast channels, every 1s.
 		if channels["metrics"] && h.Manager != nil {
 			h.sendMetrics(w, &seq)
 		}
@@ -163,7 +149,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 			h.sendEnforcement(w, &seq)
 		}
 
-		// ── Medium channels (every 3s) ──
+		// Medium channels, every 3s.
 		if seq%3 == 0 {
 			if channels["connections"] && h.Manager != nil {
 				h.sendConnections(w, &seq)
@@ -176,7 +162,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 			}
 		}
 
-		// ── Slow channels (every 5s) ──
+		// Slow channels, every 5s.
 		if seq%5 == 0 {
 			if channels["status"] {
 				h.sendStatus(w, &seq)
@@ -219,8 +205,6 @@ func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool,
 		h.sendEnforcement(w, seq)
 	}
 }
-
-// ── Channel senders ─────────────────────────────────────────────────────────
 
 func (h *SSEHandler) sendMetrics(w *bufio.Writer, seq *uint64) {
 	m, err := h.Manager.ReadMetrics()
@@ -297,8 +281,6 @@ func (h *SSEHandler) sendEnforcement(w *bufio.Writer, seq *uint64) {
 	}
 	writeSSE(w, "enforcement", seq, log)
 }
-
-// ── SSE wire format helpers ─────────────────────────────────────────────────
 
 var jsonPool = sync.Pool{
 	New: func() interface{} {

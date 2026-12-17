@@ -246,8 +246,6 @@ func (m *Manager) ListAllowlist(limit int) ([]AllowlistEntry, error) {
 	return m.listEntries(true, limit)
 }
 
-// ── Egress blocklist ────────────────────────────────────────────────────────
-
 // egressIPv6 reports an attached TC egress object that filters IPv6 (the
 // condition Status reports as egress_ipv6_supported).
 func (m *Manager) egressIPv6() bool {

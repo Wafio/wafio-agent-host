@@ -8,20 +8,17 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Kill-candidate routing
+// Kill-candidate routing
 //
-//  Every traced syscall used to share one 16 MB ring buffer. A process that
-//  floods cheap events (openat at INFO) could fill it, and the event that
-//  should trigger its userspace kill was then dropped like any other — only
-//  counted. The trace object now has a small second ring,
-//  trace_priority_events: submit_event routes an event there when
-//  trace_priority_rules says some enabled Kill policy evaluated in userspace
-//  could select it (event type, minimum severity), or when the kernel already
-//  killed for it. A full priority ring falls back to the shared ring; the
-//  per-CPU trace_priority_stats count routed / full / lost, and a rise in the
-//  drop counters becomes an alert event.
-// ────────────────────────────────────────────────────────────────────────────
+// A process that floods cheap events (openat at INFO) can fill the shared
+// ring, and the event that should trigger its userspace kill is then dropped
+// like any other, only counted. The trace object has a small second ring,
+// trace_priority_events: submit_event routes an event there when
+// trace_priority_rules says some enabled Kill policy evaluated in userspace
+// could select it (event type, minimum severity), or when the kernel already
+// killed for it. A full priority ring falls back to the shared ring; the
+// per-CPU trace_priority_stats count routed / full / lost, and a rise in the
+// drop counters becomes an alert event.
 
 // killCandidateRoutes returns, per trace event type, the lowest severity at
 // which an enabled Kill policy could select an event of that type. Only
@@ -84,7 +81,7 @@ type killRoutes struct {
 // type already) with a match_filename, the last component of each term is
 // listed. The kernel routes an openat whose final component is listed, or,
 // opened for writing, any of whose components is (a directory term:
-// /etc/sudoers.d/, /proc/ — raised by the agent only for a write).
+// /etc/sudoers.d/, /proc/, raised by the agent only for a write).
 func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]struct{} {
 	names := make(map[string]struct{})
 	for _, p := range policies {

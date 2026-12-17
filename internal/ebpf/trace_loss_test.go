@@ -26,11 +26,11 @@ func TestTraceLossHistoryWindow(t *testing.T) {
 	if got, last := h.recent(t0); got.total() != 0 || !last.IsZero() {
 		t.Fatalf("no loss: %v %v", got, last)
 	}
-	// 09:05 — a burst: queue noise, watched and significant, kernel loss.
+	// 09:05: a burst (queue noise, watched and significant, kernel loss).
 	t1 := t0.Add(5 * time.Minute)
 	burst := lossTotals(2, classes(100, 4, 3), traceClassCounts{})
 	h.observe(t1, burst)
-	// 09:30 — unconfirmed batches.
+	// 09:30: unconfirmed batches.
 	t2 := t0.Add(30 * time.Minute)
 	later := lossTotals(2, classes(100, 4, 3), classes(10, 0, 1))
 	h.observe(t2, later)
@@ -39,12 +39,12 @@ func TestTraceLossHistoryWindow(t *testing.T) {
 	}
 	// Unchanged counters add nothing and keep the last loss time.
 	h.observe(t2.Add(time.Minute), later)
-	// 10:05:30 — the 09:05 burst is older than an hour.
+	// 10:05:30: the 09:05 burst is older than an hour.
 	t3 := t1.Add(time.Hour)
 	if got, last := h.recent(t3); got != classes(10, 0, 1) || !last.Equal(t2) {
 		t.Fatalf("at 10:05: %v last %v", got, last)
 	}
-	// 10:31 — nothing recent; the last loss time stays.
+	// 10:31: nothing recent; the last loss time stays.
 	t4 := t2.Add(time.Hour + time.Minute)
 	if got, last := h.recent(t4); got.total() != 0 || !last.Equal(t2) {
 		t.Fatalf("at 10:31: %v last %v", got, last)

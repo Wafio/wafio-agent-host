@@ -21,8 +21,8 @@ import (
 
 // Last good firewall policy. BPF maps are not pinned: a
 // restarted agent starts from the monitor-mode defaults and waits for the
-// control plane's push. If that push is refused — or the control plane is
-// unreachable — the host would run without its firewall. The agent keeps the
+// control plane's push. If that push is refused, or the control plane is
+// unreachable, the host would run without its firewall. The agent keeps the
 // last desired state it applied successfully, with the control-plane
 // endpoints it was reaching, and re-applies it at start before the stream
 // exists; a refused bundle never replaces it.
@@ -196,8 +196,8 @@ func loadLastGoodFirewall() (*savedFirewall, string, error) {
 }
 
 // Policy source reported to the control plane on connect (bundle_status
-// "source"): "saved" — restored from disk, "default" — nothing restored,
-// "live" — applied from a control-plane push.
+// "source"): "saved": restored from disk, "default": nothing restored,
+// "live": applied from a control-plane push.
 type policySourceInfo struct {
 	Source     string    `json:"source"`
 	Generation int64     `json:"generation,omitempty,string"`
