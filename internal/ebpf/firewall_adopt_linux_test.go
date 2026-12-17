@@ -5,8 +5,11 @@ package ebpf
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	cebpf "github.com/cilium/ebpf"
@@ -80,14 +83,27 @@ func freeTCPPort(t *testing.T) uint16 {
 
 // requirePortFree fails when something listens on the port: TC egress would
 // adopt a mid-flow ACK from it as an inbound reply and the test would see
-// that instead of what it is about.
+// that instead of what it is about. A connection of the host that took the
+// port as its ephemeral port does not count: it never matches the test's
+// documentation addresses.
 func requirePortFree(t *testing.T, port uint16) {
 	t.Helper()
-	l, err := net.Listen("tcp", ":"+strconv.Itoa(int(port)))
-	if err != nil {
-		t.Fatalf("port %d is in use on this host, the test needs it free: %v", port, err)
+	local := fmt.Sprintf(":%04X", port)
+	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // no IPv6 on this host
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			f := strings.Fields(line)
+			if len(f) > 3 && strings.HasSuffix(f[1], local) && f[3] == "0A" { // 0A is TCP_LISTEN
+				t.Fatalf("port %d has a TCP listener on this host, the test needs none", port)
+			}
+		}
 	}
-	_ = l.Close()
 }
 
 // tcp6 builds an IPv6 TCP packet (IPv6 header, TCP header, no payload).
