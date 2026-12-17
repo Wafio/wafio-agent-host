@@ -37,40 +37,47 @@ type blockProbe struct {
 }
 
 // blocker hands one source address to the agent over one path.
-type blocker func(ctx context.Context, ips []string) error
+type blocker func(ctx context.Context, ips []string) (handOver, error)
+
+// handOver says when the block started its way to the agent and how long the
+// lab's own call took. The span of a sample runs from startNs; callNs is
+// reported on the side.
+type handOver struct{ startNs, callNs int64 }
 
 // runBlock times n blocks over one path. Each sample blocks a source of its
 // own, so nothing needs undoing. A sender in the peer namespace sends numbered
 // UDP probes at 20 kpps from the source; the receiver on this side of the pair
 // sees them stop. The first probe that did not arrive was the first dropped,
 // and its send time minus the moment the block was handed over is the latency.
-func runBlock(pid, n, first int, block blocker) (lab.BlockPath, error) {
+//
+// It also returns the median time of the lab's own call that handed the block
+// over, which the caller files under the path it timed.
+func runBlock(pid, n, first int, block blocker) (lab.BlockPath, float64, error) {
 	rx, p, err := listenProbe()
 	if err != nil {
-		return lab.BlockPath{}, err
+		return lab.BlockPath{}, 0, err
 	}
 	defer func() { _ = unix.Close(rx) }()
-	var spans, apis []int64
+	var spans, calls []int64
 	var blocked []string
 	var firstErr error
 	failed := 0
 	for i := first; i < first+n; i++ {
 		ip := net.IP(probeAddrBytes(i)).String()
 		blocked = append(blocked, ip)
-		span, api, err := blockOne(pid, p, i, ip, blocked, block)
+		span, call, err := blockOne(pid, p, i, ip, blocked, block)
 		if err != nil {
 			failed++
 			firstErr = cmp.Or(firstErr, err)
 			continue
 		}
-		spans, apis = append(spans, span), append(apis, api)
+		spans, calls = append(spans, span), append(calls, call)
 	}
 	out := lab.BlockPath{Latency: lab.Summarize(spans, failed)}
 	if firstErr != nil {
 		out.FirstError = firstErr.Error()
 	}
-	out.APIP50Us = lab.Summarize(apis, 0).P50Us
-	return out, nil
+	return out, lab.Summarize(calls, 0).P50Us, nil
 }
 
 func probeAddrBytes(i int) []byte { a := probeAddr(i); return a[:] }
@@ -106,7 +113,7 @@ func (p *blockProbe) receive(fd int) {
 	}
 }
 
-// blockOne runs one sample and returns the latency and the hand-over time.
+// blockOne runs one sample and returns the latency and the time of the call.
 func blockOne(pid int, p *blockProbe, i int, ip string, blocked []string, block blocker) (int64, int64, error) {
 	p.sample.Store(int64(i + 1))
 	p.lastSeq.Store(-1)
@@ -116,7 +123,7 @@ func blockOne(pid int, p *blockProbe, i int, ip string, blocked []string, block 
 	stop := make(chan struct{})
 	senderDone := make(chan error, 1)
 	go func() { senderDone <- inPeerNS(pid, func() error { return sendProbes(i, stop, sendNs) }) }()
-	first, api, err := awaitDrop(p, blocked, block)
+	first, h, err := awaitDrop(p, blocked, block)
 	close(stop)
 	if serr := <-senderDone; err == nil {
 		err = serr
@@ -127,10 +134,8 @@ func blockOne(pid int, p *blockProbe, i int, ip string, blocked []string, block 
 	if first <= 0 || int(first) >= len(sendNs) || sendNs[first] == 0 {
 		return 0, 0, errors.New("no send time for the first dropped probe")
 	}
-	return max(sendNs[first]-api.t0, 0), api.took, nil
+	return max(sendNs[first]-h.startNs, 0), h.callNs, nil
 }
-
-type handOver struct{ t0, took int64 }
 
 // awaitDrop waits for the probes to flow, hands the block over and waits for
 // them to stop. It returns the number of the first probe that did not arrive.
@@ -142,15 +147,14 @@ func awaitDrop(p *blockProbe, blocked []string, block blocker) (int64, handOver,
 		}
 		time.Sleep(time.Millisecond)
 	}
-	h := handOver{t0: clock.Now()}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := block(ctx, blocked); err != nil {
+	h, err := block(ctx, blocked)
+	if err != nil {
 		return 0, h, err
 	}
-	h.took = clock.Now() - h.t0
-	for clock.Now()-h.t0 < probeTimeout.Nanoseconds() {
-		if clock.Now()-max(p.lastAt.Load(), h.t0) > probeQuiet.Nanoseconds() {
+	for clock.Now()-h.startNs < probeTimeout.Nanoseconds() {
+		if clock.Now()-max(p.lastAt.Load(), h.startNs) > probeQuiet.Nanoseconds() {
 			return p.lastSeq.Load() + 1, h, nil
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -192,18 +196,29 @@ func sendProbes(i int, stop <-chan struct{}, sendNs []int64) error {
 }
 
 // jailBlocker hands the source to the agent's local API, the path the WAF
-// agent takes when it jails an address.
+// agent takes when it jails an address. The span starts before the call.
 func jailBlocker(api *agentapi.Client) blocker {
-	return func(ctx context.Context, ips []string) error {
-		return api.Jail(ctx, ips[len(ips)-1], jailTTL)
+	return func(ctx context.Context, ips []string) (handOver, error) {
+		t0 := clock.Now()
+		err := api.Jail(ctx, ips[len(ips)-1], jailTTL)
+		return handOver{startNs: t0, callNs: clock.Now() - t0}, err
 	}
 }
 
 // cpBlocker has the fake control plane push a state whose blocklist holds all
-// sources blocked so far.
+// sources blocked so far. The span starts at the fake's own stamp, taken as it
+// writes the push to the stream (the same CLOCK_MONOTONIC), so the request to
+// its admin listener and its building of the state are left out of it.
 func cpBlocker(cp *cpadmin.Client) blocker {
-	return func(ctx context.Context, ips []string) error {
-		_, err := cp.Block(ctx, slices.Clone(ips))
-		return err
+	return func(ctx context.Context, ips []string) (handOver, error) {
+		t0 := clock.Now()
+		sent, err := cp.Block(ctx, slices.Clone(ips))
+		if err != nil {
+			return handOver{}, err
+		}
+		if sent.SentNs == 0 {
+			return handOver{}, errors.New("the fake control plane did not stamp the push")
+		}
+		return handOver{startNs: sent.SentNs, callNs: clock.Now() - t0}, nil
 	}
 }

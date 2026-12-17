@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"time"
@@ -27,12 +28,10 @@ func toolJSON[T any](ctx context.Context, bin string, args ...string) (T, error)
 	return v, nil
 }
 
-func (r *rig) counts(ctx context.Context) cpadmin.Counts {
+func (r *rig) counts(ctx context.Context) (cpadmin.Counts, error) {
 	var c cpadmin.Counts
-	if err := r.cp.Counts(ctx, &c); err != nil {
-		return cpadmin.Counts{}
-	}
-	return c
+	err := r.cp.Counts(ctx, &c)
+	return c, err
 }
 
 // pushed waits for the agent to acknowledge a pushed command and fails when
@@ -41,19 +40,21 @@ func (r *rig) pushed(ctx context.Context, s cpadmin.Sent, err error) error {
 	if err != nil {
 		return err
 	}
+	var lastErr error
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		c := r.counts(ctx)
-		if msg, bad := c.AckErrors[s.CommandID]; bad {
+		c, err := r.counts(ctx)
+		if err != nil {
+			lastErr = err
+		} else if msg, bad := c.AckErrors[s.CommandID]; bad {
 			return fmt.Errorf("the agent refused %s: %s", s.CommandID, msg)
-		}
-		if _, ok := c.Acks[s.CommandID]; ok {
+		} else if _, ok := c.Acks[s.CommandID]; ok {
 			time.Sleep(300 * time.Millisecond)
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return fmt.Errorf("no acknowledgement of %s", s.CommandID)
+	return errors.Join(fmt.Errorf("no acknowledgement of %s", s.CommandID), lastErr)
 }
 
 func (r *rig) pushState(ctx context.Context, profile string) error {

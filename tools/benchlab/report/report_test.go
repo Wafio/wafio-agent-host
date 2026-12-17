@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wafio/wafio-agent-host/internal/benchlab/lab"
 )
 
 func TestParseFindsResultAmongKernelNoise(t *testing.T) {
@@ -39,5 +41,15 @@ func TestParseWithoutResultFails(t *testing.T) {
 	}
 	if err := parse(log, filepath.Join(dir, "r.json")); err == nil {
 		t.Fatal("a log without a result line parsed")
+	}
+}
+
+func TestStealIsAShareOfAllVCPUs(t *testing.T) {
+	r := lab.Resource{Secs: 10, StealMs: 400}
+	if got := stealPct(r, 1); got != 4 {
+		t.Fatalf("steal on 1 vCPU = %v, want 4", got)
+	}
+	if got := stealPct(r, 2); got != 2 {
+		t.Fatalf("steal on 2 vCPUs = %v, want 2", got)
 	}
 }

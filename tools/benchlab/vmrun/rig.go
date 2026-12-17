@@ -30,7 +30,6 @@ const (
 	peerIf     = "wlp0"
 	hostKey    = "bench-host-key"
 	apiURL     = "http://127.0.0.1:18089"
-	metricsURL = "http://127.0.0.1:19090"
 	adminURL   = "http://127.0.0.1:9091"
 	startLimit = 90 * time.Second
 )
@@ -132,7 +131,7 @@ func (r *rig) spawn(cmd *exec.Cmd, ready string) error {
 }
 
 func (r *rig) startFakeCP() error {
-	cmd := exec.Command(r.tool("fakecp"), "--pki-dir", r.path("pki"), "--host-key", hostKey)
+	cmd := exec.Command(r.tool("fakecp"), "--pki-dir", r.path("pki"), "--host-key", hostKey, "--filter", r.cfg.CPFilter)
 	cmd.Stderr = os.Stderr
 	r.cp = cpadmin.New(adminURL)
 	return r.spawn(cmd, "fakecp ready")
@@ -174,7 +173,6 @@ func (r *rig) startAgent(ctx context.Context) (lab.Startup, error) {
 		"WAFIO_GRPC_SERVER=127.0.0.1:9090",
 		"WAFIO_GRPC_CLIENT_CERT=" + pki + "/client.crt", "WAFIO_GRPC_CLIENT_KEY=" + pki + "/client.key",
 		"WAFIO_GRPC_CA_CERT=" + pki + "/ca.crt",
-		"WAFIO_METRICS_ADDR=" + strings.TrimPrefix(metricsURL, "http://"),
 		"WAFIO_LOCAL_API_TOKEN_FILE=" + r.path("token"),
 		"WAFIO_FIREWALL_STATE_FILE=" + r.path("firewall-last-good.json"),
 	}
@@ -190,7 +188,7 @@ func (r *rig) startAgent(ctx context.Context) (lab.Startup, error) {
 	}
 	r.procs = append(r.procs, cmd)
 	r.agentPID = cmd.Process.Pid
-	r.api = agentapi.New(apiURL, metricsURL, r.path("token"))
+	r.api = agentapi.New(apiURL, r.path("token"))
 	r.sampler = &sampler.Sampler{PID: r.agentPID, Cgroup: r.cgroup, API: r.api}
 	return r.awaitStart(ctx, execNs)
 }
@@ -240,7 +238,7 @@ func (r *rig) meta(ctx context.Context) lab.Meta {
 	_ = unix.Uname(&u)
 	m := lab.Meta{
 		Release: unix.ByteSliceToString(u.Release[:]), VCPUs: r.cfg.VCPUs, Agent: r.cfg.Agent,
-		CPUQuotaPct: r.cfg.CPUQuota, MemHighMB: r.cfg.MemHighMB, MemMaxMB: r.cfg.MemMaxMB,
+		CPUQuotaPct: r.cfg.CPUQuota, MemHighMB: r.cfg.MemHighMB, MemMaxMB: r.cfg.MemMaxMB, CPFilter: r.cfg.CPFilter,
 	}
 	var si unix.Sysinfo_t
 	if unix.Sysinfo(&si) == nil {

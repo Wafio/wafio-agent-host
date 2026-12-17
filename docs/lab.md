@@ -235,8 +235,9 @@ build/bench-lab/bin/report table run1.json run2.json   # runs side by side
 ```
 
 It needs what the kernel lab needs (Linux, Docker, Go, clang, `/dev/kvm`) and takes about
-five minutes. Run it on a quiet machine and more than once: the guest runs under `nice`,
-so a busy host makes the numbers worse, never better. It prints a table and writes
+five minutes, the build of the tools and the objects included. Run it on a quiet machine
+and more than once: the guest runs under `nice`, so a busy host makes the numbers worse,
+never better. It prints a table and writes
 `build/bench-lab/<kernel>-<cpus>cpu.json` with the console log beside it. The agent must
 be a static binary that takes the flags, environment names and paths of the shipped one.
 
@@ -253,12 +254,18 @@ be a static binary that takes the flags, environment names and paths of the ship
 - `tools/benchlab/fakecp` is the control plane: the `AgentControl` stream over mutual
   TLS with certificates made for each run, the policy a new host gets, the telemetry
   demand, the trace forward filter and a receipt for every batch. It counts messages,
-  bytes and events by type and keeps nothing else.
+  bytes and events by type and keeps nothing else. The filter is the message a new host
+  gets: the built-in detection rules and chains, recorded by
+  `TestNewHostForwardFilterRecorded` in wafio-cp-backend and embedded here
+  (`tools/benchlab/fakecp/new_host_trace_forward_filter.json`), so the agent classifies
+  each event as it does on a real host. `CP_FILTER=empty` sends a filter with no rules
+  and no chains instead, which skips that work.
 - `tools/benchlab/traceload` makes traced syscalls in the severity mix of the demo host
   and times kills. `tools/benchlab/pktload` builds the veth pair, sends SYN, UDP and ACK
   floods from many spoofed sources in the peer namespace and times blocks.
-  `tools/benchlab/collect` samples the agent once a second to a file.
   `tools/benchlab/vmrun` runs the phases in the guest, and `report` makes the table.
+  The lab reads the agent through its local API only (paths and field names in
+  `internal/benchlab/agentapi`); a status reply that lacks a field fails the phase.
 
 ### The numbers
 
@@ -266,12 +273,13 @@ be a static binary that takes the flags, environment names and paths of the ship
 |---|---|
 | Startup | From the exec of the agent to the XDP program on the interface (seen by netlink), to the local API answering (the agent opens it after the firewall and the trace probes), to the first policy the control plane sees acknowledged. |
 | Idle | CPU from `/proc/<pid>/stat` over 60 s with only the control stream, resident memory and threads. The cgroup's own CPU accounting is printed in brackets as a check. |
-| Steady, burst | The generator makes 2000 and 8000 operations a second. CPU per event is the agent's CPU over the window divided by the events it read; the net figure takes off what the idle agent uses over the same time. Produced is the events the kernel made (read, dropped in the ring or shed). Delivered is the trace events the control plane received after the forward filter. Wire bytes per event is the TCP bytes the control plane received, TLS included, over those events. The peak memory is the high-water mark reset at the start of the phase. |
-| Steal | The share of the window the host took from the guest (the table's `steal %`). Anything over 2 % means the host was busy and the guest's figures are worse than the agent's own: run that phase again. |
-| Step | The rate goes up until the agent drops events (ring, queue or delivery), sheds them, or the generator cannot make 90 % of the rate. |
+| Filter | The first lines of the table say which forward filter the fake sent, the state the agent reported for it (`active` when it applies the filter) and how many events it kept back because of it. Any other state means the agent sent every event, and the figures are not those of a real host. The agent reports its state every 30 s, so a run shorter than that shows none. |
+| Steady, burst | The generator makes 2000 and 8000 operations a second. CPU % and steal are over the generator's run. CPU per event is the agent's CPU from the start of the run until it has read the ring and run down its send queue (the drain, a second or more after the run), divided by the events it read; the net figure takes off what the idle agent uses over the same time. Produced is the events the kernel made (read, dropped in the ring or shed). Delivered is the trace events the control plane received after the forward filter. Wire bytes per event is the TCP bytes the control plane received, TLS included, over those events. The peak memory is the high-water mark reset at the start of the phase. |
+| Steal | The share of the guest's vCPU time the host took in the window (the table's `steal %`, over all vCPUs). Anything over 2 % means the host was busy and the guest's figures are worse than the agent's own: run that phase again. |
+| Step | The rate goes up, in steps of 6 s, until the agent loses events (ring, queue or delivery) or the generator cannot make 90 % of the rate. The first rate at which the kernel sheds events is recorded on the way and does not stop the run. Each point keeps where events were lost, the operations the generator skipped, the peak send queue, the cgroup's throttled periods and the steal time, so a loss can be traced to its cause. |
 | Kill | A child writes the time into a shared page and makes the call a Kill policy matches. The parent reads the time its pidfd shows the death. The span is the call to the death, with the parent's wake-up in it. Userspace is a policy matched on a file name, so the event goes through the ring, the policy engine and `pidfd_send_signal`. Kernel is a policy the BPF program applies itself. |
-| Block | The time from handing a block to the agent to the first dropped probe packet, over the local API (the path the WAF agent takes) and over a state pushed by the control plane. A probe source sends 20 000 numbered UDP packets a second; the receiver sees them stop, and the send time of the first one that did not arrive is the end of the span. |
-| Packets | Agent CPU while 10 000 and 50 000 packets a second go through the firewall, from 256 sources, with the default policy, with an enforcing policy and with low per-source limits so that most packets are dropped and logged. |
+| Block | The time from handing a block to the agent to the first dropped probe packet, over the local API (the path the WAF agent takes) and over a state pushed by the control plane. A probe source sends 20 000 numbered UDP packets a second; the receiver sees them stop, and the send time of the first one that did not arrive is the end of the span. Over the local API the span starts before the call, which is reported as the API time. For the control plane it starts when the fake writes the push to the stream, so the lab's request to the fake and its building of the state are not in it; that round trip is reported apart as the admin time. |
+| Packets | Agent CPU while 10 000 and 50 000 packets a second go through the firewall, from 256 sources, with the default policy, with an enforcing policy and with low per-source limits so that most packets are dropped and logged. CPU % and steal are over the sender's run; CPU per packet runs until the control plane stops receiving firewall events, less what the idle agent uses over that time. |
 
 The drops the kernel decides alone (SYN flood, rate limit, port scan, anomaly flags, port
 policy default) have no userspace step, so they appear as load in the packet phases and
@@ -290,7 +298,10 @@ does not carry.
   more distinct file names than the generator's few.
 - The packet phases open a new flow for almost every packet, which is a flood and not
   normal traffic. CPU per packet there includes the agent's reading of those tables.
-- The control plane has no database and no ingest cost, and it sends no detection rules,
-  so the forward filter only drops what the control plane would store nothing of.
+- The control plane has no database and no ingest cost. Its forward filter holds the
+  built-in rules and chains of a new host, not the rules a project adds, so a host with
+  many custom rules costs the agent more per event.
+- Telemetry goes over the gzip JSON path only. The fake neither announces nor counts a
+  typed protobuf format, so the wire bytes and CPU of one are not measured yet.
 - Memory is the resident set of the agent process. The kernel's accounting of the BPF
   maps is not in it.

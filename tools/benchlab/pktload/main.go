@@ -58,7 +58,7 @@ func run(args []string) error {
 		g, err := runSend(*pid, *kind, *pps, time.Duration(*secs*float64(time.Second)), *sources)
 		return printJSON(g, err)
 	case "block":
-		return blockCommand(*pid, *via, *n, *first, agentapi.New(*api, "", *tokenFile), cpadmin.New(*cp))
+		return blockCommand(*pid, *via, *n, *first, agentapi.New(*api, *tokenFile), cpadmin.New(*cp))
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
@@ -66,10 +66,12 @@ func run(args []string) error {
 func blockCommand(pid int, via string, n, first int, api *agentapi.Client, cp *cpadmin.Client) error {
 	switch via {
 	case "jail":
-		r, err := runBlock(pid, n, first, jailBlocker(api))
+		r, call, err := runBlock(pid, n, first, jailBlocker(api))
+		r.APIP50Us = call
 		return printJSON(r, err)
 	case "cp":
-		r, err := runBlock(pid, n, first, cpBlocker(cp))
+		r, call, err := runBlock(pid, n, first, cpBlocker(cp))
+		r.AdminP50Us = call
 		return printJSON(r, err)
 	}
 	return fmt.Errorf("unknown path %q: want jail or cp", via)

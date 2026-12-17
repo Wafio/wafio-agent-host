@@ -17,7 +17,9 @@ func (r *rig) phases(ctx context.Context, res *lab.Result) {
 		}
 	}
 	if r.cfg.wants("idle") {
-		res.Idle = r.idlePhase(ctx)
+		var err error
+		res.Idle, err = r.idlePhase(ctx)
+		note("idle", err)
 		emit("idle", res.Idle)
 	}
 	idleRate := 0.0
@@ -48,7 +50,7 @@ func (r *rig) phases(ctx context.Context, res *lab.Result) {
 	}
 	if r.cfg.wants("packets") {
 		for _, pc := range packetCases {
-			p, err := r.packetPhase(ctx, pc)
+			p, err := r.packetPhase(ctx, pc, idleRate)
 			note("packets "+pc.label, err)
 			if err == nil {
 				res.Packets = append(res.Packets, p)

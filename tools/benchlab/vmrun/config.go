@@ -17,6 +17,7 @@ type config struct {
 	MemHighMB int
 	MemMaxMB  int
 	VCPUs     int
+	CPFilter  string // forward filter of the fake control plane: builtin or empty
 	Quick     bool
 	Phases    string // comma list of phases to run; empty is all
 
@@ -36,6 +37,7 @@ func parseConfig(args []string) (config, error) {
 	fs.IntVar(&c.MemHighMB, "memory-high", 600, "agent memory.high in MB")
 	fs.IntVar(&c.MemMaxMB, "memory-max", 900, "agent memory.max in MB")
 	fs.IntVar(&c.VCPUs, "vcpus", 1, "vCPUs of this VM, for the record")
+	fs.StringVar(&c.CPFilter, "cp-filter", "builtin", "trace forward filter the fake control plane sends: builtin (what a new host gets) or empty")
 	fs.BoolVar(&c.Quick, "quick", false, "short phases, for a check that the lab works")
 	fs.StringVar(&c.Phases, "phases", "", "comma list: startup,idle,steady,burst,step,kill,packets,block")
 	if err := fs.Parse(args); err != nil {

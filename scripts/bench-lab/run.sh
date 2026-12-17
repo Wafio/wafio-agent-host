@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measure the host agent in a KVM guest: the agent as root in a cgroup with the
-# limits of the shipped unit, a fake control plane, a veth pair for packet load
+# limits of the demo host's drop-in, a fake control plane, a veth pair for packet load
 # and a generator of traced syscalls. The agent binary is a parameter, so a build
 # in any language runs the same load.
 #
@@ -10,7 +10,7 @@
 #   AGENT_BIN=/path/wafio-host-agent scripts/bench-lab/run.sh
 #   QUICK=1 PHASES=startup,idle scripts/bench-lab/run.sh
 #
-# Needs Linux, Docker, Go, clang and /dev/kvm. A run takes 6 to 8 minutes. The guest
+# Needs Linux, Docker, Go, clang and /dev/kvm. A run takes about five minutes. The guest
 # runs under nice, so a busy host makes the numbers worse, not better; run it on a
 # quiet machine and repeat it. Results: build/bench-lab/<kernel>-<profile>.json, the
 # console log beside it, and a table on the terminal. Exit status 1: no result.
@@ -18,6 +18,7 @@
 # AGENT_BIN    static agent binary (default: CGO_ENABLED=0 build of ./cmd/wafio-host-agent)
 # VCPUS        1 (default) or 2
 # CPU_QUOTA    the agent's CPUQuota in percent (default 40), MEM_HIGH_MB 600, MEM_MAX_MB 900
+# CP_FILTER    forward filter of the fake control plane: builtin (default, what a new host gets) or empty
 # QUICK, PHASES  short phases, and a comma list of the phases to run
 # LAB_CMDLINE  more kernel command line, e.g. lsm=lockdown,yama,bpf
 # BENCH_TMP    where the guest image is built (default build/bench-lab); /dev/shm saves the disk
@@ -32,7 +33,7 @@ profile=${vcpus}cpu
 out=$root/build/bench-lab
 bin=$out/bin
 image=wafio-kernel-lab:1
-tools=(fakecp traceload pktload collect vmrun)
+tools=(fakecp traceload pktload vmrun)
 timeout_s=${LAB_TIMEOUT:-900}
 
 [ "$vcpus" = 1 ] || [ "$vcpus" = 2 ] || { echo "VCPUS: 1 or 2" >&2; exit 2; }
@@ -61,7 +62,7 @@ initramfs() {
   cp -r "$root/build/ebpf" "$r/bench/ebpf"
   cp "$cache/$kernel"/modules/* "$r/modules/"
   cp "$root/scripts/bench-lab/init" "$r/init"
-  printf '%s' "-vcpus $vcpus -cpu-quota ${CPU_QUOTA:-40} -memory-high ${MEM_HIGH_MB:-600} -memory-max ${MEM_MAX_MB:-900}${QUICK:+ -quick}${PHASES:+ -phases $PHASES}" > "$r/bench/args"
+  printf '%s' "-vcpus $vcpus -cpu-quota ${CPU_QUOTA:-40} -memory-high ${MEM_HIGH_MB:-600} -memory-max ${MEM_MAX_MB:-900}${CP_FILTER:+ -cp-filter $CP_FILTER}${QUICK:+ -quick}${PHASES:+ -phases $PHASES}" > "$r/bench/args"
   docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
     set -e
     r=/w/root

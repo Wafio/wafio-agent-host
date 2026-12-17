@@ -1,11 +1,10 @@
-// Package agentapi is the lab's view of the agent from outside: the local API
-// on its loopback listener and the optional metrics listener. Only paths and
-// field names that are part of the agent's interface are used, so the same
-// client measures any build of the agent.
+// Package agentapi is the lab's view of the agent from outside: its local API
+// on the loopback listener. Only paths and field names that are part of the
+// agent's interface are used, so the same client measures any build of the
+// agent.
 package agentapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,7 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +21,6 @@ import (
 // Client talks to one agent.
 type Client struct {
 	API       string // local API base URL, e.g. http://127.0.0.1:18089
-	Metrics   string // metrics listener base URL, empty when off
 	TokenFile string
 
 	mu    sync.Mutex
@@ -31,32 +29,23 @@ type Client struct {
 }
 
 // New returns a client with short request timeouts.
-func New(api, metrics, tokenFile string) *Client {
-	return &Client{API: api, Metrics: metrics, TokenFile: tokenFile, http: http.Client{Timeout: 5 * time.Second}}
+func New(api, tokenFile string) *Client {
+	return &Client{API: api, TokenFile: tokenFile, http: http.Client{Timeout: 5 * time.Second}}
 }
 
-// FirewallStatus is the part of GET /api/ebpf/status the lab reads.
+// FirewallStatus is the part of GET /api/ebpf/status the lab reads. A reply
+// that lacks one of its fields is an error: a counter an agent leaves out would
+// read as zero loss.
 type FirewallStatus struct {
-	Running        bool   `json:"running"`
-	XDPAttached    bool   `json:"xdp_attached"`
-	TCIngress      bool   `json:"tc_ingress_attached"`
-	TCEgress       bool   `json:"tc_egress_attached"`
-	PerfLost       uint64 `json:"perf_lost_samples"`
-	QueueDropped   uint64 `json:"queue_dropped"`
-	DecodeFailures uint64 `json:"decode_failures"`
+	PerfLost     uint64 `json:"perf_lost_samples"`
+	QueueDropped uint64 `json:"queue_dropped"`
 }
 
-// Attached reports XDP and both TC hooks in place.
-func (s FirewallStatus) Attached() bool {
-	return s.Running && s.XDPAttached && s.TCIngress && s.TCEgress
-}
-
-// TraceStatus is the part of GET /api/ebpf/trace/status the lab reads.
+// TraceStatus is the part of GET /api/ebpf/trace/status the lab reads, with
+// the same rule for a missing field.
 type TraceStatus struct {
-	Running        bool   `json:"running"`
 	Probes         int    `json:"probes"`
 	EventsTotal    uint64 `json:"events_total"`
-	EventsDropped  uint64 `json:"events_dropped"`
 	KernelDropped  uint64 `json:"kernel_events_dropped"`
 	KernelShed     uint64 `json:"kernel_events_shed"`
 	QueueDropped   uint64 `json:"queue_dropped"`
@@ -70,13 +59,6 @@ type TraceStatus struct {
 // DeliveryLost is the events the agent gave up sending in telemetry batches.
 func (s TraceStatus) DeliveryLost() uint64 {
 	return s.DeliveryNoise + s.DeliveryWatch + s.DeliverySignif
-}
-
-// Loss is every event the agent knows it lost: dropped in the kernel ring,
-// dropped from its own queue, or lost in delivery. Shed events are counted
-// apart because the kernel holds them back on purpose.
-func (s TraceStatus) Loss() uint64 {
-	return s.KernelDropped + s.QueueDropped + s.DeliveryLost()
 }
 
 // bearer reads the token file until it holds a token: the agent writes it
@@ -124,12 +106,34 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byt
 	return out, nil
 }
 
+// getJSON decodes the reply into the struct v and fails naming the first
+// field of v the reply does not carry.
 func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 	out, err := c.do(ctx, http.MethodGet, c.API+path, nil)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(out, v)
+	if err := json.Unmarshal(out, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if name := missingField(out, reflect.TypeOf(v).Elem()); name != "" {
+		return fmt.Errorf("%s: the reply has no %q field", path, name)
+	}
+	return nil
+}
+
+// missingField returns the first json field of struct type t that the object
+// doc lacks, or "".
+func missingField(doc []byte, t reflect.Type) string {
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(doc, &keys)
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if _, ok := keys[name]; !ok {
+			return name
+		}
+	}
+	return ""
 }
 
 // Firewall reads the firewall status.
@@ -155,32 +159,4 @@ func (c *Client) Jail(ctx context.Context, ip string, ttl time.Duration) error {
 	}
 	_, err = c.do(ctx, http.MethodPost, c.API+"/api/ebpf/blocklist", body)
 	return err
-}
-
-// Series reads the metrics listener: series text up to the value (name and
-// labels) to value. Comment lines are skipped.
-func (c *Client) Series(ctx context.Context) (map[string]float64, error) {
-	if c.Metrics == "" {
-		return nil, nil
-	}
-	out, err := c.do(ctx, http.MethodGet, c.Metrics+"/metrics", nil)
-	if err != nil {
-		return nil, err
-	}
-	series := map[string]float64{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		i := strings.LastIndexByte(line, ' ')
-		if i < 0 {
-			continue
-		}
-		if v, err := strconv.ParseFloat(line[i+1:], 64); err == nil {
-			series[line[:i]] = v
-		}
-	}
-	return series, sc.Err()
 }

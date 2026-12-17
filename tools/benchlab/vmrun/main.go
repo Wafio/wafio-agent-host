@@ -42,6 +42,11 @@ func run(ctx context.Context, r *rig) error {
 	res.KernelOnly = lab.KernelOnlyDrops
 	emit("startup", res.Startup)
 	r.phases(ctx, &res)
+	if c, err := r.counts(ctx); err == nil {
+		res.Meta.CPFilterState, res.Meta.CPFilterKeptBack = c.FilterState, c.FilterKeptBack
+	} else {
+		res.Notes = append(res.Notes, "filter state: "+err.Error())
+	}
 	fmt.Println()
 	return lab.Emit(os.Stdout, "RESULT", "all", res)
 }

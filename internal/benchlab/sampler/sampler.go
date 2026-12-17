@@ -1,14 +1,13 @@
 // Package sampler reads the agent from outside: its CPU time and memory from
-// /proc, the CPU accounting of its cgroup, and the counters its local API and
-// metrics listener report. A Snapshot is one reading; two make a window.
+// /proc, the CPU accounting of its cgroup, and the counters its local API
+// reports. A Snapshot is one reading; two make a window.
 package sampler
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
+	"fmt"
+	"strings"
 
 	"github.com/wafio/wafio-agent-host/internal/benchlab/agentapi"
 	"github.com/wafio/wafio-agent-host/internal/benchlab/clock"
@@ -23,8 +22,7 @@ type Sampler struct {
 	API    *agentapi.Client
 }
 
-// Snapshot is one reading of the agent. A part that could not be read stays
-// zero and its error is in Errs.
+// Snapshot is one reading of the agent.
 type Snapshot struct {
 	AtNs   int64                   `json:"at_ns"`
 	CPU    proc.CPU                `json:"cpu"`
@@ -32,15 +30,14 @@ type Snapshot struct {
 	Cgroup proc.Cgroup             `json:"cgroup"`
 	Trace  agentapi.TraceStatus    `json:"trace"`
 	FW     agentapi.FirewallStatus `json:"firewall"`
-	Series map[string]float64      `json:"series,omitempty"`
-	Errs   []string                `json:"errs,omitempty"`
 	// StealTicks is the time the host took from the guest, in clock ticks.
 	StealTicks uint64 `json:"steal_ticks"`
 }
 
 // Snap reads everything once. The monotonic time is taken before the reads, so
-// a window never starts after the CPU time it counts.
-func (s *Sampler) Snap(ctx context.Context) Snapshot {
+// a window never starts after the CPU time it counts. The error names every
+// part that could not be read; the snapshot is then not fit for a window.
+func (s *Sampler) Snap(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{AtNs: clock.Now()}
 	var errs []error
 	var err error
@@ -64,65 +61,51 @@ func (s *Sampler) Snap(ctx context.Context) Snapshot {
 	if snap.FW, err = s.API.Firewall(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	if snap.Series, err = s.API.Series(ctx); err != nil {
-		errs = append(errs, err)
-	}
-	for _, e := range errs {
-		snap.Errs = append(snap.Errs, e.Error())
-	}
-	return snap
+	return snap, errors.Join(errs...)
 }
 
-// Window is what the agent used between two snapshots. The peak RSS is not
-// known from two readings; the caller fills it from the series.
-func Window(a, b Snapshot) lab.Resource {
+// Delta takes differences of counters that only grow, and remembers each one
+// that fell: a restarted agent or a bad reading would otherwise wrap around to
+// about 1.8e19.
+type Delta struct{ bad []string }
+
+// Of returns to - from, or 0 when the counter went backwards.
+func (d *Delta) Of(name string, from, to uint64) uint64 {
+	if to < from {
+		d.bad = append(d.bad, fmt.Sprintf("%s went from %d to %d", name, from, to))
+		return 0
+	}
+	return to - from
+}
+
+// Err is nil when every counter read so far grew.
+func (d *Delta) Err() error {
+	if len(d.bad) == 0 {
+		return nil
+	}
+	return errors.New("counters went backwards: " + strings.Join(d.bad, ", "))
+}
+
+// Window is what the agent used between two snapshots. The peak RSS is the
+// high-water mark of the later one: the caller resets it at the start of the
+// phase and may overwrite it with a later reading.
+func Window(a, b Snapshot) (lab.Resource, error) {
+	var d Delta
 	secs := float64(b.AtNs-a.AtNs) / 1e9
-	cpuMs := float64(b.CPU.Total()-a.CPU.Total()) * 1000 / proc.TicksPerSec
+	cpuMs := float64(d.Of("cpu ticks", a.CPU.Total(), b.CPU.Total())) * 1000 / proc.TicksPerSec
 	r := lab.Resource{
 		Secs:        secs,
 		CPUMs:       cpuMs,
 		RSSKB:       b.Mem.RSSKB,
 		HWMKB:       b.Mem.HWMKB,
 		Threads:     b.Mem.Threads,
-		StealMs:     float64(b.StealTicks-a.StealTicks) * 1000 / proc.TicksPerSec,
-		CgroupMs:    float64(b.Cgroup.UsageUs-a.Cgroup.UsageUs) / 1e3,
-		NrThrottled: b.Cgroup.NrThrottled - a.Cgroup.NrThrottled,
-		ThrottledMs: float64(b.Cgroup.ThrottledUs-a.Cgroup.ThrottledUs) / 1e3,
+		StealMs:     float64(d.Of("steal ticks", a.StealTicks, b.StealTicks)) * 1000 / proc.TicksPerSec,
+		CgroupMs:    float64(d.Of("cgroup usage", a.Cgroup.UsageUs, b.Cgroup.UsageUs)) / 1e3,
+		NrThrottled: d.Of("cgroup throttled periods", a.Cgroup.NrThrottled, b.Cgroup.NrThrottled),
+		ThrottledMs: float64(d.Of("cgroup throttled time", a.Cgroup.ThrottledUs, b.Cgroup.ThrottledUs)) / 1e3,
 	}
 	if secs > 0 {
 		r.CPUPct = cpuMs / 10 / secs
 	}
-	return r
-}
-
-// ReadSeries loads a JSONL file written by the collect tool.
-func ReadSeries(path string) ([]Snapshot, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	var out []Snapshot
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		var s Snapshot
-		if err := json.Unmarshal(sc.Bytes(), &s); err != nil {
-			return out, errors.Join(errors.New("sample line"), err)
-		}
-		out = append(out, s)
-	}
-	return out, sc.Err()
-}
-
-// PeakRSS is the largest resident set among the samples taken in [from, to]
-// monotonic nanoseconds; 0 when none fall in it.
-func PeakRSS(series []Snapshot, from, to int64) uint64 {
-	var peak uint64
-	for _, s := range series {
-		if s.AtNs >= from && s.AtNs <= to {
-			peak = max(peak, s.Mem.RSSKB)
-		}
-	}
-	return peak
+	return r, d.Err()
 }
