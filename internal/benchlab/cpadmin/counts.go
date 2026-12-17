@@ -1,0 +1,36 @@
+package cpadmin
+
+// MsgCount is how many messages of one kind arrived and their protobuf size.
+type MsgCount struct {
+	Count uint64 `json:"count"`
+	Bytes uint64 `json:"bytes"`
+}
+
+// Counts is what the fake control plane has seen. Times are CLOCK_MONOTONIC
+// nanoseconds, the same clock as internal/benchlab/clock.
+type Counts struct {
+	HelloNs         int64 `json:"hello_ns"`
+	FirstStateAckNs int64 `json:"first_state_ack_ns"`
+
+	// Messages by kind: "hello", "heartbeat" and "ack:<command id>".
+	Messages map[string]MsgCount `json:"messages"`
+
+	// Telemetry batches, after inflating. Resends are batches whose id came
+	// before; Receipts are the receipts sent back.
+	Batches     uint64            `json:"batches"`
+	Resends     uint64            `json:"resends"`
+	Receipts    uint64            `json:"receipts"`
+	GzipBytes   uint64            `json:"gzip_bytes"`
+	JSONBytes   uint64            `json:"json_bytes"`
+	Firewall    uint64            `json:"firewall_events"`
+	TraceEvents uint64            `json:"trace_events"`
+	Enforcement uint64            `json:"enforcement"`
+	ByType      map[string]uint64 `json:"trace_by_type"`
+
+	// TCP bytes of the whole connection, TLS and HTTP/2 framing included.
+	TCPIn  uint64 `json:"tcp_in"`
+	TCPOut uint64 `json:"tcp_out"`
+
+	// Acks of pushed bundles: command id to the time the ack arrived.
+	Acks map[string]int64 `json:"acks"`
+}

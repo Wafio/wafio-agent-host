@@ -1,0 +1,173 @@
+// Package lab holds the console protocol and the result types of a bench-lab
+// run: the VM writes LAB- lines, the host reads them back into these types.
+package lab
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+)
+
+// Prefix starts every console line the host reads.
+const Prefix = "LAB-"
+
+// Phase is the console line kind that carries one result.
+const Phase = "PHASE"
+
+// Emit writes "LAB-<kind> <name> <json>" on one line.
+func Emit(w io.Writer, kind, name string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%s%s %s %s\n", Prefix, kind, name, raw)
+	return err
+}
+
+// Meta says what was measured.
+type Meta struct {
+	Release     string  `json:"kernel_release"`
+	VCPUs       int     `json:"vcpus"`
+	MemMB       int     `json:"mem_mb"`
+	Agent       string  `json:"agent"`
+	CPUQuotaPct int     `json:"cpu_quota_pct"`
+	MemHighMB   int     `json:"memory_high_mb"`
+	MemMaxMB    int     `json:"memory_max_mb"`
+	TraceRingMB int     `json:"trace_ring_mb"`
+	Probes      int     `json:"trace_probes"`
+	BootToRunS  float64 `json:"boot_to_run_s"`
+}
+
+// Startup is the time from exec of the agent to each milestone.
+type Startup struct {
+	AttachMs      float64 `json:"attach_ms"`
+	ConnectMs     float64 `json:"connect_ms"`
+	FirstPolicyMs float64 `json:"first_policy_ms"`
+}
+
+// Resource is what the agent used in one window.
+type Resource struct {
+	Secs        float64 `json:"secs"`
+	CPUMs       float64 `json:"cpu_ms"`
+	CPUPct      float64 `json:"cpu_pct"`
+	RSSKB       uint64  `json:"rss_kb"`
+	RSSPeakKB   uint64  `json:"rss_peak_kb"`
+	HWMKB       uint64  `json:"hwm_kb"`
+	Threads     int     `json:"threads"`
+	NrThrottled uint64  `json:"nr_throttled"`
+	ThrottledMs float64 `json:"throttled_ms"`
+}
+
+// Load is one trace load phase.
+type Load struct {
+	Mix      string  `json:"mix"`
+	Rate     float64 `json:"rate"`
+	Achieved float64 `json:"achieved"`
+	Produced uint64  `json:"produced"`
+	// Expected is the traced events those operations make; AgentRead what the
+	// agent counted reading from the ring.
+	Expected  uint64 `json:"expected_events"`
+	AgentRead uint64 `json:"agent_read"`
+	Delivered uint64 `json:"delivered"`
+	// KernelDropped and Shed are the kernel's: ring full, and low-value events
+	// held back on purpose. QueueDropped and DeliveryLost are the agent's.
+	KernelDropped uint64 `json:"kernel_dropped"`
+	Shed          uint64 `json:"shed"`
+	QueueDropped  uint64 `json:"queue_dropped"`
+	DeliveryLost  uint64 `json:"delivery_lost"`
+	Resource
+	// CPU per generated operation, gross and without the idle CPU of the
+	// same window length, and per event the agent read.
+	CPUUsPerOp    float64 `json:"cpu_us_per_op"`
+	CPUUsPerOpNet float64 `json:"cpu_us_per_op_net"`
+	CPUUsPerRead  float64 `json:"cpu_us_per_read"`
+	WireBytes     uint64  `json:"wire_bytes"`
+	WirePerEvent  float64 `json:"wire_bytes_per_event"`
+}
+
+// StepPoint is one rate of the step-up run.
+type StepPoint struct {
+	Rate     float64 `json:"rate"`
+	Achieved float64 `json:"achieved"`
+	CPUPct   float64 `json:"cpu_pct"`
+	Read     uint64  `json:"agent_read"`
+	Lost     uint64  `json:"lost"`
+	Shed     uint64  `json:"shed"`
+}
+
+// Step is the step-up run: the first rate with loss, and why it ended.
+type Step struct {
+	Mix      string      `json:"mix"`
+	Points   []StepPoint `json:"points"`
+	LossRate float64     `json:"loss_rate"`
+	ShedRate float64     `json:"shed_rate"`
+	// Ended is "loss", "shed", "generator" (it could not make the rate) or
+	// "limit" (the highest rate was reached with no loss).
+	Ended string `json:"ended"`
+}
+
+// Latency summarises a series of time spans in microseconds.
+type Latency struct {
+	N      int     `json:"n"`
+	Failed int     `json:"failed"`
+	P50Us  float64 `json:"p50_us"`
+	P99Us  float64 `json:"p99_us"`
+	MaxUs  float64 `json:"max_us"`
+}
+
+// Summarize builds a Latency from spans in nanoseconds; failed counts the
+// attempts that produced none.
+func Summarize(spans []int64, failed int) Latency {
+	l := Latency{N: len(spans), Failed: failed}
+	if len(spans) == 0 {
+		return l
+	}
+	s := slices.Clone(spans)
+	slices.Sort(s)
+	at := func(q float64) float64 {
+		i := int(math.Ceil(q*float64(len(s)))) - 1
+		return float64(s[max(0, min(i, len(s)-1))]) / 1e3
+	}
+	l.P50Us, l.P99Us, l.MaxUs = at(0.50), at(0.99), float64(s[len(s)-1])/1e3
+	return l
+}
+
+// Kill is the time from the trigger syscall to the death of the process.
+type Kill struct {
+	Userspace Latency `json:"userspace"`
+	Kernel    Latency `json:"kernel"`
+}
+
+// Block is the time from handing a block to the agent to the first dropped
+// packet, for each path that goes through userspace.
+type Block struct {
+	Jail Latency `json:"jail"`
+	CP   Latency `json:"control_plane"`
+	// JailAPIUs is the p50 of the local API call itself.
+	JailAPIUs float64 `json:"jail_api_p50_us"`
+}
+
+// Packet is a packet load phase.
+type Packet struct {
+	Kind     string  `json:"kind"`
+	Rate     float64 `json:"rate"`
+	Achieved float64 `json:"achieved"`
+	Sent     uint64  `json:"sent"`
+	Sources  int     `json:"sources"`
+	Resource
+	CPUUsPerPacket float64 `json:"cpu_us_per_packet"`
+	PerfLost       uint64  `json:"perf_lost"`
+	QueueDropped   uint64  `json:"queue_dropped"`
+	Delivered      uint64  `json:"delivered_events"`
+}
+
+// The files the kill probe touches. A userspace-matched Kill policy names the
+// first by path; a kernel-enforced one names the memfd_create event type, so
+// the second is only a label.
+const (
+	KillTriggerPath = "/tmp/wlab-kill-trigger"
+	KillUserPolicy  = "lab-kill-userspace"
+	KillKernPolicy  = "lab-kill-kernel"
+)
