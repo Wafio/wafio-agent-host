@@ -13,8 +13,7 @@ import (
 // process/network/security ones) and the destructive push queue. The reader
 // goroutine is the bottleneck of the shared trace ring: when it falls
 // behind, the kernel drops events (trace_stats[0]). The rings are allocated
-// once — the former slices re-sliced from the front and re-allocated, copying
-// thousands of ~600-byte events, every few thousand events.
+// once, so a busy reader never copies events.
 
 // eventRing is a bounded, non-destructive ring of the newest events.
 type eventRing[T any] struct {

@@ -41,6 +41,8 @@ const (
 	traceMapProtectedBudget = "trace_protected_budget"
 )
 
+// TraceManager loads the trace BPF object, attaches its probes and reads its
+// rings.
 type TraceManager struct {
 	mu sync.RWMutex
 
@@ -48,10 +50,8 @@ type TraceManager struct {
 	cfg         TraceManagerConfig
 	log         *log.Logger
 
-	// BPF objects
 	coll *ebpf.Collection
 
-	// map references
 	eventsMap      *ebpf.Map
 	configMap      *ebpf.Map
 	statsMap       *ebpf.Map
@@ -96,7 +96,6 @@ type TraceManager struct {
 	// pidfdOK: pidfd_open + pidfd_send_signal usable → immediate verified kill.
 	pidfdOK bool
 
-	// attached links
 	links         []link.Link
 	linkNames     []string
 	probeFailures map[string]string
@@ -104,7 +103,6 @@ type TraceManager struct {
 	// maintenance probes the object lacks (not expected, not failures).
 	probesAbsent int
 
-	// ringbuf reader
 	reader *ringbuf.Reader
 
 	// Kill-candidate priority ring (trace_priority_linux.go); unset with
@@ -166,10 +164,8 @@ type TraceManager struct {
 	// server-side hit counts) and, past 500 ev/s, silently aged out unsent.
 	events *traceEventStore
 
-	// boot time offset
 	bootTimeOffset time.Duration
 
-	// counters
 	totalEvents   atomic.Uint64
 	droppedEvents atomic.Uint64
 	// Trace events in telemetry batches the agent discarded unconfirmed
@@ -178,10 +174,8 @@ type TraceManager struct {
 	deliveryLost [traceClassCount]atomic.Uint64
 	lossHistory  traceLossHistory
 
-	// enforcement
 	policyEngine *PolicyEngine
 
-	// state
 	running   bool
 	startedAt time.Time
 	cancel    context.CancelFunc

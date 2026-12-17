@@ -55,11 +55,9 @@ type Manager struct {
 	decodeFailures  atomic.Uint64
 	mu              sync.RWMutex
 
-	// loaded BPF objects
 	xdpColl *ebpf.Collection
 	tcColl  *ebpf.Collection
 
-	// attached links
 	xdpLink       link.Link
 	tcIngressLink link.Link
 	tcEgressLink  link.Link
@@ -116,20 +114,16 @@ type Manager struct {
 	// applied desired state this object could not enforce (not written).
 	allowlistScopedSkipped int
 
-	// perf reader
 	perfReader *perf.Reader
 
-	// config
 	cfg ManagerConfig
 	log *log.Logger
 
-	// state
 	running   bool
 	startedAt time.Time
 	ifIndex   int
 	ifName    string
 
-	// event channel
 	events chan Event
 
 	// recent events ring buffer (survives multiple reads)

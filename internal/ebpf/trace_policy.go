@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// PolicyEngine — runtime security enforcement policy evaluation & storage
+// PolicyEngine evaluates and stores the runtime enforcement policies.
 //
 // Supports two enforcement layers:
 //  1. Kernel (BPF): Fast-path per-event-type rules pushed to trace_enforce_map.
@@ -22,7 +22,6 @@ import (
 //     verifying the process start time, else a deferred in-kernel request
 //     fired at the process's next traced syscall. Protected processes are
 //     never targeted (trace_protect.go).
-
 type PolicyEngine struct {
 	mu                sync.RWMutex
 	policies          map[uint32]*EnforcementPolicy
@@ -119,7 +118,7 @@ func normalizeEnforcementMode(p *EnforcementPolicy) {
 		p.Action = "alert"
 	}
 
-	// Simulate (dry-run) is a pure userspace concept — the kernel only knows
+	// Simulate (dry-run) is a pure userspace concept: the kernel only knows
 	// alert/kill. Force userspace mode for simulate so we can log "would-have"
 	// without ever firing bpf_send_signal.
 	isSimulate := strings.EqualFold(p.Action, "simulate") ||
@@ -497,7 +496,7 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check filename — case-insensitive substring match.
+	// Check filename: case-insensitive substring match.
 	// Supports comma-separated list of terms (OR logic): "/tmp/, /dev/shm/"
 	if p.MatchFilename != "" {
 		filenameLower := strings.ToLower(evt.Filename)
@@ -576,7 +575,6 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 	pe.downgradeOverlappingThresholdsLocked()
 	bestRules := pe.bestKernelRulesLocked()
 
-	// Clear all existing rules for event types not in bestRules
 	for et := uint32(1); et <= TraceEventMax; et++ {
 		if _, ok := bestRules[et]; !ok {
 			if err := pe.removeKernelRule(et); err != nil {
@@ -585,7 +583,6 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 		}
 	}
 
-	// Push the best rules
 	for et, rule := range bestRules {
 		if err := pe.pushKernelRule(et, rule); err != nil {
 			return fmt.Errorf("push kernel policy %d: %w", et, err)
@@ -692,6 +689,8 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 	}
 }
 
+// GetEnforcementLog returns up to limit entries (all when limit <= 0), newest
+// first.
 func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.RLock()
 	defer pe.mu.RUnlock()

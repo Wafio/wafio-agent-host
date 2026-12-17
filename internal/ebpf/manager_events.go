@@ -75,12 +75,12 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 	}
 }
 
-// DrainRecentEvents removes and returns up to limit pending events, oldest
-// first — exactly-once delivery for the push loop.
 // PendingEvents is the number of firewall events waiting for
 // DrainRecentEvents (the telemetry loop sends early once a batch is full).
 func (m *Manager) PendingEvents() int { return m.pushQueue.len() }
 
+// DrainRecentEvents removes and returns up to limit pending events, oldest
+// first, for exactly-once delivery to the push loop.
 func (m *Manager) DrainRecentEvents(limit int) []Event {
 	if limit <= 0 {
 		limit = 100
@@ -89,7 +89,7 @@ func (m *Manager) DrainRecentEvents(limit int) []Event {
 }
 
 // GetRecentEvents returns the most recent events from the ring buffer,
-// newest first, NON-destructively — for snapshot/polling APIs.
+// newest first, without removing them, for snapshot and polling APIs.
 func (m *Manager) GetRecentEvents(limit int) []Event {
 	if limit <= 0 {
 		limit = 100

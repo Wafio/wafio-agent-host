@@ -14,7 +14,7 @@ import (
 // has to drop something. Events fall in three classes (TraceClass), dropped
 // in this order:
 //
-//   noise        observed file/network events below MEDIUM — the class the
+//   noise        observed file/network events below MEDIUM, the class the
 //                kernel sheds first for ring headroom (TRACE_NOISE_TYPES)
 //                and the one ingest stores only after a later raise;
 //   watched      such an openat the kernel never sheds either: a path
@@ -67,7 +67,7 @@ type queuedTraceEvent struct {
 
 // traceEventUrgent reports whether evt makes the telemetry loop send at its
 // next 250 ms tick instead of with the next one-second batch:
-// HIGH and above, enforced events and kill outcomes — what an operator acts
+// HIGH and above, enforced events and kill outcomes: what an operator acts
 // on. Everything else waits at most a second, so batches carry more events
 // and compress better.
 func traceEventUrgent(evt *TraceEvent) bool {

@@ -21,7 +21,7 @@ func (m *Manager) GetPortPolicyConfig() (*PortPolicyConfigAPI, error) {
 	var key uint32
 	var val PortPolicyConfig
 	if err := m.portPolicyCfgMap.Lookup(key, &val); err != nil {
-		// Not configured yet — return defaults
+		// Not configured yet: return defaults.
 		return &PortPolicyConfigAPI{
 			Enabled:        false,
 			DefaultIngress: "allow",

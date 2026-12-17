@@ -16,10 +16,10 @@ import (
 // program runs. The trace hooks never use that copy. Its retry loop compares
 // a 32-bit copy of the CPU's 64-bit context-switch count, so once a CPU has
 // passed 2^32 switches every copy fails 100 times and
-// WARN_ONCE("Too many tries to read user space") fires (the demo host, one
-// vCPU, 21 days up on 7.0.0-14). On such a kernel the agent attaches the
-// hook's kprobe twin (trace_ksys_<syscall>, wafio_trace.c) to the syscall's
-// arch wrapper instead; it runs the same body over the same arguments.
+// WARN_ONCE("Too many tries to read user space") fires. On such a kernel the
+// agent attaches the hook's kprobe twin (trace_ksys_<syscall>, wafio_trace.c)
+// to the syscall's arch wrapper instead; it runs the same body over the same
+// arguments.
 
 // syscall is the syscall a sys_enter_* probe hooks ("sys_enter_openat" →
 // "openat"; the tracepoint and SYSCALL_DEFINE names agree, umount included).
