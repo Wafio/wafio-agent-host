@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Map names. They must match the SEC(".maps") names in the BPF C.
 const (
 	mapConfig           = "wafio_config"
 	mapAllow4           = "wafio_allow4" // ingress lists, LPM tries
