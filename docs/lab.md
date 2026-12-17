@@ -217,3 +217,76 @@ elements. On 5.10 the allocate-on-insert maps are charged at their full capacity
 which is why its total is larger. The trace maps add 4.8 MiB at the smallest scale
 and 19 MiB at full scale (the ring and `trace_open_pending`). The README table
 lists the totals by host memory.
+
+## Performance harness
+
+`scripts/bench-lab/run.sh` measures the host agent in a KVM guest: the agent as root in
+a cgroup, a fake control plane, a veth pair for packet load and a generator of traced
+syscalls. The agent binary is a parameter and the harness knows nothing of its
+language, so a second build runs the same load and the two sets of numbers compare.
+
+```sh
+scripts/bench-lab/run.sh                    # Ubuntu 24.04 kernel, 1 vCPU, the Go agent
+scripts/bench-lab/run.sh ubuntu2204         # the 5.15 kernel
+VCPUS=2 scripts/bench-lab/run.sh
+AGENT_BIN=/path/to/wafio-host-agent scripts/bench-lab/run.sh
+QUICK=1 PHASES=startup,idle scripts/bench-lab/run.sh   # a check that the lab works
+build/bench-lab/bin/report table run1.json run2.json   # runs side by side
+```
+
+It needs what the kernel lab needs (Linux, Docker, Go, clang, `/dev/kvm`) and takes about
+five minutes. Run it on a quiet machine and more than once: the guest runs under `nice`,
+so a busy host makes the numbers worse, never better. It prints a table and writes
+`build/bench-lab/<kernel>-<cpus>cpu.json` with the console log beside it. The agent must
+be a static binary that takes the flags, environment names and paths of the shipped one.
+
+### What runs
+
+- The guest is a busybox initramfs. The distribution kernel builds veth, `sch_ingress` and
+  `cls_bpf` as modules, so `scripts/kernel-lab/fetch.sh` unpacks them from the kernel
+  package once and the guest inserts them with `insmod`.
+- The agent runs in a cgroup with `cpu.max` of 40 % of one CPU and `memory.high` and
+  `memory.max` of 600 and 900 MB (`CPU_QUOTA`, `MEM_HIGH_MB`, `MEM_MAX_MB`). These are the
+  limits of the demo host's drop-in. The shipped unit file sets none of them, so the
+  harness measures the agent as the demo runs it. It attaches to the guest end of a veth
+  pair, never to the guest's own interface.
+- `tools/benchlab/fakecp` is the control plane: the `AgentControl` stream over mutual
+  TLS with certificates made for each run, the policy a new host gets, the telemetry
+  demand, the trace forward filter and a receipt for every batch. It counts messages,
+  bytes and events by type and keeps nothing else.
+- `tools/benchlab/traceload` makes traced syscalls in the severity mix of the demo host
+  and times kills. `tools/benchlab/pktload` builds the veth pair, sends SYN, UDP and ACK
+  floods from many spoofed sources in the peer namespace and times blocks.
+  `tools/benchlab/collect` samples the agent once a second to a file.
+  `tools/benchlab/vmrun` runs the phases in the guest, and `report` makes the table.
+
+### The numbers
+
+| Number | How it is measured |
+|---|---|
+| Startup | From the exec of the agent to the XDP program on the interface (seen by netlink), to the local API answering (the agent opens it after the firewall and the trace probes), to the first policy the control plane sees acknowledged. |
+| Idle | CPU from `/proc/<pid>/stat` over 60 s with only the control stream, resident memory and threads. The cgroup's own CPU accounting is printed in brackets as a check. |
+| Steady, burst | The generator makes 2000 and 8000 operations a second. CPU per event is the agent's CPU over the window divided by the events it read; the net figure takes off what the idle agent uses over the same time. Produced is the events the kernel made (read, dropped in the ring or shed). Delivered is the trace events the control plane received after the forward filter. Wire bytes per event is the TCP bytes the control plane received, TLS included, over those events. The peak memory is the high-water mark reset at the start of the phase. |
+| Step | The rate goes up until the agent drops events (ring, queue or delivery), sheds them, or the generator cannot make 90 % of the rate. |
+| Kill | A child writes the time into a shared page and makes the call a Kill policy matches. The parent reads the time its pidfd shows the death. The span is the call to the death, with the parent's wake-up in it. Userspace is a policy matched on a file name, so the event goes through the ring, the policy engine and `pidfd_send_signal`. Kernel is a policy the BPF program applies itself. |
+| Block | The time from handing a block to the agent to the first dropped probe packet, over the local API (the path the WAF agent takes) and over a state pushed by the control plane. A probe source sends 20 000 numbered UDP packets a second; the receiver sees them stop, and the send time of the first one that did not arrive is the end of the span. |
+| Packets | Agent CPU while 10 000 and 50 000 packets a second go through the firewall, from 256 sources, with the default policy, with an enforcing policy and with low per-source limits so that most packets are dropped and logged. |
+
+The drops the kernel decides alone (SYN flood, rate limit, port scan, anomaly flags, port
+policy default) have no userspace step, so they appear as load in the packet phases and
+have no latency. Geo blocks go through the agent but need a MaxMind database the lab
+does not carry.
+
+### What it does not show
+
+- The agent, the generator, the fake control plane and the sampler share one vCPU, so
+  the figures are higher than on a host where the control plane is remote and a second
+  CPU takes the generator. Use them to compare two builds, not as absolute capacity.
+- The mix is the demo's severity mix, not its processes. Real hosts have longer paths and
+  more distinct file names than the generator's few.
+- The packet phases open a new flow for almost every packet, which is a flood and not
+  normal traffic. CPU per packet there includes the agent's reading of those tables.
+- The control plane has no database and no ingest cost, and it sends no detection rules,
+  so the forward filter only drops what the control plane would store nothing of.
+- Memory is the resident set of the agent process. The kernel's accounting of the BPF
+  maps is not in it.

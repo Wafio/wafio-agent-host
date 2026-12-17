@@ -51,6 +51,6 @@ fetch_modules() {
   [ -s "$cache/$name/package.txt" ] || { echo "fetch the $name kernel first" >&2; return 1; }
   mkdir -p "$cache/$name/modules"
   echo "lab: fetching the $name kernel modules" >&2
-  docker run --rm -v "$cache/$name":/out -v "$(dirname "${BASH_SOURCE[0]}")/modules.sh":/modules.sh:ro \
+  docker run --rm --tmpfs /tmp:size=2g -v "$cache/$name":/out -v "$(dirname "${BASH_SOURCE[0]}")/modules.sh":/modules.sh:ro \
     -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash /modules.sh || { rm -rf "${cache:?}/$name/modules"; return 1; }
 }

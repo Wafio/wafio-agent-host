@@ -20,6 +20,7 @@
 # CPU_QUOTA    the agent's CPUQuota in percent (default 40), MEM_HIGH_MB 600, MEM_MAX_MB 900
 # QUICK, PHASES  short phases, and a comma list of the phases to run
 # LAB_CMDLINE  more kernel command line, e.g. lsm=lockdown,yama,bpf
+# BENCH_TMP    where the guest image is built (default build/bench-lab); /dev/shm saves the disk
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -87,7 +88,7 @@ build
 fetch "$kernel"
 fetch_modules "$kernel"
 docker build -q -t "$image" "$lab" >/dev/null
-work=$(mktemp -d "$out/initramfs.XXXXXX")
+work=$(mktemp -d "${BENCH_TMP:-$out}/initramfs.XXXXXX")
 trap 'rm -rf "$work" || true' EXIT
 initramfs "$work"
 log=$out/$kernel-$profile.log
