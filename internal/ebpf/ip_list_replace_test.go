@@ -295,3 +295,66 @@ func TestReplaceIPListsCapacity(t *testing.T) {
 		t.Fatalf("desired list above capacity: %v", err)
 	}
 }
+
+// A key whose port scopes change is rewritten in place, never removed first;
+// an unchanged scope is left alone.
+func TestReplaceIPListsAllowlistPorts(t *testing.T) {
+	now := time.Now()
+	f := newFakeListStore()
+	swap := func(ports []PortScope) {
+		t.Helper()
+		if err := ReplaceIPLists(f, IPListUpdate{Allow: []AllowlistEntry{{IP: "203.0.113.7", Ports: ports}}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swap([]PortScope{{Proto: "tcp", From: 22}})
+	if got := f.ports["203.0.113.7"]; len(got) != 1 || got[0] != (PortScope{Proto: "tcp", From: 22, To: 22}) {
+		t.Fatalf("ports after the first write: %v", got)
+	}
+	swap([]PortScope{{Proto: "tcp", From: 22}})
+	if len(f.ops) != 1 {
+		t.Fatalf("an unchanged scope was rewritten: %v", f.ops)
+	}
+	swap([]PortScope{{Proto: "udp", From: 53}})
+	if got := f.ports["203.0.113.7"]; len(got) != 1 || got[0].Proto != "udp" || len(f.ops) != 2 || f.ops[1] != "put allow 203.0.113.7" {
+		t.Fatalf("a changed scope: ports %v, ops %v", got, f.ops)
+	}
+	swap(nil)
+	if _, scoped := f.ports["203.0.113.7"]; scoped || len(f.ops) != 3 {
+		t.Fatalf("dropping the scope: ports %v, ops %v", f.ports, f.ops)
+	}
+}
+
+func TestReplaceIPListsRefusesBadPortScopesBeforeWriting(t *testing.T) {
+	ssh := []PortScope{{Proto: "tcp", From: 22}}
+	tests := []struct {
+		name  string
+		allow []AllowlistEntry
+		want  error
+		text  string
+	}{
+		{"wildcard with ports", []AllowlistEntry{{IP: "0.0.0.0/0", Ports: ssh}}, ErrAllowlistWildcardScoped, ""},
+		{"two entries disagree", []AllowlistEntry{{IP: "203.0.113.7", Ports: ssh}, {IP: "203.0.113.7"}}, ErrInvalidPorts, "named by two allowlist entries"},
+		{"unknown protocol", []AllowlistEntry{{IP: "203.0.113.7", Ports: []PortScope{{Proto: "icmp", From: 1}}}}, ErrInvalidPorts, "203.0.113.7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeListStore()
+			err := ReplaceIPLists(f, IPListUpdate{Allow: tc.allow}, time.Now())
+			if !errors.Is(err, tc.want) || !strings.Contains(fmt.Sprint(err), tc.text) || len(f.ops) != 0 {
+				t.Fatalf("err=%v ops=%v", err, f.ops)
+			}
+		})
+	}
+}
+
+func TestReplaceIPListsRefusalNamesTheFullMap(t *testing.T) {
+	f := newFakeListStore()
+	for i := 0; i < allowlistCapacity; i++ {
+		f.lists["allow"][fmt.Sprintf("10.%d.%d.1", i/250, i%250)] = time.Time{}
+	}
+	err := ReplaceIPLists(f, IPListUpdate{Allow: []AllowlistEntry{{IP: "203.0.113.7"}}}, time.Now())
+	if !errors.Is(err, ErrIPListBatch) || !strings.Contains(err.Error(), "the allowlist (IPv4) holds ") || !strings.Contains(err.Error(), " and needs room for 1 new ones (capacity ") {
+		t.Fatalf("refusal text: %v", err)
+	}
+}
