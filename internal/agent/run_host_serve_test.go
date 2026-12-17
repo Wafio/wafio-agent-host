@@ -76,7 +76,9 @@ func TestRunHostServesTheLocalAPIUntilTheContextEnds(t *testing.T) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		// A new connection per call: a kept-alive one would outlive the closed listener.
+		client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Do(req)
 		if err != nil {
 			return 0, err.Error()
 		}
