@@ -92,6 +92,13 @@ func (k *counters) batch(id string, gz, raw int, fw, trace, enf int, byType map[
 	return true
 }
 
+// filter records what the agent reports of its forward filter.
+func (k *counters) filter(state string, keptBack uint64) {
+	k.mu.Lock()
+	k.c.FilterState, k.c.FilterKeptBack = state, keptBack
+	k.mu.Unlock()
+}
+
 func (k *counters) receipt() {
 	k.mu.Lock()
 	k.c.Receipts++

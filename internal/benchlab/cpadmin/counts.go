@@ -27,6 +27,14 @@ type Counts struct {
 	Enforcement uint64            `json:"enforcement"`
 	ByType      map[string]uint64 `json:"trace_by_type"`
 
+	// FilterState and FilterKeptBack are what the agent reports of its trace
+	// forward filter in the status it sends every 30 s: "active" when it
+	// applies the filter, and the events it kept back since it started because
+	// the control plane would not have stored them. Both stay empty until a
+	// status arrives.
+	FilterState    string `json:"filter_state"`
+	FilterKeptBack uint64 `json:"filter_kept_back"`
+
 	// TCP bytes of the whole connection, TLS and HTTP/2 framing included.
 	TCPIn  uint64 `json:"tcp_in"`
 	TCPOut uint64 `json:"tcp_out"`

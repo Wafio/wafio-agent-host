@@ -35,6 +35,7 @@ func run() error {
 		adminAddr = flag.String("admin", "127.0.0.1:9091", "admin listen address")
 		pkiDir    = flag.String("pki-dir", "", "directory for the CA and the agent's client certificate")
 		hostKey   = flag.String("host-key", "bench-host-key", "host key the agent must present")
+		filter    = flag.String("filter", filterBuiltin, "trace forward filter to send: builtin (what a new host gets) or empty")
 	)
 	flag.Parse()
 	if *pkiDir == "" {
@@ -47,8 +48,12 @@ func run() error {
 	if err := pk.write(*pkiDir); err != nil {
 		return err
 	}
+	fm, err := forwardFilter(*filter)
+	if err != nil {
+		return err
+	}
 	counts := newCounters()
-	srv := &server{hostKey: *hostKey, counts: counts, hub: &hub{}}
+	srv := &server{hostKey: *hostKey, filter: fm, counts: counts, hub: &hub{}}
 	srv.profile.Store(cpadmin.ProfileDefault)
 
 	lis, err := net.Listen("tcp", *grpcAddr)

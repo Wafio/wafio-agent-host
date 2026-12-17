@@ -36,9 +36,11 @@ const (
 type server struct {
 	agentv1.UnimplementedAgentControlServer
 	hostKey string
-	counts  *counters
-	hub     *hub
-	gen     atomic.Int64
+	// filter is the forward filter message sent to an agent that handles it.
+	filter []byte
+	counts *counters
+	hub    *hub
+	gen    atomic.Int64
 	// profile is the firewall profile pushed on the next connect.
 	profile atomic.Value
 }
@@ -92,8 +94,7 @@ func (s *server) greet(hello *agentv1.Hello) error {
 		}
 	}
 	if slices.Contains(features, tracefilter.TraceForwardFilterFeature) {
-		filter, _ := tracefilter.BuildTraceForwardFilter(nil, nil)
-		if _, err := s.hub.send(bundle(tracefilter.TraceForwardFilterCommandID, 0, filter)); err != nil {
+		if _, err := s.hub.send(bundle(tracefilter.TraceForwardFilterCommandID, 0, s.filter)); err != nil {
 			return err
 		}
 	}
@@ -168,6 +169,11 @@ func (s *server) telemetry(ack *agentv1.CommandAck) error {
 		Events      []json.RawMessage `json:"events"`
 		TraceEvents []json.RawMessage `json:"trace_events"`
 		Enforcement []json.RawMessage `json:"enforcement"`
+		TraceStatus *struct {
+			ForwardFilter string `json:"forward_filter"`
+			Suppressed    uint64 `json:"forward_filtered_suppressed"`
+			Unstored      uint64 `json:"forward_filtered_unstored"`
+		} `json:"trace_status"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return status.Error(codes.InvalidArgument, "telemetry is not JSON: "+err.Error())
@@ -178,6 +184,9 @@ func (s *server) telemetry(ack *agentv1.CommandAck) error {
 		if n := bytes.Count(body, []byte(needle)); n > 0 {
 			byType[info.Name] += n
 		}
+	}
+	if st := doc.TraceStatus; st != nil {
+		s.counts.filter(st.ForwardFilter, st.Suppressed+st.Unstored)
 	}
 	s.counts.batch(id, gz, len(body), len(doc.Events), len(doc.TraceEvents), len(doc.Enforcement), byType)
 	receipt, err := json.Marshal(map[string]any{"batch_id": id, "process_accepted": true, "persisted": false})
