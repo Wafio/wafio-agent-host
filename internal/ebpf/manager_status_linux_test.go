@@ -1,0 +1,86 @@
+package ebpf
+
+import (
+	"io"
+	"log"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	cebpf "github.com/cilium/ebpf"
+)
+
+func statusTestManager() *Manager {
+	return NewManager(ManagerConfig{}, log.New(io.Discard, "", 0))
+}
+
+// The warnings of a manager with nothing attached, in the order the
+// dashboard shows them.
+func detachedWarnings() []string {
+	return append(slices.Clone(BaselineCoverageNotes),
+		"IPv6 egress filtering unavailable on attached object",
+		"attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused",
+		"TC ingress is not attached",
+		"TC egress is not attached",
+	)
+}
+
+func TestStatusOfAManagerThatNeverStarted(t *testing.T) {
+	s := statusTestManager().Status()
+	if s.Running || s.XDPAttached || s.TCIngress || s.TCEgress || s.LockoutExemptions || s.GeoAllowSupported || s.AllowlistPortsSupported {
+		t.Fatalf("a manager that never started reports an attached program: %+v", s)
+	}
+	if s.Config != nil || s.PortPolicies != nil || s.Jail != nil || s.JailCount != 0 || s.MapSizing != nil || !s.StartedAt.IsZero() || s.UptimeSeconds != 0 || s.GeoMode != "" {
+		t.Fatalf("live sections of a manager that never started: %+v", s)
+	}
+	if s.PinPath != "/sys/fs/bpf/wafio" || s.XDPMode != XDPModeAuto.String() {
+		t.Fatalf("pin path %q, XDP mode %q", s.PinPath, s.XDPMode)
+	}
+	if !slices.Equal(s.CoverageWarnings, detachedWarnings()) {
+		t.Fatalf("warnings\n got %q\nwant %q", s.CoverageWarnings, detachedWarnings())
+	}
+}
+
+func TestStatusCoverageWarningsNameWhatTheObjectLacks(t *testing.T) {
+	m := statusTestManager()
+	m.xdpColl = &cebpf.Collection{}
+	m.allowlistScopedSkipped = 3
+	s := m.Status()
+	want := append(slices.Clone(BaselineCoverageNotes),
+		"IPv6 egress filtering unavailable on attached object",
+		"attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused",
+		"attached XDP object predates prefix IP lists; allowlist and blocklist changes are refused until the eBPF objects are updated",
+		"3 port-scoped allowlist entries are not enforced: the attached XDP object predates allowlist port scopes; update the eBPF objects with the agent",
+		"TC ingress is not attached",
+		"TC egress is not attached",
+	)
+	if !slices.Equal(s.CoverageWarnings, want) || s.AllowlistScopedSkipped != 3 {
+		t.Fatalf("warnings\n got %q\nwant %q", s.CoverageWarnings, want)
+	}
+}
+
+func TestStatusOfARunningManagerWithoutMaps(t *testing.T) {
+	m := statusTestManager()
+	m.running = true
+	m.startedAt = time.Now().Add(-time.Minute)
+	s := m.Status()
+	if !s.Running || s.StartedAt != m.startedAt || s.UptimeSeconds < 60 {
+		t.Fatalf("running state: %+v", s)
+	}
+	if s.GeoMode != GeoModeBlock {
+		t.Fatalf("geo mode %q, want %q for an object without geo config", s.GeoMode, GeoModeBlock)
+	}
+	if s.Config == nil || *s.Config != (FullConfigAPI{}) {
+		t.Fatalf("config %+v", s.Config)
+	}
+	if s.PortPolicies == nil || s.PortPolicies.Count != 0 || s.PortPolicies.Policies == nil || len(s.PortPolicies.Policies) != 0 || s.PortPolicies.Config != (PortPolicyConfigAPI{}) {
+		t.Fatalf("port policies %+v", s.PortPolicies)
+	}
+	if s.Jail != nil {
+		t.Fatalf("jail %+v", s.Jail)
+	}
+	if !strings.HasPrefix(strings.Join(s.CoverageWarnings, "\n"), strings.Join(detachedWarnings(), "\n")) {
+		t.Fatalf("warnings %q", s.CoverageWarnings)
+	}
+}
