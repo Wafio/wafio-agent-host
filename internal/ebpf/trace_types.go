@@ -361,177 +361,187 @@ func buildDescription(e TraceEvent) string {
 			return fmt.Sprintf("Executed: %s %s", e.Filename, e.Args)
 		}
 		return fmt.Sprintf("Executed: %s", e.Filename)
-
 	case TraceOpen:
-		mode := "read"
-		if e.Flags&3 == 1 {
-			mode = "write"
-		} else if e.Flags&3 == 2 {
-			mode = "read/write"
-		}
-		if e.ActivityOutcome == "failure" {
-			return fmt.Sprintf("Open of %s failed: %s (%s)", e.Filename, openFailure(e.RetVal), mode)
-		}
-		return fmt.Sprintf("Opened %s (%s)", e.Filename, mode)
-
+		return describeOpen(e)
 	case TraceConnect:
-		if e.Addr != "" && e.Port > 0 {
-			proto := "TCP"
-			if e.Port == 53 {
-				proto = "DNS"
-			}
-			return fmt.Sprintf("%s connect to %s:%d", proto, e.Addr, e.Port)
-		}
-		return "Outbound connection"
-
+		return describeConnect(e)
 	case TraceAccept:
 		return fmt.Sprintf("Accepted connection on fd %d", e.Detail)
-
 	case TraceClone:
 		return fmt.Sprintf("Forked child PID %d", e.Detail)
-
 	case TraceExit:
 		return fmt.Sprintf("Process exited (code=%d)", e.RetVal)
-
 	case TraceKill:
 		return fmt.Sprintf("Sent signal %d to PID %d", e.Detail, e.Flags)
-
 	case TraceUnlink:
 		return fmt.Sprintf("Deleted: %s", e.Filename)
-
 	case TraceRename:
 		return fmt.Sprintf("Renamed: %s → %s", e.Filename, e.Args)
-
 	case TraceChmod:
 		return fmt.Sprintf("Changed permissions of %s to %04o", e.Filename, e.Flags)
-
 	case TraceChown:
 		return fmt.Sprintf("Changed owner of %s to uid=%d", e.Filename, e.Detail)
-
 	case TraceSetuid:
 		return fmt.Sprintf("setuid(%d) requested", e.Detail)
-
 	case TraceSetgid:
 		return fmt.Sprintf("setgid(%d) requested", e.Detail)
-
 	case TracePtrace:
-		reqName := fmt.Sprintf("request=%d", e.Detail)
-		switch e.Detail {
-		case 0:
-			reqName = "PTRACE_TRACEME"
-		case 4:
-			reqName = "PTRACE_POKETEXT"
-		case 5:
-			reqName = "PTRACE_POKEDATA"
-		case 16:
-			reqName = "PTRACE_ATTACH"
-		case 0x4206:
-			reqName = "PTRACE_SEIZE"
-		}
-		return fmt.Sprintf("ptrace(%s) on PID %d", reqName, e.Flags)
-
+		return fmt.Sprintf("ptrace(%s) on PID %d", ptraceRequestName(e.Detail), e.Flags)
 	case TraceMount:
 		return fmt.Sprintf("Mounted %s on %s", e.Filename, e.Args)
-
 	case TraceUmount:
 		return fmt.Sprintf("Unmounted %s", e.Filename)
-
 	case TraceModuleLoad, TraceInitModule:
 		return fmt.Sprintf("Kernel module loaded (fd=%d, params=%s)", e.Detail, e.Args)
-
 	case TraceMprotect:
-		protStr := ""
-		if e.Flags&1 != 0 {
-			protStr += "R"
-		}
-		if e.Flags&2 != 0 {
-			protStr += "W"
-		}
-		if e.Flags&4 != 0 {
-			protStr += "X"
-		}
-		return fmt.Sprintf("mprotect(%s) — %s", protStr, func() string {
-			if e.Flags&6 == 6 {
-				return "W^X violation (JIT runtimes do this; shellcode indicator otherwise)"
-			}
-			return "memory made executable"
-		}())
-
+		return describeMprotect(e.Flags)
 	case TraceBind:
 		if e.Addr != "" && e.Port > 0 {
 			return fmt.Sprintf("Bound to %s:%d", e.Addr, e.Port)
 		}
 		return fmt.Sprintf("Bound port %d", e.Port)
-
 	case TraceSocket:
-		domainStr := fmt.Sprintf("domain=%d", e.AddrFamily)
-		switch e.AddrFamily {
-		case 1:
-			domainStr = "AF_UNIX"
-		case 2:
-			domainStr = "AF_INET"
-		case 10:
-			domainStr = "AF_INET6"
-		case 16:
-			domainStr = "AF_NETLINK"
-		case 33:
-			domainStr = "AF_RXRPC"
-		}
-		typeStr := fmt.Sprintf("type=%d", e.Detail&0xff)
-		switch e.Detail & 0xff {
-		case 1:
-			typeStr = "SOCK_STREAM"
-		case 2:
-			typeStr = "SOCK_DGRAM"
-		case 3:
-			typeStr = "SOCK_RAW"
-		}
-		if e.Detail&0xff == 3 && e.Flags == 50 {
-			return fmt.Sprintf("Socket creation requested (%s, %s, IPPROTO_ESP=50)", domainStr, typeStr)
-		}
-		return fmt.Sprintf("Socket creation requested (%s, %s)", domainStr, typeStr)
-
+		return describeSocket(e)
 	case TraceListen:
 		return fmt.Sprintf("Listening on fd %d (backlog=%d)", e.Detail, e.Flags)
-
 	case TraceDup:
-		fdName := fmt.Sprintf("fd %d", e.Flags)
-		switch e.Flags {
-		case 0:
-			fdName = "stdin"
-		case 1:
-			fdName = "stdout"
-		case 2:
-			fdName = "stderr"
-		}
-		return fmt.Sprintf("Duplicated fd %d → %s", e.Detail, fdName)
-
+		return fmt.Sprintf("Duplicated fd %d → %s", e.Detail, dupTargetName(e.Flags))
 	case TracePipe:
 		return "Pipe created"
-
 	case TracePrctl:
-		optName := fmt.Sprintf("option=%d", e.Detail)
-		switch e.Detail {
-		case 4:
-			optName = "PR_SET_DUMPABLE"
-		case 15:
-			optName = "PR_SET_NAME"
-		case 22:
-			optName = "PR_SET_SECCOMP"
-		case 24:
-			optName = "PR_CAPBSET_DROP"
-		case 38:
-			optName = "PR_SET_NO_NEW_PRIVS"
-		case 47:
-			optName = "PR_CAP_AMBIENT"
-		}
-		return fmt.Sprintf("prctl(%s)", optName)
-
+		return fmt.Sprintf("prctl(%s)", prctlOptionName(e.Detail))
 	case TraceMemfd:
 		return fmt.Sprintf("memfd_create(%s) requested", e.Filename)
 	}
 
 	return TraceEventTypes[e.EventType].Description
+}
+
+func describeOpen(e TraceEvent) string {
+	mode := "read"
+	if e.Flags&3 == 1 {
+		mode = "write"
+	} else if e.Flags&3 == 2 {
+		mode = "read/write"
+	}
+	if e.ActivityOutcome == "failure" {
+		return fmt.Sprintf("Open of %s failed: %s (%s)", e.Filename, openFailure(e.RetVal), mode)
+	}
+	return fmt.Sprintf("Opened %s (%s)", e.Filename, mode)
+}
+
+func describeConnect(e TraceEvent) string {
+	if e.Addr != "" && e.Port > 0 {
+		proto := "TCP"
+		if e.Port == 53 {
+			proto = "DNS"
+		}
+		return fmt.Sprintf("%s connect to %s:%d", proto, e.Addr, e.Port)
+	}
+	return "Outbound connection"
+}
+
+func ptraceRequestName(request uint32) string {
+	switch request {
+	case 0:
+		return "PTRACE_TRACEME"
+	case 4:
+		return "PTRACE_POKETEXT"
+	case 5:
+		return "PTRACE_POKEDATA"
+	case 16:
+		return "PTRACE_ATTACH"
+	case 0x4206:
+		return "PTRACE_SEIZE"
+	}
+	return fmt.Sprintf("request=%d", request)
+}
+
+func describeMprotect(prot uint32) string {
+	perms := ""
+	if prot&1 != 0 {
+		perms += "R"
+	}
+	if prot&2 != 0 {
+		perms += "W"
+	}
+	if prot&4 != 0 {
+		perms += "X"
+	}
+	if prot&6 == 6 {
+		return fmt.Sprintf("mprotect(%s) — W^X violation (JIT runtimes do this; shellcode indicator otherwise)", perms)
+	}
+	return fmt.Sprintf("mprotect(%s) — memory made executable", perms)
+}
+
+// The socket type is the low byte of Detail (SOCK_NONBLOCK and SOCK_CLOEXEC sit
+// above it); Flags holds the protocol.
+func describeSocket(e TraceEvent) string {
+	domain := socketDomainName(e.AddrFamily)
+	sockType := e.Detail & 0xff
+	typeName := socketTypeName(sockType)
+	if sockType == 3 && e.Flags == 50 {
+		return fmt.Sprintf("Socket creation requested (%s, %s, IPPROTO_ESP=50)", domain, typeName)
+	}
+	return fmt.Sprintf("Socket creation requested (%s, %s)", domain, typeName)
+}
+
+func socketDomainName(family uint16) string {
+	switch family {
+	case 1:
+		return "AF_UNIX"
+	case 2:
+		return "AF_INET"
+	case 10:
+		return "AF_INET6"
+	case 16:
+		return "AF_NETLINK"
+	case 33:
+		return "AF_RXRPC"
+	}
+	return fmt.Sprintf("domain=%d", family)
+}
+
+func socketTypeName(sockType uint32) string {
+	switch sockType {
+	case 1:
+		return "SOCK_STREAM"
+	case 2:
+		return "SOCK_DGRAM"
+	case 3:
+		return "SOCK_RAW"
+	}
+	return fmt.Sprintf("type=%d", sockType)
+}
+
+func dupTargetName(fd uint32) string {
+	switch fd {
+	case 0:
+		return "stdin"
+	case 1:
+		return "stdout"
+	case 2:
+		return "stderr"
+	}
+	return fmt.Sprintf("fd %d", fd)
+}
+
+func prctlOptionName(option uint32) string {
+	switch option {
+	case 4:
+		return "PR_SET_DUMPABLE"
+	case 15:
+		return "PR_SET_NAME"
+	case 22:
+		return "PR_SET_SECCOMP"
+	case 24:
+		return "PR_CAPBSET_DROP"
+	case 38:
+		return "PR_SET_NO_NEW_PRIVS"
+	case 47:
+		return "PR_CAP_AMBIENT"
+	}
+	return fmt.Sprintf("option=%d", option)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
