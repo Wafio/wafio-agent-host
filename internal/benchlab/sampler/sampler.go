@@ -26,14 +26,14 @@ type Sampler struct {
 // Snapshot is one reading of the agent. A part that could not be read stays
 // zero and its error is in Errs.
 type Snapshot struct {
-	AtNs   int64                  `json:"at_ns"`
-	CPU    proc.CPU               `json:"cpu"`
-	Mem    proc.Mem               `json:"mem"`
-	Cgroup proc.Cgroup            `json:"cgroup"`
-	Trace  agentapi.TraceStatus   `json:"trace"`
+	AtNs   int64                   `json:"at_ns"`
+	CPU    proc.CPU                `json:"cpu"`
+	Mem    proc.Mem                `json:"mem"`
+	Cgroup proc.Cgroup             `json:"cgroup"`
+	Trace  agentapi.TraceStatus    `json:"trace"`
 	FW     agentapi.FirewallStatus `json:"firewall"`
-	Series map[string]float64     `json:"series,omitempty"`
-	Errs   []string               `json:"errs,omitempty"`
+	Series map[string]float64      `json:"series,omitempty"`
+	Errs   []string                `json:"errs,omitempty"`
 }
 
 // Snap reads everything once. The monotonic time is taken before the reads, so

@@ -47,7 +47,9 @@ type FirewallStatus struct {
 }
 
 // Attached reports XDP and both TC hooks in place.
-func (s FirewallStatus) Attached() bool { return s.Running && s.XDPAttached && s.TCIngress && s.TCEgress }
+func (s FirewallStatus) Attached() bool {
+	return s.Running && s.XDPAttached && s.TCIngress && s.TCEgress
+}
 
 // TraceStatus is the part of GET /api/ebpf/trace/status the lab reads.
 type TraceStatus struct {

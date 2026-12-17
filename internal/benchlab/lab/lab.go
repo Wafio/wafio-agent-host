@@ -65,10 +65,11 @@ type Load struct {
 	Mix      string  `json:"mix"`
 	Rate     float64 `json:"rate"`
 	Achieved float64 `json:"achieved"`
-	Produced uint64  `json:"produced"`
-	// Expected is the traced events those operations make; AgentRead what the
-	// agent counted reading from the ring.
-	Expected  uint64 `json:"expected_events"`
+	// Ops is what the generator did. Produced is the events the kernel made
+	// of them: read by the agent, dropped in the ring, or shed (one operation
+	// makes between one and four events).
+	Ops       uint64 `json:"ops"`
+	Produced  uint64 `json:"produced"`
 	AgentRead uint64 `json:"agent_read"`
 	Delivered uint64 `json:"delivered"`
 	// KernelDropped and Shed are the kernel's: ring full, and low-value events
@@ -85,6 +86,18 @@ type Load struct {
 	CPUUsPerRead  float64 `json:"cpu_us_per_read"`
 	WireBytes     uint64  `json:"wire_bytes"`
 	WirePerEvent  float64 `json:"wire_bytes_per_event"`
+}
+
+// Gen is what a load generator reports about its own run.
+type Gen struct {
+	Rate     float64 `json:"rate"`
+	Achieved float64 `json:"achieved"`
+	Ops      uint64  `json:"ops"`
+	// Skipped counts operations dropped because the generator fell more than
+	// a quarter second behind its schedule.
+	Skipped uint64 `json:"skipped"`
+	StartNs int64  `json:"start_ns"`
+	EndNs   int64  `json:"end_ns"`
 }
 
 // StepPoint is one rate of the step-up run.
@@ -140,14 +153,23 @@ type Kill struct {
 	Kernel    Latency `json:"kernel"`
 }
 
-// Block is the time from handing a block to the agent to the first dropped
-// packet, for each path that goes through userspace.
-type Block struct {
-	Jail Latency `json:"jail"`
-	CP   Latency `json:"control_plane"`
-	// JailAPIUs is the p50 of the local API call itself.
-	JailAPIUs float64 `json:"jail_api_p50_us"`
+// BlockPath is the time from handing a block to the agent until the first
+// probe packet of that source is dropped, over one path through userspace.
+type BlockPath struct {
+	Latency
+	// APIP50Us is the median of the call that hands the block over.
+	APIP50Us float64 `json:"api_p50_us"`
 }
+
+// Block holds the block paths that go through the agent's userspace.
+type Block struct {
+	Jail BlockPath `json:"jail"`
+	CP   BlockPath `json:"control_plane"`
+}
+
+// KernelOnlyDrops are the drops the kernel decides alone: no userspace step
+// is in them to time, so they are counted as load and not as latency.
+var KernelOnlyDrops = []string{"syn_flood", "rate_limit", "port_scan", "anomaly_flags", "port_policy_default"}
 
 // Packet is a packet load phase.
 type Packet struct {

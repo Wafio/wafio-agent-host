@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -65,10 +66,10 @@ func (c *Client) State(ctx context.Context, profile string) (Sent, error) {
 	return s, c.call(ctx, http.MethodPost, "/push/state", url.Values{"profile": {profile}}, &s)
 }
 
-// Block pushes the current profile with one address added to the blocklist.
-func (c *Client) Block(ctx context.Context, ip string) (Sent, error) {
+// Block pushes the current profile with these addresses on the blocklist.
+func (c *Client) Block(ctx context.Context, ips []string) (Sent, error) {
 	var s Sent
-	return s, c.call(ctx, http.MethodPost, "/push/state", url.Values{"block": {ip}}, &s)
+	return s, c.call(ctx, http.MethodPost, "/push/state", url.Values{"block": {strings.Join(ips, ",")}}, &s)
 }
 
 // Policies pushes a named set of trace policies ("kill", "none").
