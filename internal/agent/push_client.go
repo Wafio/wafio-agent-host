@@ -347,7 +347,22 @@ func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, ru
 	info := collectHostInfo("ebpf")
 	payload.HostInfo = &info
 
-	// Status
+	pc.collectStatus(payload)
+	if snapshots {
+		pc.collectSnapshots(payload)
+	}
+	if pc.ebpfMgr != nil || pc.traceMgr != nil {
+		// BPF map hit counts for display in the UI
+		snap := pc.collectRuleStats()
+		payload.RuleStats = snap
+		if rules != nil {
+			payload.RuleStats = rules.filter(snap, time.Now())
+		}
+	}
+}
+
+// collectStatus adds the firewall status, the trace status and the trace stats.
+func (pc *PushClient) collectStatus(payload *PushPayload) {
 	if pc.ebpfMgr != nil {
 		st := pc.ebpfMgr.Status()
 		if b, err := json.Marshal(st); err == nil {
@@ -361,8 +376,6 @@ func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, ru
 			payload.TraceStatus = b
 		}
 	}
-
-	// Trace stats
 	if pc.traceMgr != nil {
 		if s, err := pc.traceMgr.GetStats(); err == nil {
 			if b, err := json.Marshal(s); err == nil {
@@ -370,62 +383,57 @@ func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, ru
 			}
 		}
 	}
+}
 
-	// Connections
-	if snapshots && pc.ebpfMgr != nil {
-		conns, err := pc.ebpfMgr.ListConnections(500)
-		if err == nil && len(conns) > 0 {
-			for _, c := range conns {
-				if b, err := json.Marshal(c); err == nil {
-					payload.Connections = append(payload.Connections, b)
-				}
+// collectSnapshots adds up to 500 connections and 500 bandwidth entries.
+func (pc *PushClient) collectSnapshots(payload *PushPayload) {
+	if pc.ebpfMgr == nil {
+		return
+	}
+	if conns, err := pc.ebpfMgr.ListConnections(500); err == nil {
+		for _, c := range conns {
+			if b, err := json.Marshal(c); err == nil {
+				payload.Connections = append(payload.Connections, b)
 			}
 		}
 	}
-
-	// Bandwidth
-	if snapshots && pc.ebpfMgr != nil {
-		bw, err := pc.ebpfMgr.ListBandwidth(500)
-		if err == nil && len(bw) > 0 {
-			for _, e := range bw {
-				if b, err := json.Marshal(e); err == nil {
-					payload.Bandwidth = append(payload.Bandwidth, b)
-				}
+	if bw, err := pc.ebpfMgr.ListBandwidth(500); err == nil {
+		for _, e := range bw {
+			if b, err := json.Marshal(e); err == nil {
+				payload.Bandwidth = append(payload.Bandwidth, b)
 			}
 		}
 	}
+}
 
-	// Rule stats — BPF map hit counts for display in the UI
-	if pc.ebpfMgr != nil || pc.traceMgr != nil {
-		snap := &RuleStatsSnapshot{}
-		if pc.ebpfMgr != nil {
-			if bl, err := pc.ebpfMgr.ListBlocklist(0); err == nil {
-				snap.Blocklist = bl
-			}
-			if al, err := pc.ebpfMgr.ListAllowlist(0); err == nil {
-				snap.Allowlist = al
-			}
-			if pp, err := pc.ebpfMgr.ListPortPolicies(0); err == nil {
-				snap.PortPolicies = pp
-			}
-			if eg, err := pc.ebpfMgr.ListEgressBlocklist(0); err == nil {
-				snap.EgressBlocklist = eg
-			}
+// collectRuleStats reads the hit counts of the firewall lists and the trace
+// policies, each list ordered by its key.
+func (pc *PushClient) collectRuleStats() *RuleStatsSnapshot {
+	snap := &RuleStatsSnapshot{}
+	if pc.ebpfMgr != nil {
+		if bl, err := pc.ebpfMgr.ListBlocklist(0); err == nil {
+			snap.Blocklist = bl
 		}
-		if pc.traceMgr != nil {
-			for _, p := range pc.traceMgr.ListPolicies() {
-				snap.TracePolicies = append(snap.TracePolicies, tracePolicyHitEntry{
-					PolicyID: p.ID,
-					HitCount: p.HitCount,
-				})
-			}
+		if al, err := pc.ebpfMgr.ListAllowlist(0); err == nil {
+			snap.Allowlist = al
 		}
-		snap.sort()
-		payload.RuleStats = snap
-		if rules != nil {
-			payload.RuleStats = rules.filter(snap, time.Now())
+		if pp, err := pc.ebpfMgr.ListPortPolicies(0); err == nil {
+			snap.PortPolicies = pp
+		}
+		if eg, err := pc.ebpfMgr.ListEgressBlocklist(0); err == nil {
+			snap.EgressBlocklist = eg
 		}
 	}
+	if pc.traceMgr != nil {
+		for _, p := range pc.traceMgr.ListPolicies() {
+			snap.TracePolicies = append(snap.TracePolicies, tracePolicyHitEntry{
+				PolicyID: p.ID,
+				HitCount: p.HitCount,
+			})
+		}
+	}
+	snap.sort()
+	return snap
 }
 
 func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
