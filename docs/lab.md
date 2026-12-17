@@ -283,6 +283,9 @@ does not carry.
 - The agent, the generator, the fake control plane and the sampler share one vCPU, so
   the figures are higher than on a host where the control plane is remote and a second
   CPU takes the generator. Use them to compare two builds, not as absolute capacity.
+- CPU per event changes with the kernel and the vCPU count (the same agent costs more per
+  event on 5.15 than on 6.8, and on two vCPUs than on one), so compare builds on the
+  same kernel and profile only.
 - The mix is the demo's severity mix, not its processes. Real hosts have longer paths and
   more distinct file names than the generator's few.
 - The packet phases open a new flow for almost every packet, which is a flood and not
