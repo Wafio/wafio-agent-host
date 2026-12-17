@@ -115,7 +115,7 @@ func TestKernelExpiredRuleFallsThrough(t *testing.T) {
 	}
 }
 
-// IPv6 neighbour discovery passes a ::/0 block both ways — only with hop
+// IPv6 neighbour discovery passes a ::/0 block both ways: only with hop
 // limit 255 and only types 133-137.
 func TestKernelNeighbourDiscoveryPassesWildcard(t *testing.T) {
 	xdp, tc := packetPair(t)
@@ -160,7 +160,7 @@ func bootp(ethDst net.HardwareAddr, src, dst string, sport, dport uint16, op byt
 }
 
 // DHCP client traffic survives egress Deny All, a 0.0.0.0/0 egress block
-// and ingress Deny All — and nothing else rides on the exemption (xid, op,
+// and ingress Deny All, and nothing else rides on the exemption (xid, op,
 // chaddr and addressing are checked, servers expire).
 // Server replies are never tracked as inbound connections: TC would
 // otherwise pass the next request to that server as their reply, past the
@@ -344,7 +344,7 @@ func TestKernelPressureAllocatesForCompletedHandshake(t *testing.T) {
 	}
 }
 
-// AddPortPolicy reads expiry like the guard — a rule past
+// AddPortPolicy reads expiry like the guard: a rule past
 // expires_at empties its slot (never written permanent), a future
 // expires_at is honoured.
 func TestKernelAddPortPolicyHonoursExpiresAt(t *testing.T) {

@@ -295,8 +295,8 @@ func acceptedLoopback(t *testing.T, network string, port, clientPort uint16) (lo
 // whose remote side spoke first after the attach. An accepted connection (the
 // tuple's socket and a listener) verifies the entry, and the flow stays
 // inbound after the listener closes (an accepted session outlives its
-// listener). A listener without a connection for the tuple — what a reply
-// forged from a listening port finds — and a free port leave it host-opened
+// listener). A listener without a connection for the tuple (what a reply
+// forged from a listening port finds) and a free port leave it host-opened
 // (CONN_REPLY), even when that exact connection is accepted later.
 func TestKernelMidFlowInboundCheckedOnce(t *testing.T) {
 	for _, fam := range adoptFamilies {
@@ -418,8 +418,8 @@ func withTCPPayload(p []byte, n int, fixLen bool) []byte {
 	return q
 }
 
-// Only a bare reset — RST or RST|ACK, no data, not a fragment: the host's
-// answer to a SYN on a closed port, or the reset of a socket already gone —
+// Only a bare reset (RST or RST|ACK, no data, not a fragment: the host's
+// answer to a SYN on a closed port, or the reset of a socket already gone)
 // passes an unverified inbound entry without the check. A reset carrying data
 // (as TCP payload or past the IP length) or other flags gets the check like
 // any packet: no connection for the tuple → CONN_REPLY, dropped under egress

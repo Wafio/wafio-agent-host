@@ -3,7 +3,7 @@ package ebpf
 import "testing"
 
 // drainQueue is the destructive FIFO used by the push path: every event must be
-// delivered exactly once — no re-delivery on later ticks (duplicate counts on
+// delivered exactly once: no re-delivery on later ticks (duplicate counts on
 // the server), no silent aging-out under load (lost events).
 func TestDrainQueue_FIFO_OnceOnly(t *testing.T) {
 	q := newDrainQueue[int](8)
@@ -19,7 +19,7 @@ func TestDrainQueue_FIFO_OnceOnly(t *testing.T) {
 			t.Fatalf("FIFO order broken: got[%d]=%d", i, v)
 		}
 	}
-	// Second drain with nothing new must return nothing — no duplicates.
+	// Second drain with nothing new must return nothing: no duplicates.
 	if again := q.drain(10); len(again) != 0 {
 		t.Fatalf("second drain: want 0 (no dup), got %d (%v)", len(again), again)
 	}
@@ -56,7 +56,7 @@ func TestDrainQueue_CapDropsOldest(t *testing.T) {
 		q.push(i)
 	}
 	got := q.drain(10)
-	// Oldest events were dropped when the cap was hit — the newest survive.
+	// Oldest events were dropped when the cap was hit: the newest survive.
 	if len(got) != 4 {
 		t.Fatalf("want capped 4, got %d", len(got))
 	}

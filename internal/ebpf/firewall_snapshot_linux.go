@@ -22,7 +22,7 @@ type snapshotTable struct {
 // order a rollback removes what the failed apply added: maps that drop or
 // limit first, the allowlist last. The connection-tracking table is not
 // here: an apply never writes it, and restoring it deleted the flows
-// opened while the apply ran — a new SSH session among them. The geo tries
+// opened while the apply ran: a new SSH session among them. The geo tries
 // and mode record are not here either: the geo snapshot (captureGeoLocked)
 // restores them by diff, in an order that never unlists an allowed source.
 func (m *Manager) mutableFirewallMaps() []snapshotTable {
@@ -67,7 +67,7 @@ func (m *Manager) CaptureFirewallState() (*FirewallSnapshot, error) {
 // restoreWriteOrder is the order a rollback writes the captured entries
 // back in: what lets traffic in first (allowlist, port rules with allow
 // rules ahead), then what drops it, the switches (config, port-policy
-// config with its default deny) last — the forward apply's "rules first,
+// config with its default deny) last: the forward apply's "rules first,
 // switch last".
 var restoreWriteOrder = []string{
 	"allow4", "allow6", "port_policy",
@@ -80,7 +80,7 @@ var restoreWriteOrder = []string{
 // which one of them is missing: every captured entry is first written
 // over the live one (an update replaces a key in place) in restoreWriteOrder,
 // the geo snapshot is restored by diff, and only then are the keys the failed
-// apply added removed — table by table in mutableFirewallMaps order, so the
+// apply added removed: table by table in mutableFirewallMaps order, so the
 // allowlist shrinks last, and port rules that drop before the allow rules.
 func (m *Manager) RestoreFirewallState(snapshot *FirewallSnapshot) error {
 	m.mu.Lock()

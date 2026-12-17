@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  TraceManager Config (platform-independent)
-// ────────────────────────────────────────────────────────────────────────────
-
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
 	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
@@ -43,11 +39,9 @@ func (c TraceManagerConfig) ProtectedConfig() ProtectedProcessConfig {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Raw BPF Trace Event (matches struct wafio_event in wafio_trace.h)
-//  Total: 1440 bytes (1408 core + 8 signal + 8 exact process identity +
-//  8 identity flags); objects before the identity flags emit the first 1432.
-// ────────────────────────────────────────────────────────────────────────────
+// Raw BPF Trace Event (matches struct wafio_event in wafio_trace.h)
+// Total: 1440 bytes (1408 core + 8 signal + 8 exact process identity +
+// 8 identity flags); objects before the identity flags emit the first 1432.
 
 const TraceEventSize = 1432
 
@@ -57,7 +51,7 @@ const TraceEventSize = 1432
 const TraceEventSizeWithIdentity = 1440
 
 // traceProcProtected mirrors TRACE_PROC_PROTECTED: when the kernel produced
-// the event, the process was PID 1 or in trace_protected_tgids — the
+// the event, the process was PID 1 or in trace_protected_tgids: the
 // agent-verified protected set (host binary by inode, root, no loader
 // injection) or a child forked by such a process that has not exec'd since.
 const traceProcProtected uint32 = 1
@@ -104,7 +98,7 @@ type RawTraceEvent struct {
 	Args            [1024]byte
 	ParentComm      [16]byte // real_parent->comm (process lineage)
 	GrandparentComm [16]byte // real_parent->real_parent->comm
-	Action          uint32   // TRACE_ACTION_* — enforcement action taken
+	Action          uint32   // TRACE_ACTION_*: enforcement action taken
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
@@ -361,172 +355,55 @@ func buildDescription(e TraceEvent) string {
 			return fmt.Sprintf("Executed: %s %s", e.Filename, e.Args)
 		}
 		return fmt.Sprintf("Executed: %s", e.Filename)
-
 	case TraceOpen:
-		mode := "read"
-		if e.Flags&3 == 1 {
-			mode = "write"
-		} else if e.Flags&3 == 2 {
-			mode = "read/write"
-		}
-		if e.ActivityOutcome == "failure" {
-			return fmt.Sprintf("Open of %s failed: %s (%s)", e.Filename, openFailure(e.RetVal), mode)
-		}
-		return fmt.Sprintf("Opened %s (%s)", e.Filename, mode)
-
+		return describeOpen(e.Filename, e.Flags, e.ActivityOutcome, e.RetVal)
 	case TraceConnect:
-		if e.Addr != "" && e.Port > 0 {
-			proto := "TCP"
-			if e.Port == 53 {
-				proto = "DNS"
-			}
-			return fmt.Sprintf("%s connect to %s:%d", proto, e.Addr, e.Port)
-		}
-		return "Outbound connection"
-
+		return describeConnect(e.Addr, e.Port)
 	case TraceAccept:
 		return fmt.Sprintf("Accepted connection on fd %d", e.Detail)
-
 	case TraceClone:
 		return fmt.Sprintf("Forked child PID %d", e.Detail)
-
 	case TraceExit:
 		return fmt.Sprintf("Process exited (code=%d)", e.RetVal)
-
 	case TraceKill:
 		return fmt.Sprintf("Sent signal %d to PID %d", e.Detail, e.Flags)
-
 	case TraceUnlink:
 		return fmt.Sprintf("Deleted: %s", e.Filename)
-
 	case TraceRename:
 		return fmt.Sprintf("Renamed: %s → %s", e.Filename, e.Args)
-
 	case TraceChmod:
 		return fmt.Sprintf("Changed permissions of %s to %04o", e.Filename, e.Flags)
-
 	case TraceChown:
 		return fmt.Sprintf("Changed owner of %s to uid=%d", e.Filename, e.Detail)
-
 	case TraceSetuid:
 		return fmt.Sprintf("setuid(%d) requested", e.Detail)
-
 	case TraceSetgid:
 		return fmt.Sprintf("setgid(%d) requested", e.Detail)
-
 	case TracePtrace:
-		reqName := fmt.Sprintf("request=%d", e.Detail)
-		switch e.Detail {
-		case 0:
-			reqName = "PTRACE_TRACEME"
-		case 4:
-			reqName = "PTRACE_POKETEXT"
-		case 5:
-			reqName = "PTRACE_POKEDATA"
-		case 16:
-			reqName = "PTRACE_ATTACH"
-		case 0x4206:
-			reqName = "PTRACE_SEIZE"
-		}
-		return fmt.Sprintf("ptrace(%s) on PID %d", reqName, e.Flags)
-
+		return fmt.Sprintf("ptrace(%s) on PID %d", ptraceRequestName(e.Detail), e.Flags)
 	case TraceMount:
 		return fmt.Sprintf("Mounted %s on %s", e.Filename, e.Args)
-
 	case TraceUmount:
 		return fmt.Sprintf("Unmounted %s", e.Filename)
-
 	case TraceModuleLoad, TraceInitModule:
 		return fmt.Sprintf("Kernel module loaded (fd=%d, params=%s)", e.Detail, e.Args)
-
 	case TraceMprotect:
-		protStr := ""
-		if e.Flags&1 != 0 {
-			protStr += "R"
-		}
-		if e.Flags&2 != 0 {
-			protStr += "W"
-		}
-		if e.Flags&4 != 0 {
-			protStr += "X"
-		}
-		return fmt.Sprintf("mprotect(%s) — %s", protStr, func() string {
-			if e.Flags&6 == 6 {
-				return "W^X violation (JIT runtimes do this; shellcode indicator otherwise)"
-			}
-			return "memory made executable"
-		}())
-
+		return describeMprotect(e.Flags)
 	case TraceBind:
 		if e.Addr != "" && e.Port > 0 {
 			return fmt.Sprintf("Bound to %s:%d", e.Addr, e.Port)
 		}
 		return fmt.Sprintf("Bound port %d", e.Port)
-
 	case TraceSocket:
-		domainStr := fmt.Sprintf("domain=%d", e.AddrFamily)
-		switch e.AddrFamily {
-		case 1:
-			domainStr = "AF_UNIX"
-		case 2:
-			domainStr = "AF_INET"
-		case 10:
-			domainStr = "AF_INET6"
-		case 16:
-			domainStr = "AF_NETLINK"
-		case 33:
-			domainStr = "AF_RXRPC"
-		}
-		typeStr := fmt.Sprintf("type=%d", e.Detail&0xff)
-		switch e.Detail & 0xff {
-		case 1:
-			typeStr = "SOCK_STREAM"
-		case 2:
-			typeStr = "SOCK_DGRAM"
-		case 3:
-			typeStr = "SOCK_RAW"
-		}
-		if e.Detail&0xff == 3 && e.Flags == 50 {
-			return fmt.Sprintf("Socket creation requested (%s, %s, IPPROTO_ESP=50)", domainStr, typeStr)
-		}
-		return fmt.Sprintf("Socket creation requested (%s, %s)", domainStr, typeStr)
-
+		return describeSocket(e.AddrFamily, e.Detail, e.Flags)
 	case TraceListen:
 		return fmt.Sprintf("Listening on fd %d (backlog=%d)", e.Detail, e.Flags)
-
 	case TraceDup:
-		fdName := fmt.Sprintf("fd %d", e.Flags)
-		switch e.Flags {
-		case 0:
-			fdName = "stdin"
-		case 1:
-			fdName = "stdout"
-		case 2:
-			fdName = "stderr"
-		}
-		return fmt.Sprintf("Duplicated fd %d → %s", e.Detail, fdName)
-
+		return fmt.Sprintf("Duplicated fd %d → %s", e.Detail, dupTargetName(e.Flags))
 	case TracePipe:
 		return "Pipe created"
-
 	case TracePrctl:
-		optName := fmt.Sprintf("option=%d", e.Detail)
-		switch e.Detail {
-		case 4:
-			optName = "PR_SET_DUMPABLE"
-		case 15:
-			optName = "PR_SET_NAME"
-		case 22:
-			optName = "PR_SET_SECCOMP"
-		case 24:
-			optName = "PR_CAPBSET_DROP"
-		case 38:
-			optName = "PR_SET_NO_NEW_PRIVS"
-		case 47:
-			optName = "PR_CAP_AMBIENT"
-		}
-		return fmt.Sprintf("prctl(%s)", optName)
-
+		return fmt.Sprintf("prctl(%s)", prctlOptionName(e.Detail))
 	case TraceMemfd:
 		return fmt.Sprintf("memfd_create(%s) requested", e.Filename)
 	}
@@ -534,9 +411,132 @@ func buildDescription(e TraceEvent) string {
 	return TraceEventTypes[e.EventType].Description
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Config Types (API)
-// ────────────────────────────────────────────────────────────────────────────
+func describeOpen(filename string, flags uint32, outcome string, retVal int64) string {
+	mode := "read"
+	if flags&3 == 1 {
+		mode = "write"
+	} else if flags&3 == 2 {
+		mode = "read/write"
+	}
+	if outcome == "failure" {
+		return fmt.Sprintf("Open of %s failed: %s (%s)", filename, openFailure(retVal), mode)
+	}
+	return fmt.Sprintf("Opened %s (%s)", filename, mode)
+}
+
+func describeConnect(addr string, port uint16) string {
+	if addr != "" && port > 0 {
+		proto := "TCP"
+		if port == 53 {
+			proto = "DNS"
+		}
+		return fmt.Sprintf("%s connect to %s:%d", proto, addr, port)
+	}
+	return "Outbound connection"
+}
+
+func ptraceRequestName(request uint32) string {
+	switch request {
+	case 0:
+		return "PTRACE_TRACEME"
+	case 4:
+		return "PTRACE_POKETEXT"
+	case 5:
+		return "PTRACE_POKEDATA"
+	case 16:
+		return "PTRACE_ATTACH"
+	case 0x4206:
+		return "PTRACE_SEIZE"
+	}
+	return fmt.Sprintf("request=%d", request)
+}
+
+func describeMprotect(prot uint32) string {
+	perms := ""
+	if prot&1 != 0 {
+		perms += "R"
+	}
+	if prot&2 != 0 {
+		perms += "W"
+	}
+	if prot&4 != 0 {
+		perms += "X"
+	}
+	if prot&6 == 6 {
+		return fmt.Sprintf("mprotect(%s) — W^X violation (JIT runtimes do this; shellcode indicator otherwise)", perms)
+	}
+	return fmt.Sprintf("mprotect(%s) — memory made executable", perms)
+}
+
+// The socket type is the low byte of Detail (SOCK_NONBLOCK and SOCK_CLOEXEC sit
+// above it); Flags holds the protocol.
+func describeSocket(addrFamily uint16, detail, flags uint32) string {
+	domain := socketDomainName(addrFamily)
+	sockType := detail & 0xff
+	typeName := socketTypeName(sockType)
+	if sockType == 3 && flags == 50 {
+		return fmt.Sprintf("Socket creation requested (%s, %s, IPPROTO_ESP=50)", domain, typeName)
+	}
+	return fmt.Sprintf("Socket creation requested (%s, %s)", domain, typeName)
+}
+
+func socketDomainName(family uint16) string {
+	switch family {
+	case 1:
+		return "AF_UNIX"
+	case 2:
+		return "AF_INET"
+	case 10:
+		return "AF_INET6"
+	case 16:
+		return "AF_NETLINK"
+	case 33:
+		return "AF_RXRPC"
+	}
+	return fmt.Sprintf("domain=%d", family)
+}
+
+func socketTypeName(sockType uint32) string {
+	switch sockType {
+	case 1:
+		return "SOCK_STREAM"
+	case 2:
+		return "SOCK_DGRAM"
+	case 3:
+		return "SOCK_RAW"
+	}
+	return fmt.Sprintf("type=%d", sockType)
+}
+
+func dupTargetName(fd uint32) string {
+	switch fd {
+	case 0:
+		return "stdin"
+	case 1:
+		return "stdout"
+	case 2:
+		return "stderr"
+	}
+	return fmt.Sprintf("fd %d", fd)
+}
+
+func prctlOptionName(option uint32) string {
+	switch option {
+	case 4:
+		return "PR_SET_DUMPABLE"
+	case 15:
+		return "PR_SET_NAME"
+	case 22:
+		return "PR_SET_SECCOMP"
+	case 24:
+		return "PR_CAPBSET_DROP"
+	case 38:
+		return "PR_SET_NO_NEW_PRIVS"
+	case 47:
+		return "PR_CAP_AMBIENT"
+	}
+	return fmt.Sprintf("option=%d", option)
+}
 
 // BPF-level config (matches struct trace_config)
 type TraceConfigBPF struct {
@@ -601,10 +601,6 @@ func TraceConfigFromBPF(bpf TraceConfigBPF) TraceConfigAPI {
 	return api
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Statistics (API)
-// ────────────────────────────────────────────────────────────────────────────
-
 type TraceStats struct {
 	KernelEventsDropped uint64 `json:"kernel_events_dropped"`
 	// EventsShed: per event name, low-severity events the kernel shed to
@@ -618,10 +614,6 @@ type TraceStats struct {
 	BufferTotal uint64            `json:"buffer_total"` // ring buffer size
 	UptimeMs    int64             `json:"uptime_ms"`
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Status (API)
-// ────────────────────────────────────────────────────────────────────────────
 
 type TraceStatus struct {
 	EnforcementDropped     uint64            `json:"enforcement_dropped"`
@@ -714,7 +706,7 @@ type TraceStatus struct {
 	// ForwardFiltered* count the events not sent since the agent started
 	// because the control plane would discard them: a suppress rule matched
 	// (Suppressed), or ingest would neither store nor correlate them
-	// (Unstored). Not loss — the rule hits they carry are reported.
+	// (Unstored). Not loss: the rule hits they carry are reported.
 	ForwardFilter             string `json:"forward_filter,omitempty"`
 	ForwardFilterDigest       string `json:"forward_filter_digest,omitempty"`
 	ForwardFilteredSuppressed uint64 `json:"forward_filtered_suppressed"`
@@ -736,10 +728,6 @@ type TraceStatus struct {
 	OpenResultKnown   uint64 `json:"open_result_known"`
 	OpenResultUnknown uint64 `json:"open_result_unknown"`
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Policy (API)
-// ────────────────────────────────────────────────────────────────────────────
 
 // ActionPriority returns the ordering used to pick the "best" matching policy
 // action when multiple policies fire on the same event: kill trumps alert
@@ -781,10 +769,6 @@ type TraceEnforceRuleBPF struct {
 	PolicyID    uint32
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Log Entry (audit trail)
-// ────────────────────────────────────────────────────────────────────────────
-
 type EnforcementLogEntry struct {
 	Timestamp     string     `json:"timestamp"`
 	PolicyID      uint32     `json:"policy_id"`
@@ -795,7 +779,7 @@ type EnforcementLogEntry struct {
 	Mode          string     `json:"mode"`                     // "kernel" | "userspace"
 	Event         TraceEvent `json:"event"`
 
-	// MITRE ATT&CK attribution — copied off the matching policy at log time.
+	// MITRE ATT&CK attribution: copied off the matching policy at log time.
 	// Stored on every entry (denormalized) so downstream SIEM ingestion does
 	// not need to round-trip back to the policy store. `omitempty` keeps the
 	// wire format compatible with old servers that don't know these fields.

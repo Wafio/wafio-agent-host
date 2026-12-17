@@ -52,8 +52,8 @@ const (
 // geoSubnets lists the subnets of the interface XDP is attached to.
 type geoSubnets func() ([]netip.Prefix, error)
 
-// geoPlan is the geo part of a desired state, resolved — ranges loaded from
-// the dataset and checked against the tries' capacity — before any map is
+// geoPlan is the geo part of a desired state, resolved (ranges loaded from
+// the dataset and checked against the tries' capacity) before any map is
 // written.
 type geoPlan struct {
 	apply    bool     // false: the state says nothing about geo
@@ -151,11 +151,11 @@ func planGeo(s *ebpfDesiredState, env firewallEnv, src geoRangeResolver) geoPlan
 //
 //   - kept: a degraded allow plan writes nothing, or a write that failed
 //     half-way was rolled back (RestoreGeo: by diff, the mode record
-//     included, and the reactive country map) — the previous geo state is
+//     included, and the reactive country map): the previous geo state is
 //     enforced;
 //   - ranges_cleared: a degraded block plan (block → block too) still
-//     leaves allow mode — a mode the operator switched away from never
-//     stays live — with the reactive country map only and the ranges
+//     leaves allow mode (a mode the operator switched away from never
+//     stays live) with the reactive country map only and the ranges
 //     cleared;
 //   - mixed: the rollback of a failed write failed as well.
 //
@@ -222,8 +222,8 @@ func commitGeo(dp geoDataplane, plan geoPlan, subnets geoSubnets) (mixed bool, e
 //
 //   - allow mode: the XDP interface's subnets first (private UDP sources), then
 //     the allowed ranges and the mode switch (ApplyGeoRanges orders the
-//     writes), then the reactive country map — which only block mode reads
-//     — empties, so a blocked country stays blocked until allow is live;
+//     writes), then the reactive country map, which only block mode reads,
+//     empties, so a blocked country stays blocked until allow is live;
 //   - block mode: the reactive map, then the blocked ranges (the mode
 //     switches to block first);
 //   - geo off: the reactive map empties and the ranges go, mode block, so a

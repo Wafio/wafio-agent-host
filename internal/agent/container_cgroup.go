@@ -56,7 +56,7 @@ func parseCgroupV2Path(content string) string {
 // container: the shallowest component of the init process's cgroup path
 // that contains the full container ID. Without such a component there is no
 // ancestry root (""): the init process's own cgroup ID still maps, but
-// nothing below or beside it — otherwise a privileged container that moved
+// nothing below or beside it, otherwise a privileged container that moved
 // its init into a broad host cgroup would claim every host process there.
 func containerCgroupRoot(initPath, containerID string) string {
 	if initPath == "" || initPath == "/" || !strings.HasPrefix(initPath, "/") ||

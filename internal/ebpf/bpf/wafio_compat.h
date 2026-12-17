@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * wafio_compat.h — UAPI constants not exported via kernel BTF (vmlinux.h).
+ * wafio_compat.h: UAPI constants not exported via kernel BTF (vmlinux.h).
  *
  * vmlinux.h contains all kernel struct/enum *types* but does not include
  * preprocessor constants from UAPI headers.  Define the small set we need here.
@@ -26,10 +26,10 @@
 #define AF_INET6   10
 #define AF_UNIX    1
 #define AF_NETLINK 16
-#define AF_RXRPC   33  /* RxRPC socket — used by Dirty Frag LPE exploit (CVE-2026-43284) */
+#define AF_RXRPC   33  /* RxRPC socket: used by Dirty Frag LPE exploit (CVE-2026-43284) */
 
 /* IP protocols (linux/in.h) */
-#define IPPROTO_ESP 50 /* Encapsulating Security Payload — used by xfrm/Dirty Frag exploit */
+#define IPPROTO_ESP 50 /* Encapsulating Security Payload: used by xfrm/Dirty Frag exploit */
 
 /* Socket types (linux/net.h) */
 #define SOCK_RAW  3

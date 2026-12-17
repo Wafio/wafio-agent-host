@@ -1,9 +1,5 @@
 package ebpf
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Tracepoint definitions — program section → tracepoint path
-// ────────────────────────────────────────────────────────────────────────────
-
 // traceProbe maps a program of wafio_trace.o to its tracepoint. Portable (no
 // build tag) so TestTraceProbesMatchObjectSource can check it against the C
 // source on any host.

@@ -11,9 +11,9 @@ import (
 
 // Local-API firewall writes run the same lockout guard as the gRPC
 // desired-state path and the control plane (ValidateHostFirewall): it
-// judges the whole state the write would produce — live config, port-policy
+// judges the whole state the write would produce (live config, port-policy
 // config and rules, allowlist and live wildcard blocks, with the change
-// applied — plus the host's SSH listeners and dataplane capabilities. A write
+// applied), plus the host's SSH listeners and dataplane capabilities. A write
 // that would lock the host out is refused before it touches a map.
 
 // localPortPolicyScan bounds the rule read; it matches the desired-state
@@ -356,7 +356,7 @@ type portPolicyReplacer interface {
 
 // ReplacePortPolicies makes the port policy table equal to desired without a
 // window in which a rule that stays is missing. Removing every rule
-// and adding the new set back — what the push used to do — left the default
+// and adding the new set back (what the push used to do) left the default
 // deny on with no allow rules for the length of the swap, so a new SYN to an
 // allowed port, or an established session that no conntrack entry covers,
 // was dropped mid-push. Here:

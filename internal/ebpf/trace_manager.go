@@ -24,10 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  BPF Map Names (must match SEC(".maps") in wafio_trace.c)
-// ────────────────────────────────────────────────────────────────────────────
-
+// Map names. They must match the SEC(".maps") names in wafio_trace.c.
 const (
 	traceMapConfig    = "trace_config_map"
 	traceMapStats     = "trace_stats"
@@ -44,10 +41,8 @@ const (
 	traceMapProtectedBudget = "trace_protected_budget"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  TraceManager — lifecycle controller for runtime security tracing
-// ────────────────────────────────────────────────────────────────────────────
-
+// TraceManager loads the trace BPF object, attaches its probes and reads its
+// rings.
 type TraceManager struct {
 	mu sync.RWMutex
 
@@ -55,10 +50,8 @@ type TraceManager struct {
 	cfg         TraceManagerConfig
 	log         *log.Logger
 
-	// BPF objects
 	coll *ebpf.Collection
 
-	// map references
 	eventsMap      *ebpf.Map
 	configMap      *ebpf.Map
 	statsMap       *ebpf.Map
@@ -103,7 +96,6 @@ type TraceManager struct {
 	// pidfdOK: pidfd_open + pidfd_send_signal usable → immediate verified kill.
 	pidfdOK bool
 
-	// attached links
 	links         []link.Link
 	linkNames     []string
 	probeFailures map[string]string
@@ -111,7 +103,6 @@ type TraceManager struct {
 	// maintenance probes the object lacks (not expected, not failures).
 	probesAbsent int
 
-	// ringbuf reader
 	reader *ringbuf.Reader
 
 	// Kill-candidate priority ring (trace_priority_linux.go); unset with
@@ -173,10 +164,8 @@ type TraceManager struct {
 	// server-side hit counts) and, past 500 ev/s, silently aged out unsent.
 	events *traceEventStore
 
-	// boot time offset
 	bootTimeOffset time.Duration
 
-	// counters
 	totalEvents   atomic.Uint64
 	droppedEvents atomic.Uint64
 	// Trace events in telemetry batches the agent discarded unconfirmed
@@ -185,10 +174,8 @@ type TraceManager struct {
 	deliveryLost [traceClassCount]atomic.Uint64
 	lossHistory  traceLossHistory
 
-	// enforcement
 	policyEngine *PolicyEngine
 
-	// state
 	running   bool
 	startedAt time.Time
 	cancel    context.CancelFunc
@@ -209,10 +196,6 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Lifecycle: Start / Stop / Status
-// ────────────────────────────────────────────────────────────────────────────
-
 func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -221,23 +204,81 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 		return fmt.Errorf("trace manager already running")
 	}
 
-	tm.eventPrefix = rand.Text()
-	if bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil && len(strings.TrimSpace(string(bootID))) > 0 {
-		tm.eventPrefix = strings.TrimSpace(string(bootID))
+	tm.eventPrefix = eventIDPrefix()
+	if err := tm.setBootTimeOffset(); err != nil {
+		return err
 	}
 
-	// Compute boot-time offset for wall-clock conversion
+	coll, kprobeSyms, droppedReason, err := tm.loadCollection()
+	if err != nil {
+		return err
+	}
+	tm.coll = coll
+
+	if err := tm.bindMaps(coll); err != nil {
+		return err
+	}
+	tm.syncProtectedBeforeAttach()
+	tm.pidfdOK = pidfdSupported()
+	tm.wireKernelEnforcement(coll)
+	tm.writeStartConfig()
+
+	if err := tm.attachProbes(coll, kprobeSyms, droppedReason); err != nil {
+		return err
+	}
+
+	reader, err := ringbuf.NewReader(tm.eventsMap)
+	if err != nil {
+		tm.closeLinks()
+		coll.Close()
+		return fmt.Errorf("create ringbuf reader: %w", err)
+	}
+	tm.reader = reader
+
+	// After every probe (an open held for its result needs its exit probe) and
+	// after the last step that can return an error, so a failed Start never
+	// reports open results.
+	tm.openCtlMap = coll.Maps[traceMapOpenCtl]
+	tm.openStatsMap = coll.Maps[traceMapOpenStats]
+	tm.openPendingMap = coll.Maps[traceMapOpenPending]
+	tm.armOpenResult()
+
+	// BPF-LSM denial, before the first kill-route write fills its tables.
+	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
+
+	tm.startPriorityRing(coll)
+	tm.logProtectedSelfCheck()
+	tm.startLoops(ctx)
+	return nil
+}
+
+// eventIDPrefix is the boot ID, so event IDs stay unique across restarts of
+// the agent in one boot; a random value when the kernel gives none.
+func eventIDPrefix() string {
+	if bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil && len(strings.TrimSpace(string(bootID))) > 0 {
+		return strings.TrimSpace(string(bootID))
+	}
+	return rand.Text()
+}
+
+// setBootTimeOffset computes the offset that turns the kernel's monotonic
+// timestamps into wall-clock time.
+func (tm *TraceManager) setBootTimeOffset() error {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		return fmt.Errorf("clock_gettime: %w", err)
 	}
 	monoNow := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)*time.Nanosecond
 	tm.bootTimeOffset = time.Duration(time.Now().UnixNano()) - monoNow
+	return nil
+}
 
-	// Load BPF object file
+// loadCollection loads the trace BPF object. It returns the kprobe twins in
+// use (probe name to symbol) and why each probe that did not load was dropped.
+func (tm *TraceManager) loadCollection() (*ebpf.Collection, map[string]string, map[string]string, error) {
 	spec, err := ebpf.LoadCollectionSpec(tm.cfg.ObjectPath)
 	if err != nil {
-		return fmt.Errorf("load trace BPF object %s: %w", tm.cfg.ObjectPath, err)
+		return nil, nil, nil, fmt.Errorf("load trace BPF object %s: %w", tm.cfg.ObjectPath, err)
 	}
 
 	// The ring and the open-result map are sized before the load, from the
@@ -256,16 +297,20 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	coll, dropped, err := createDroppingOptional(spec.Programs, optional,
 		func() (*ebpf.Collection, error) { return ebpf.NewCollection(spec) })
 	if err != nil {
-		return fmt.Errorf("create trace BPF collection: %w", err)
+		return nil, nil, nil, fmt.Errorf("create trace BPF collection: %w", err)
 	}
 	droppedReason := make(map[string]string, len(dropped))
 	for name, why := range dropped {
 		droppedReason[name] = fmt.Sprintf("rejected at load, object loaded without it: %v", why)
 		tm.log.Printf("trace program %s not loaded: %v", name, why)
 	}
-	tm.coll = coll
+	return coll, kprobeSyms, droppedReason, nil
+}
 
-	// Get map references
+// bindMaps keeps the maps of the loaded object and resets the protected-set
+// state of a new run. The events map is required; the others are optional
+// and older objects lack them. It closes coll when the events map is missing.
+func (tm *TraceManager) bindMaps(coll *ebpf.Collection) error {
 	tm.eventsMap = coll.Maps[traceMapEvents]
 	if tm.eventsMap == nil {
 		coll.Close()
@@ -294,36 +339,45 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	if !tm.execKeep {
 		tm.log.Printf("trace object has no %s: the kernel keeps no protected entry across exec and children of protected processes are not inherited", traceMapProtectedImages)
 	}
-	// Also before any probe attaches: the protected processes already running
-	// (sshd, sshd-session, systemd, ...), so the first events after attach — a
-	// login that starts while the agent restarts — are exe_verified like any
-	// later one instead of unverified look-alikes. The fork-insert budget is
-	// set here too, so a child a protected process forks right after attach (a
-	// new SSH session) is inserted; sched_process_exec and _exit attach before
-	// _fork (traceProbes), so no inherited entry outlives an exec into another
-	// image. The sync also fills trace_protected_images, which the exec program
-	// reads, before any probe attaches. The sync after attach
-	// (runProtectedSelfCheck) adds the processes that started in between.
-	if tm.protectedMap != nil {
-		if _, err := tm.syncProtectedTGIDs(); err != nil {
-			tm.log.Printf("protected-process scan before attach failed: %v (the scan after attach still runs)", err)
-		}
+	return nil
+}
+
+// syncProtectedBeforeAttach marks the protected processes already running
+// (sshd, sshd-session, systemd, ...) before any probe attaches, so the first
+// events after attach, a login that starts while the agent restarts, are
+// exe_verified like any later one instead of unverified look-alikes. It also
+// sets the fork-insert budget, so a child a protected process forks right
+// after attach (a new SSH session) is inserted: sched_process_exec and _exit
+// attach before _fork (traceProbes), so no inherited entry outlives an exec
+// into another image. The sync fills trace_protected_images, which the exec
+// program reads. The sync after attach (runProtectedSelfCheck) adds the
+// processes that started in between.
+func (tm *TraceManager) syncProtectedBeforeAttach() {
+	if tm.protectedMap == nil {
+		return
 	}
-	tm.pidfdOK = pidfdSupported()
+	if _, err := tm.syncProtectedTGIDs(); err != nil {
+		tm.log.Printf("protected-process scan before attach failed: %v (the scan after attach still runs)", err)
+	}
+}
+
+// wireKernelEnforcement hands the policy engine the callbacks that write the
+// enforcement map, unless the object cannot enforce on its own.
+func (tm *TraceManager) wireKernelEnforcement(coll *ebpf.Collection) {
 	if coll.Maps["trace_scratch"] == nil {
 		tm.enforceMap = nil
 		tm.log.Printf("kernel enforcement unavailable: trace object lacks independent enforcement ABI")
 	}
-
-	// Wire up kernel enforcement callbacks
 	if tm.enforceMap != nil {
 		tm.policyEngine.SetKernelCallbacks(tm.pushKernelRule, tm.removeKernelRule)
 		tm.log.Printf("enforcement map loaded — kernel-side enforcement available")
 	} else {
 		tm.log.Printf("warning: enforcement map not found — kernel-side enforcement unavailable")
 	}
+}
 
-	// Set default config: enable all probes, filter own PID
+// writeStartConfig writes the default config: every probe on, own PID filtered.
+func (tm *TraceManager) writeStartConfig() {
 	defaultCfg := TraceConfigAPI{
 		Enabled:     true,
 		EventTypes:  nil, // all
@@ -336,8 +390,12 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 			tm.log.Printf("warning: failed to write default trace config: %v", err)
 		}
 	}
+}
 
-	// Attach tracepoints
+// attachProbes attaches every trace probe, as a kprobe twin where one was
+// chosen. A probe that fails is recorded and skipped; Start fails, closing
+// coll, only when none attached.
+func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedReason map[string]string) error {
 	tm.probeFailures = make(map[string]string)
 	tm.probesAbsent = 0
 	tm.kprobeNames = nil
@@ -390,30 +448,13 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	if len(tm.kprobeNames) > 0 {
 		tm.log.Printf("%d user-string syscall hooks attached as kprobes (this kernel's syscall tracepoints copy user memory): %v", len(tm.kprobeNames), tm.kprobeNames)
 	}
+	return nil
+}
 
-	// Start ringbuf reader
-	reader, err := ringbuf.NewReader(tm.eventsMap)
-	if err != nil {
-		tm.closeLinks()
-		coll.Close()
-		return fmt.Errorf("create ringbuf reader: %w", err)
-	}
-	tm.reader = reader
-
-	// After every probe (an open held for its result needs its exit probe) and
-	// after the last step that can return an error, so a failed Start never
-	// reports open results.
-	tm.openCtlMap = coll.Maps[traceMapOpenCtl]
-	tm.openStatsMap = coll.Maps[traceMapOpenStats]
-	tm.openPendingMap = coll.Maps[traceMapOpenPending]
-	tm.armOpenResult()
-
-	// BPF-LSM denial, before the first kill-route write fills its tables.
-	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
-
-	// Kill-candidate priority ring: read by its own goroutine, so a
-	// backlog on the shared ring never delays a kill candidate. Routes follow
-	// the policy set from here on.
+// startPriorityRing sets up the kill-candidate priority ring: read by its own
+// goroutine, so a backlog on the shared ring never delays a kill candidate.
+// Routes follow the policy set from here on.
+func (tm *TraceManager) startPriorityRing(coll *ebpf.Collection) {
 	tm.priorityStatsMap = coll.Maps[traceMapPriorityStats]
 	tm.shedStatsMap = coll.Maps[traceMapShedStats]
 	tm.priorityReader = nil
@@ -445,10 +486,12 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 		// the same policy sync (writeKillRoutes skips the absent maps).
 		tm.policyEngine.SetKillCandidateRouting(tm.writeKillRoutes)
 	}
+}
 
-	// Protected-process set: the effective configuration, then the
-	// first kernel-map sync as a self-check line deploy verification greps
-	// for. Runs before protectedRefreshLoop starts (it owns that state).
+// logProtectedSelfCheck logs the effective protected-process configuration,
+// then the first kernel-map sync as a self-check line deploy verification
+// greps for. It runs before protectedRefreshLoop starts, which owns that state.
+func (tm *TraceManager) logProtectedSelfCheck() {
 	tm.log.Printf("protected-process set: %s", tm.protected.Summary())
 	tm.protected.refreshExeLeads(tm.proc()) // the warning below names a symlink by the file it leads to
 	if w := tm.protected.RiskyWarning(); w != "" {
@@ -464,7 +507,10 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 			tm.log.Print(line)
 		}
 	}
+}
 
+// startLoops marks the manager running and starts its goroutines.
+func (tm *TraceManager) startLoops(ctx context.Context) {
 	childCtx, cancel := context.WithCancel(ctx)
 	tm.cancel = cancel
 	tm.running = true
@@ -486,8 +532,6 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 		tm.wg.Add(1)
 		go tm.protectedRefreshLoop(childCtx.Done())
 	}
-
-	return nil
 }
 
 func (tm *TraceManager) Stop() error {
@@ -538,10 +582,6 @@ func (tm *TraceManager) IsRunning() bool {
 	return tm.running
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Ring Buffer Reader Loop
-// ────────────────────────────────────────────────────────────────────────────
-
 // ringbufLoop reads one trace ring: the shared trace_events ring, or the
 // kill-candidate priority ring in its own goroutine.
 func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader) {
@@ -580,11 +620,11 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		if evt.Action != ActionMonitor {
 			tm.policyEngine.RecordKernelEnforcement(evt)
 		}
-		// Not already enforced by the kernel — check userspace policies.
+		// Not already enforced by the kernel: check userspace policies.
 		// Userspace kill: protected-process guard, then an immediate
 		// identity-verified pidfd SIGKILL, else a deferred kernel request; the
 		// outcome lands in the enforcement log. Simulate never delivers a
-		// signal — it's a dry run (trace_userspace_action.go).
+		// signal: it's a dry run (trace_userspace_action.go).
 		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
 		// Kill chains of the control plane's correlation rules.
 		tm.correlate(&evt)
@@ -595,12 +635,8 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Event Queries
-// ────────────────────────────────────────────────────────────────────────────
-
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first — exactly-once delivery for the push loop. Snapshot/query
+// oldest first: exactly-once delivery for the push loop. Snapshot/query
 // readers use the non-destructive ring (FilterRecentEvents).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)
@@ -622,10 +658,6 @@ func (tm *TraceManager) TelemetryUrgent() bool {
 func (tm *TraceManager) FilterRecentEvents(category string, minSeverity uint32, limit int) []TraceEvent {
 	return tm.events.filter(category, minSeverity, limit)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Config Read/Write
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) GetConfig() (*TraceConfigAPI, error) {
 	tm.mu.RLock()
@@ -678,10 +710,6 @@ func (tm *TraceManager) writeConfig(bpfCfg TraceConfigBPF) error {
 	binary.LittleEndian.PutUint32(val[16:20], bpfCfg.AgentPid)
 	return tm.configMap.Update(key, val, ebpf.UpdateAny)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Statistics
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) GetStats() (*TraceStats, error) {
 	tm.mu.RLock()
@@ -738,10 +766,6 @@ func (tm *TraceManager) GetStats() (*TraceStats, error) {
 	return stats, nil
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement: BPF Map Operations
-// ────────────────────────────────────────────────────────────────────────────
-
 func (tm *TraceManager) pushKernelRule(eventType uint32, rule TraceEnforceRuleBPF) error {
 	if tm.enforceMap == nil {
 		return fmt.Errorf("enforcement map not available")
@@ -764,10 +788,6 @@ func (tm *TraceManager) removeKernelRule(eventType uint32) error {
 	}
 	return nil
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement: Policy CRUD (delegates to PolicyEngine)
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, error) {
 	return tm.policyEngine.AddPolicy(p)
@@ -824,10 +844,6 @@ func (tm *TraceManager) noteMissingProgram(probe traceProbe, droppedReason map[s
 	tm.probeFailures[probe.name] = reason
 	tm.log.Printf("trace program %q not available (%s), skipping", probe.funcName, reason)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Status
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) Status() TraceStatus {
 	tm.mu.RLock()

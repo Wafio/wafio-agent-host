@@ -19,7 +19,7 @@ import (
 
 // Control-plane pass-through: before every dial the host agent hands
 // the resolved control-plane address:port to the dataplane, which then never
-// cuts that connection — egress Deny All, egress/ingress blocklists and the
+// cuts that connection: egress Deny All, egress/ingress blocklists and the
 // ingress default deny included (inbound only for replies of the agent's own
 // flow).
 

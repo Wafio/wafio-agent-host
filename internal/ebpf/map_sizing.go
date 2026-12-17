@@ -310,10 +310,6 @@ func (s MapSizes) EstimatedBytes() uint64 {
 	return total
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Status: how full each sized map is
-// ────────────────────────────────────────────────────────────────────────────
-
 // MapSizing is the map_sizing key of the firewall status (ebpf_status) and the
 // trace status (trace_status): the scale the maps were sized with and how full
 // each one is, so an operator sees when to raise the size.

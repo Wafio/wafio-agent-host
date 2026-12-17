@@ -1,24 +1,11 @@
 package agent
 
-// ebpf_grpc_stream.go — eBPF agent gRPC stream client.
-//
-// Mirrors grpc_stream.go but for the eBPF/runtime-security agent rather than
-// the WAF agent. Key differences:
-//
-//   • BundleUpdate applies host firewall and runtime security snapshots.
-//   • Telemetry (metrics, events, trace, connections, …) is sent every 1 s
-//     (fast path) and 3 s (slow path) as CommandAck messages with
-//     command_id = "ebpf:telemetry". The server-side Stream() handler routes
-//     these to application.HostTelemetryIngest for storage.
-//
-// This approach reuses the existing proto without schema changes:
-//   CommandAck.command_id = "ebpf:telemetry"
-//   CommandAck.ok        = true
-//   CommandAck.error     = <JSON-encoded PushPayload>   ← data, not an error
+// gRPC stream client of the host agent. It applies host firewall and runtime
+// security bundles and sends telemetry as CommandAck "ebpf:telemetry:v2" (see
+// sendEBPFTelemetry and telemetryAck for the payload and gzip rules).
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -27,10 +14,7 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
@@ -40,10 +24,6 @@ import (
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
 )
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Global state
-// ──────────────────────────────────────────────────────────────────────────────
 
 type ebpfGRPCStreamConfig struct {
 	serverAddr string
@@ -134,10 +114,6 @@ func SetEBPFPushClientRef(pc *PushClient) {
 	ebpfGRPCPushRef = pc
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Public API
-// ──────────────────────────────────────────────────────────────────────────────
-
 // EnableEBPFGRPCStream arms the eBPF agent to maintain a persistent mTLS gRPC
 // connection to the control plane for streaming telemetry. Must be called
 // before StartEBPFGRPCStreamIfConfigured.
@@ -207,10 +183,6 @@ func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
 	}()
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Internal reconnect loop
-// ──────────────────────────────────────────────────────────────────────────────
-
 // WaitEBPFGRPCStream waits, at most d, until the stream started by
 // StartEBPFGRPCStreamIfConfigured has ended after its context did, which is
 // after its last telemetry batch. Without a stream it returns at once.
@@ -251,24 +223,13 @@ func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 }
 
 func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) error {
-	cert, err := tls.X509KeyPair(cfg.certPEM, cfg.keyPEM)
+	creds, err := ebpfStreamCredentials(cfg)
 	if err != nil {
-		return fmt.Errorf("load client keypair: %w", err)
+		return err
 	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(cfg.caPEM) {
-		return errors.New("append CA: invalid PEM")
-	}
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      caPool,
-		MinVersion:   tls.VersionTLS12,
-		ServerName:   cfg.serverName,
-	}
-	creds := grpccreds.NewTLS(tlsCfg)
 
 	// The dataplane must know the control plane before the stream
-	// exists, so egress Deny All or a blocklist can never cut it — and the
+	// exists, so egress Deny All or a blocklist can never cut it, and the
 	// stream dials exactly the endpoints the dataplane passes.
 	pinned := refreshControlPlaneEndpoints(ctx, cfg.serverAddr)
 	if len(pinned) > 0 {
@@ -304,7 +265,73 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 		return stream.Send(m)
 	}
 
-	// Send Hello — auth is host_key + mTLS cert.
+	if err := sendEBPFHandshake(send, cfg); err != nil {
+		return err
+	}
+
+	log.Printf("[ebpf-grpc] connected to %s as %q", cfg.serverAddr, cfg.agentName)
+	// Snapshot cadence and rule-stats reports of this stream.
+	demand := newTelemetryDemand()
+	rules := &ruleStatsDelta{}
+	// Trace forwarding filter of this stream: none until
+	// the control plane sends one.
+	forward := newTraceForwardFilter()
+	defer forward.close()
+
+	pc, eMgr, tMgr := streamCollectors()
+	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
+	defer enrichmentCancel()
+	pc.startEnrichment(enrichmentCtx)
+
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+	go runHostInfoHeartbeat(hbCtx, send)
+
+	fastCtx, fastCancel := context.WithCancel(ctx)
+	defer fastCancel()
+	fast := &fastTelemetryLoop{send: send, demand: demand, pc: pc, forward: forward, eMgr: eMgr, tMgr: tMgr}
+	go fast.run(fastCtx)
+
+	slowCtx, slowCancel := context.WithCancel(ctx)
+	defer slowCancel()
+	go runSlowEBPFTelemetry(slowCtx, send, demand, pc, rules)
+
+	// Last batch when the agent stops.
+	if stopEarly() {
+		go func() {
+			select {
+			case <-streamCtx.Done():
+			case <-ctx.Done():
+				finishEBPFStream(send, demand, pc, forward, tMgr)
+				stopStream()
+			}
+		}()
+	}
+
+	return receiveEBPFStream(stream, demand, forward, send)
+}
+
+// ebpfStreamCredentials builds the mTLS client credentials of the stream.
+func ebpfStreamCredentials(cfg *ebpfGRPCStreamConfig) (grpccreds.TransportCredentials, error) {
+	cert, err := tls.X509KeyPair(cfg.certPEM, cfg.keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("load client keypair: %w", err)
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(cfg.caPEM) {
+		return nil, errors.New("append CA: invalid PEM")
+	}
+	return grpccreds.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      caPool,
+		MinVersion:   tls.VersionTLS12,
+		ServerName:   cfg.serverName,
+	}), nil
+}
+
+// sendEBPFHandshake sends what opens the stream: the Hello (auth is host_key
+// plus the mTLS certificate) and the source of the firewall policy in force.
+func sendEBPFHandshake(send func(*agentv1.AgentMessage) error, cfg *ebpfGRPCStreamConfig) error {
 	if err := send(&agentv1.AgentMessage{
 		Kind: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
 			AgentName:    cfg.agentName,
@@ -323,158 +350,146 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	}}}); err != nil {
 		return fmt.Errorf("send policy source: %w", err)
 	}
+	return nil
+}
 
-	log.Printf("[ebpf-grpc] connected to %s as %q", cfg.serverAddr, cfg.agentName)
-	// Snapshot cadence and rule-stats reports of this stream.
-	demand := newTelemetryDemand()
-	rules := &ruleStatsDelta{}
-	// Trace forwarding filter of this stream: none until
-	// the control plane sends one.
-	forward := newTraceForwardFilter()
-	defer forward.close()
-
-	// Grab collector reference (shared or standalone).
+// streamCollectors returns the push client and the managers telemetry is read
+// from. Without a push client shared with HTTP push it builds one that only
+// drives collectFastBatch and collectMediumWith and never sends over HTTP.
+func streamCollectors() (*PushClient, *wafebpf.Manager, *wafebpf.TraceManager) {
 	ebpfGRPCMu.Lock()
 	pc := ebpfGRPCPushRef
 	eMgr := ebpfGRPCEBPFMgr
 	tMgr := ebpfGRPCTraceMgr
 	ebpfGRPCMu.Unlock()
-
-	// Build a throw-away PushClient for collection if we don't have a shared
-	// one. This client is never used for HTTP — it's only used to drive
-	// collectFast/collectMedium.
 	if pc == nil {
 		pc = NewPushClient("", "", eMgr, tMgr)
 	}
-	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
-	defer enrichmentCancel()
-	pc.startEnrichment(enrichmentCtx)
+	return pc, eMgr, tMgr
+}
 
-	// ── Heartbeat goroutine ───────────────────────────────────────────────
-	// Sends HostInfo immediately on connect, then every 30 s (includes
-	// dynamic fields: uptime, memory, load avg so the dashboard stays live).
-	hbCtx, hbCancel := context.WithCancel(ctx)
-	defer hbCancel()
-	go func() {
-		hi := collectHostInfo("ebpf")
-		hiJSON, _ := json.Marshal(&hi)
-		_ = send(&agentv1.AgentMessage{
-			Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
-				UnixTime:     time.Now().Unix(),
-				HostInfoJson: hiJSON,
-			}},
-		})
-
-		hbTick := time.NewTicker(30 * time.Second)
-		defer hbTick.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-hbTick.C:
-				hi := collectHostInfo("ebpf")
-				hiJSON, _ := json.Marshal(&hi)
-				_ = send(&agentv1.AgentMessage{
-					Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
-						UnixTime:     time.Now().Unix(),
-						HostInfoJson: hiJSON,
-					}},
-				})
-			}
+// runHostInfoHeartbeat sends HostInfo at once, then every 30 s, with its
+// dynamic fields (uptime, memory, load average) so the dashboard stays live.
+func runHostInfoHeartbeat(ctx context.Context, send func(*agentv1.AgentMessage) error) {
+	sendHostInfoHeartbeat(send)
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			sendHostInfoHeartbeat(send)
 		}
-	}()
-
-	// ── Event telemetry (250 ms), metrics (1 s, or 30 s outside a status
-	// window when the control plane asks for status on demand) ───────────
-	// metrics + firewall events + trace events + enforcement log
-	fastCtx, fastCancel := context.WithCancel(ctx)
-	defer fastCancel()
-	go func() {
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
-		var lastMetrics, lastBatch time.Time
-		backlog := false
-		for {
-			select {
-			case <-fastCtx.Done():
-				return
-			case <-tick.C:
-				flushEBPFTelemetry(send, demand)
-				now := time.Now()
-				urgent := tMgr != nil && tMgr.TelemetryUrgent()
-				full := (eMgr != nil && eMgr.PendingEvents() >= fastBatchLimit) ||
-					(tMgr != nil && tMgr.QueuedEvents() >= fastBatchLimit)
-				if !ebpfTelemetryBatchDue(now, lastBatch, backlog, urgent, full) {
-					continue
-				}
-				// One batch per interval normally; while a burst keeps
-				// batches full, up to ebpfTelemetryBatchesPerTick every tick,
-				// as long as the control plane keeps confirming them
-				// (retention capacity is the backpressure).
-				// A tick that finds the retention full sends nothing and
-				// keeps the backlog for the next tick.
-				ran := false
-				for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
-					ran = true
-					payload := &PushPayload{}
-					includeMetrics := n == 0 && demand.metricsDue(time.Now(), lastMetrics)
-					pc.collectFastBatch(payload, includeMetrics, forward)
-					if includeMetrics {
-						lastMetrics = time.Now()
-					}
-					if payload.Metrics == nil && len(payload.Events) == 0 &&
-						len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 &&
-						!payload.hasTraceForwardHits() {
-						backlog = false
-						break
-					}
-					sendEBPFTelemetry(send, demand, payload)
-					backlog = payload.fullBatch()
-					if !backlog {
-						break
-					}
-				}
-				if ran {
-					lastBatch = now
-				}
-			}
-		}
-	}()
-
-	// ── Slow telemetry goroutine ──────────────────────────────────────────
-	// connections + bandwidth + status + trace stats + host info: at once on
-	// connect, then every 3 s (30 s outside a status window when the control
-	// plane asks for status on demand), and at once when a window opens or a
-	// configuration bundle was applied.
-	slowCtx, slowCancel := context.WithCancel(ctx)
-	defer slowCancel()
-	go func() {
-		tick := time.NewTicker(telemetryLiveInterval)
-		defer tick.Stop()
-		runSlowTelemetry(slowCtx, demand, tick.C, time.Now, func(now time.Time) {
-			snapshots := demand.due(now)
-			payload := &PushPayload{}
-			pc.collectMediumWith(payload, snapshots, rules)
-			if snapshots {
-				demand.sent(now)
-			}
-			sendEBPFTelemetry(send, demand, payload)
-		})
-	}()
-
-	// ── Last batch when the agent stops ───────────────────────────────────
-	if stopEarly() {
-		go func() {
-			select {
-			case <-streamCtx.Done():
-			case <-ctx.Done():
-				finishEBPFStream(send, demand, pc, forward, tMgr)
-				stopStream()
-			}
-		}()
 	}
+}
 
-	// ── Receive loop ──────────────────────────────────────────────────────
+func sendHostInfoHeartbeat(send func(*agentv1.AgentMessage) error) {
+	hi := collectHostInfo("ebpf")
+	hiJSON, _ := json.Marshal(&hi)
+	_ = send(&agentv1.AgentMessage{
+		Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
+			UnixTime:     time.Now().Unix(),
+			HostInfoJson: hiJSON,
+		}},
+	})
+}
+
+// fastTelemetryLoop sends metrics, firewall events, trace events and the
+// enforcement log every 250 ms tick: metrics every second (every 30 s outside
+// a status window when the control plane asks for status on demand), events in
+// batches (see ebpfTelemetryBatchDue).
+type fastTelemetryLoop struct {
+	send    func(*agentv1.AgentMessage) error
+	demand  *telemetryDemand
+	pc      *PushClient
+	forward *traceForwardFilter
+	eMgr    *wafebpf.Manager
+	tMgr    *wafebpf.TraceManager
+
+	lastMetrics time.Time
+	lastBatch   time.Time
+	backlog     bool
+}
+
+func (f *fastTelemetryLoop) run(ctx context.Context) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			f.tick()
+		}
+	}
+}
+
+func (f *fastTelemetryLoop) tick() {
+	flushEBPFTelemetry(f.send, f.demand)
+	now := time.Now()
+	urgent := f.tMgr != nil && f.tMgr.TelemetryUrgent()
+	full := (f.eMgr != nil && f.eMgr.PendingEvents() >= fastBatchLimit) ||
+		(f.tMgr != nil && f.tMgr.QueuedEvents() >= fastBatchLimit)
+	if !ebpfTelemetryBatchDue(now, f.lastBatch, f.backlog, urgent, full) {
+		return
+	}
+	if f.sendBatches() {
+		f.lastBatch = now
+	}
+}
+
+// sendBatches sends one batch normally; while a burst keeps batches full, up
+// to ebpfTelemetryBatchesPerTick, as long as the control plane keeps
+// confirming them (retention capacity is the backpressure). A tick that finds
+// the retention full sends nothing, keeps the backlog for the next tick and
+// reports false.
+func (f *fastTelemetryLoop) sendBatches() (ran bool) {
+	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
+		ran = true
+		payload := &PushPayload{}
+		includeMetrics := n == 0 && f.demand.metricsDue(time.Now(), f.lastMetrics)
+		f.pc.collectFastBatch(payload, includeMetrics, f.forward)
+		if includeMetrics {
+			f.lastMetrics = time.Now()
+		}
+		if payload.Metrics == nil && len(payload.Events) == 0 &&
+			len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 &&
+			!payload.hasTraceForwardHits() {
+			f.backlog = false
+			break
+		}
+		sendEBPFTelemetry(f.send, f.demand, payload)
+		f.backlog = payload.fullBatch()
+		if !f.backlog {
+			break
+		}
+	}
+	return ran
+}
+
+// runSlowEBPFTelemetry sends connections, bandwidth, status, trace stats and
+// host info: at once on connect, then every 3 s (30 s outside a status window
+// when the control plane asks for status on demand), and at once when a window
+// opens or a configuration bundle was applied.
+func runSlowEBPFTelemetry(ctx context.Context, send func(*agentv1.AgentMessage) error, demand *telemetryDemand, pc *PushClient, rules *ruleStatsDelta) {
+	tick := time.NewTicker(telemetryLiveInterval)
+	defer tick.Stop()
+	runSlowTelemetry(ctx, demand, tick.C, time.Now, func(now time.Time) {
+		snapshots := demand.due(now)
+		payload := &PushPayload{}
+		pc.collectMediumWith(payload, snapshots, rules)
+		if snapshots {
+			demand.sent(now)
+		}
+		sendEBPFTelemetry(send, demand, payload)
+	})
+}
+
+// receiveEBPFStream serves the messages of the control plane until the stream
+// ends: nil on a clean close, the error otherwise.
+func receiveEBPFStream(stream agentv1.AgentControl_StreamClient, demand *telemetryDemand, forward *traceForwardFilter,
+	send func(*agentv1.AgentMessage) error) error {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
@@ -537,8 +552,8 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 		return nil
 	}
 	// Host/eBPF agents receive BundleUpdate for two kinds of payloads:
-	//   - {"trace_policies": [...]}    — enforcement policy sync
-	//   - {"ebpf_state": {...}}         — desired eBPF state push
+	//   - {"trace_policies": [...]}:      enforcement policy sync
+	//   - {"ebpf_state": {...}}:          desired eBPF state push
 	err := apply(bundle)
 	ack := &agentv1.CommandAck{CommandId: bundle.GetCommandId(), Ok: err == nil}
 	if err != nil {
@@ -549,196 +564,6 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 	}
 	demand.configApplied()
 	return nil
-}
-
-// applyEBPFBundle is the single dispatcher for all BundleUpdate payloads
-// received by the eBPF/host agent. It routes to the appropriate handler
-// based on which top-level keys are present.
-func applyEBPFBundle(bundleJSON []byte, generation int64) error {
-	return applyEBPFBundleWith(bundleJSON, generation, true)
-}
-
-// applyEBPFBundleWith applies a bundle; save=true records an applied
-// ebpf_state as the last good policy (false for the start-up restore).
-func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (resultErr error) {
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(bundleJSON, &keys); err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return fmt.Errorf("empty host bundle")
-	}
-	for kind := range keys {
-		if kind != "trace_policies" && kind != "ebpf_state" {
-			return fmt.Errorf("unsupported host bundle section %q", kind)
-		}
-	}
-	var policies []wafebpf.EnforcementPolicy
-	var state *ebpfDesiredState
-	scopedSkipped := 0
-	policyRaw, hasPolicies := keys["trace_policies"]
-	if hasPolicies {
-		if string(policyRaw) == "null" {
-			return fmt.Errorf("trace_policies must be an array")
-		}
-		if err := json.Unmarshal(policyRaw, &policies); err != nil {
-			return err
-		}
-		seen := make(map[uint32]bool)
-		for i := range policies {
-			// Mixed-version safety: a broad kill without kill_acknowledged is
-			// applied as alert instead of failing the whole bundle (see
-			// DowngradeUnacknowledgedBroadKill).
-			if wafebpf.DowngradeUnacknowledgedBroadKill(&policies[i]) {
-				log.Printf("[ebpf-grpc] trace policy id=%d %q: kill without narrowing match (UID 0, \"/\", bare system directories and terms under 3 characters do not narrow) and without kill_acknowledged; applied as alert", policies[i].ID, policies[i].Name)
-			}
-		}
-		for _, p := range policies {
-			if err := wafebpf.ValidateEnforcementPolicy(p); err != nil {
-				return err
-			}
-			if p.ID == 0 || seen[p.ID] {
-				return fmt.Errorf("invalid or duplicate policy identity")
-			}
-			seen[p.ID] = true
-		}
-		if ebpfGRPCTraceMgr == nil {
-			return fmt.Errorf("runtime tracing unavailable")
-		}
-	}
-	if raw, ok := keys["ebpf_state"]; ok {
-		if string(raw) == "null" {
-			return fmt.Errorf("ebpf_state must be an object")
-		}
-		state = &ebpfDesiredState{}
-		if err := json.Unmarshal(raw, state); err != nil {
-			return refuseApply(err)
-		}
-		normalizeEBPFState(state)
-		// Port-scoped allowlist entries join the allowlist only when the
-		// attached object matches scopes; otherwise they are left out before
-		// the lockout check, so an entry this agent never enforces cannot
-		// count as an escape hatch.
-		scopedSkipped = mergeScopedAllowlist(state, allowlistPortsSupported())
-		if err := validateEBPFState(state); err != nil {
-			return refuseApply(err)
-		}
-	}
-	var firewall *wafebpf.FirewallSnapshot
-	var previousConfig *wafebpf.TraceConfigAPI
-	var previousPolicies []wafebpf.EnforcementPolicy
-	if state != nil && ebpfGRPCEBPFMgr != nil {
-		var err error
-		firewall, err = ebpfGRPCEBPFMgr.CaptureFirewallState()
-		if err != nil {
-			return err
-		}
-	}
-	if state != nil && state.TraceConfig != nil && ebpfGRPCTraceMgr != nil {
-		var err error
-		previousConfig, err = ebpfGRPCTraceMgr.GetConfig()
-		if err != nil {
-			return err
-		}
-	}
-	if hasPolicies {
-		previousPolicies = ebpfGRPCTraceMgr.ListPolicies()
-	}
-	defer func() {
-		if resultErr == nil {
-			return
-		}
-		var rollbackErrors []error
-		if firewall != nil {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCEBPFMgr.RestoreFirewallState(firewall))
-		}
-		if previousConfig != nil {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.UpdateConfig(*previousConfig))
-		}
-		if hasPolicies {
-			rollbackErrors = append(rollbackErrors, ebpfGRPCTraceMgr.ReplacePolicies(previousPolicies))
-		}
-		if err := errors.Join(rollbackErrors...); err != nil {
-			resultErr = fmt.Errorf("apply failed: %w; rollback failed, state degraded: %v", resultErr, err)
-		}
-	}()
-	if hasPolicies {
-		if err := applyTracePoliciesFromBundle(policyRaw, policies); err != nil {
-			return err
-		}
-	}
-	if state != nil {
-		if err := applyEBPFState(state); err != nil {
-			return err
-		}
-		if mgr := ebpfGRPCEBPFMgr; mgr != nil {
-			mgr.SetAllowlistScopedSkipped(scopedSkipped)
-		}
-		if save {
-			saveLastGoodFirewall(keys["ebpf_state"], generation)
-			restoredRelaxed.Store(false) // a push replaced the relaxed restore
-			setPolicySource(policySourceInfo{Source: "live", Generation: generation})
-		}
-	}
-	return nil
-}
-
-// ebpfDesiredState mirrors the server-side struct so we can unmarshal
-// the desired_state blob pushed via BundleUpdate.
-type ebpfDesiredState struct {
-	Config    *wafebpf.FullConfigAPI   `json:"config,omitempty"`
-	Blocklist []wafebpf.BlocklistEntry `json:"blocklist"`
-	Allowlist []wafebpf.AllowlistEntry `json:"allowlist"`
-	// AllowlistScoped: the port-scoped allowlist entries, a key of their own
-	// so a host agent older than port scopes ignores them instead
-	// of reading them as entries that allow every port.
-	// mergeScopedAllowlist folds them into Allowlist before validation.
-	AllowlistScoped []wafebpf.AllowlistEntry `json:"allowlist_scoped,omitempty"`
-	GeoBlocked      []wafebpf.CountryEntry   `json:"geo_blocked"`
-	// GeoMode "block" (absent: old control planes) or "allow"; GeoAllowed
-	// the allow-mode countries, a key of its own so an agent older than
-	// allow mode never reads them as blocked countries.
-	GeoMode              string                         `json:"geo_mode,omitempty"`
-	GeoAllowed           []string                       `json:"geo_allowed,omitempty"`
-	GeoAllowAcknowledged bool                           `json:"geo_allow_acknowledged,omitempty"`
-	PortPolicies         []wafebpf.PortPolicyAPI        `json:"port_policies"`
-	PortPolicyConfig     *wafebpf.PortPolicyConfigAPI   `json:"port_policy_config,omitempty"`
-	EgressBlocklist      []wafebpf.EgressBlocklistEntry `json:"egress_blocklist"`
-	TraceConfig          *wafebpf.TraceConfigAPI        `json:"trace_config,omitempty"`
-}
-
-// firewallEnv is what the lockout guard needs from the running host.
-type firewallEnv struct {
-	sshPorts         []uint16 // detected sshd listeners; empty = 22
-	controlPlanePort uint16   // port of the configured control plane
-	exemptions       bool     // attached objects carry the reply and control-plane exemptions
-	// controlPlaneUnpinned: a control plane is configured but no endpoint
-	// is pinned in the dataplane yet.
-	controlPlaneUnpinned bool
-	// geoAllow: the attached XDP object can enforce geo allow mode.
-	geoAllow bool
-	// allowlistPorts: the attached XDP object matches allowlist port scopes.
-	allowlistPorts bool
-}
-
-func currentFirewallEnv() firewallEnv {
-	ebpfGRPCMu.Lock()
-	cfg := ebpfGRPCCfg
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
-	env := firewallEnv{sshPorts: wafebpf.DetectSSHDPorts()}
-	if cfg != nil {
-		if _, port, err := agentcore.SplitControlPlaneAddr(cfg.serverAddr); err == nil {
-			env.controlPlanePort = port
-		}
-	}
-	if mgr != nil {
-		env.exemptions = mgr.HostFirewallEnv().Exemptions
-		env.geoAllow = mgr.GeoAllowSupported()
-		env.allowlistPorts = mgr.AllowlistPortsSupported()
-	}
-	env.controlPlaneUnpinned = cfg != nil && pinnedCPEndpoints.Load() == nil
-	return env
 }
 
 // currentGeoEnricher returns the registered GeoIP enricher (nil: none).
@@ -789,426 +614,4 @@ func allowlistPortsSupported() bool {
 	mgr := ebpfGRPCEBPFMgr
 	ebpfGRPCMu.Unlock()
 	return mgr != nil && mgr.AllowlistPortsSupported()
-}
-
-// mergeScopedAllowlist folds the port-scoped allowlist entries (the
-// allowlist_scoped key, and any entry with ports under allowlist) into
-// s.Allowlist when the attached object matches scopes. Without that, every
-// scoped entry is left out and counted (allowlist_scoped_skipped): such an
-// entry is never written as one that allows every port, and it cannot
-// satisfy the lockout check. An entry under allowlist_scoped without ports
-// is malformed and dropped (an older agent never enforces it either).
-func mergeScopedAllowlist(s *ebpfDesiredState, supported bool) (skipped int) {
-	if s.Allowlist == nil && len(s.AllowlistScoped) == 0 {
-		return 0
-	}
-	full := make([]wafebpf.AllowlistEntry, 0, len(s.Allowlist))
-	var scoped []wafebpf.AllowlistEntry
-	for _, e := range s.Allowlist {
-		if len(e.Ports) > 0 {
-			scoped = append(scoped, e)
-		} else {
-			full = append(full, e)
-		}
-	}
-	malformed := 0
-	for _, e := range s.AllowlistScoped {
-		if len(e.Ports) == 0 {
-			malformed++
-			continue
-		}
-		scoped = append(scoped, e)
-	}
-	s.AllowlistScoped = nil
-	if malformed > 0 {
-		log.Printf("[ebpf-grpc] %d allowlist_scoped entries without ports ignored", malformed)
-	}
-	if supported {
-		s.Allowlist = append(full, scoped...)
-		return malformed
-	}
-	s.Allowlist = full
-	if len(scoped) > 0 {
-		log.Printf("[ebpf-grpc] allowlist_scoped_skipped=%d: the attached XDP object does not match allowlist port scopes; port-scoped entries are not enforced (update the eBPF objects with the agent)", len(scoped))
-	}
-	return len(scoped) + malformed
-}
-
-// validateEBPFState checks representability and the lockout guard before
-// any live map is changed.
-func validateEBPFState(s *ebpfDesiredState) error {
-	_, err := validateEBPFStateWith(s, currentFirewallEnv())
-	return err
-}
-
-// validateEBPFStateWith runs the checks against an explicit host
-// environment (tests) and returns the lockout-check warnings.
-func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.FirewallWarning, error) {
-	in := wafebpf.FirewallSafetyInput{
-		Config:               s.Config,
-		PortPolicyConfig:     s.PortPolicyConfig,
-		PortPolicies:         s.PortPolicies,
-		Blocklist:            s.Blocklist,
-		Allowlist:            s.Allowlist,
-		EgressBlocklist:      s.EgressBlocklist,
-		SSHPorts:             env.sshPorts,
-		ControlPlanePort:     env.controlPlanePort,
-		ControlPlaneUnpinned: env.controlPlaneUnpinned,
-		GeoMode:              s.GeoMode,
-		GeoAllowed:           s.GeoAllowed,
-		GeoAllowAcknowledged: s.GeoAllowAcknowledged,
-	}
-	// Same guard as the control plane and the local API; objects
-	// without the exemptions refuse states that need them.
-	warnings, err := wafebpf.ValidateHostFirewall(in, env.exemptions)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateEBPFRepresentable(s); err != nil {
-		return nil, err
-	}
-	return warnings, nil
-}
-
-// normalizeEBPFState rewrites values an older control plane may still
-// deliver into the form this agent enforces: a port-scan threshold above the
-// dataplane limit becomes the limit instead of refusing the bundle.
-func normalizeEBPFState(s *ebpfDesiredState) {
-	if s.Config != nil && wafebpf.NormalizePortScanConfig(&s.Config.PortScan) {
-		log.Printf("[ebpf-grpc] port-scan threshold above %d unique ports lowered to %d and set to log only (the dataplane tracks at most %d ports and only ever logged such a threshold)",
-			wafebpf.MaxPortScanUniquePorts, wafebpf.MaxPortScanUniquePorts, wafebpf.MaxPortScanUniquePorts)
-	}
-}
-
-// validateEBPFRepresentable checks that every value fits the BPF maps.
-func validateEBPFRepresentable(s *ebpfDesiredState) error {
-	if s.Config != nil {
-		if err := wafebpf.ValidateRateConfig(s.Config.Rate); err != nil {
-			return err
-		}
-		if err := wafebpf.ValidatePortScanConfig(s.Config.PortScan); err != nil {
-			return err
-		}
-	}
-	if len(s.PortPolicies) > 4096 {
-		return fmt.Errorf("port policy snapshot exceeds map capacity")
-	}
-	if s.TraceConfig != nil {
-		if err := wafebpf.ValidateTraceConfig(*s.TraceConfig); err != nil {
-			return err
-		}
-	}
-	for _, list := range []struct {
-		ips   []string
-		limit int
-	}{
-		{func() []string {
-			var ips []string
-			for _, e := range s.Blocklist {
-				ips = append(ips, e.IP)
-			}
-			return ips
-		}(), 100000},
-		{func() []string {
-			var ips []string
-			for _, e := range s.Allowlist {
-				ips = append(ips, e.IP)
-			}
-			return ips
-		}(), 10000},
-		{func() []string {
-			var ips []string
-			for _, e := range s.EgressBlocklist {
-				ips = append(ips, e.IP)
-			}
-			return ips
-		}(), 100000},
-	} {
-		// Prefixes are stored natively: count map entries, not
-		// addresses. A list that does not fit is refused here, before any
-		// map changes (no map evicts an operator entry to make room).
-		if _, err := wafebpf.CountIPListPrefixes(list.ips, list.limit); err != nil {
-			return err
-		}
-	}
-	egress := make([]string, 0, len(s.EgressBlocklist))
-	for _, e := range s.EgressBlocklist {
-		egress = append(egress, e.IP)
-	}
-	return wafebpf.ValidateEgressBlocklistCapacity(egress)
-}
-
-// applyEBPFState applies a full desired-state snapshot to the running eBPF
-// manager. Failure is reported to the control plane; multi-map replacement
-// is not atomic and a failed acknowledgement may represent partial application.
-// applyEBPFState applies a full desired-state snapshot to the running eBPF
-func applyEBPFState(s *ebpfDesiredState) error {
-	// Same lock as local API firewall writes: neither lands between
-	// the other's lockout check and its apply.
-	defer wafebpf.LockFirewallWrites()()
-	env := currentFirewallEnv()
-	warnings, err := validateEBPFStateWith(s, env)
-	if err != nil {
-		return err
-	}
-	for _, w := range warnings {
-		log.Printf("[ebpf-grpc] firewall lockout check: %s: %s", w.Code, w.Message)
-	}
-	// The geo plan is resolved — ranges read and checked against the tries'
-	// capacity — before any map is written; geo applies last and degrades
-	// alone (planGeo, applyGeoState).
-	var resolver geoRangeResolver
-	if enricher := currentGeoEnricher(); enricher != nil {
-		resolver = enricher
-	}
-	geo := planGeo(s, env, resolver)
-	// Trace config
-	if s.TraceConfig != nil {
-		if ebpfGRPCTraceMgr == nil {
-			return fmt.Errorf("runtime tracing unavailable")
-		}
-		if err := ebpfGRPCTraceMgr.UpdateConfig(*s.TraceConfig); err != nil {
-			return err
-		}
-	}
-
-	mgr := ebpfGRPCEBPFMgr
-	if mgr == nil {
-		if s.Config != nil || s.Blocklist != nil || s.Allowlist != nil || s.GeoBlocked != nil || s.PortPolicies != nil || s.PortPolicyConfig != nil || s.EgressBlocklist != nil {
-			return fmt.Errorf("firewall unavailable")
-		}
-		return nil
-	}
-
-	for _, entry := range s.EgressBlocklist {
-		if strings.Contains(entry.IP, ":") && !mgr.Status().EgressIPv6Supported {
-			return fmt.Errorf("IPv6 egress filtering unavailable on attached object")
-		}
-	}
-	// Connection tracking is NOT cleared on apply. Clearing it cut
-	// every open connection under ingress Deny All, the agent's own stream
-	// included. Stale entries cannot override a new policy: specific
-	// IP/subnet blocks and explicit port rules are evaluated before the
-	// reply bypass in XDP, and TC applies the egress filter to every packet
-	// of a flow this host opened. Entries only keep already-open flows
-	// alive under a new default deny or wildcard block, and expire after
-	// 300 s (TCP) / 30 s (UDP) without outbound traffic.
-
-	// Global / full config
-	if s.Config != nil {
-		if err := mgr.UpdateFullConfig(*s.Config); err != nil {
-			return err
-		}
-	}
-
-	// IP lists: a diff, never delete-all + re-add. Allowlist additions
-	// and changes first, then blocklist and egress ones, stale blocks next
-	// and stale allowlist entries last; an entry that stays is never absent.
-	if err := wafebpf.ReplaceIPLists(mgr, wafebpf.IPListUpdate{
-		Allow:  s.Allowlist,
-		Block:  s.Blocklist,
-		Egress: s.EgressBlocklist,
-	}, time.Now()); err != nil {
-		return err
-	}
-
-	// Port policies: replace all.
-	// The rule table MUST land before the deny switch below: a restart
-	// re-applies the full snapshot, and if the config (enabled +
-	// default_ingress=deny) went live ahead of the allow rules, every
-	// inbound packet — including the allow-listed ports — is dropped until
-	// the next successful push. Rules first, switch last. The swap itself
-	// never removes a rule that stays: removing every rule and
-	// adding the set back left the default deny on with no allow rules for
-	// the length of the push.
-	if s.PortPolicies != nil {
-		if err := mgr.ReplacePortPolicies(s.PortPolicies); err != nil {
-			return err
-		}
-	}
-
-	// Port policy config — applied only after the rule table is populated.
-	if s.PortPolicyConfig != nil {
-		if err := mgr.UpdatePortPolicyConfig(*s.PortPolicyConfig); err != nil {
-			return err
-		}
-	}
-
-	// Geo last: no later step can fail and roll it back, and a geo failure
-	// degrades geo only (it never fails the bundle).
-	applyGeoState(mgr, geo, attachedSubnetsOf(mgr))
-	return nil
-}
-
-// applyTracePoliciesFromBundle applies a pre-parsed list of trace policies
-// to the local PolicyEngine. Called from applyEBPFBundle.
-func applyTracePoliciesFromBundle(_ json.RawMessage, policies []wafebpf.EnforcementPolicy) error {
-	if ebpfGRPCTraceMgr == nil {
-		return fmt.Errorf("runtime tracing unavailable")
-	}
-	return ebpfGRPCTraceMgr.ReplacePolicies(policies)
-}
-
-// sendEBPFTelemetry marshals a PushPayload as JSON and sends it as a
-// CommandAck with command_id="ebpf:telemetry:v2". The Error field carries the
-// JSON data (repurposed as a byte carrier — the name is misleading but the
-// wire encoding is identical to any other string field).
-var ebpfTelemetrySendFailures atomic.Uint64
-
-var ebpfTelemetryRetention = newTelemetryRetention(64, 16<<20, time.Minute)
-
-// ebpfTelemetryBatchesPerTick caps the batches one 250 ms tick sends while a
-// burst keeps them full: 4 × 500 trace events per tick, ±8,000 events/s.
-const ebpfTelemetryBatchesPerTick = 4
-
-// ebpfTelemetryBatchInterval is how long the telemetry loop collects events
-// into one batch. One batch a second instead of four carries
-// four times the events, which gzip shrinks ±6.7× instead of ±3.6× (25 vs 5
-// trace events, measured on the demo host), and costs the control plane one
-// ingest instead of four.
-const ebpfTelemetryBatchInterval = time.Second
-
-// ebpfTelemetryBatchDue reports whether the 250 ms tick at now sends: the
-// interval since the last batch passed, the last batch was full (backlog),
-// a full batch already waits in the firewall or trace queue (full: the
-// firewall queue holds 4,096 events, so a drop flood must not wait a second),
-// or something urgent waits (TraceManager.TelemetryUrgent: HIGH+ or enforced
-// trace events, kill outcomes, enforcement entries).
-func ebpfTelemetryBatchDue(now, lastBatch time.Time, backlog, urgent, full bool) bool {
-	return backlog || urgent || full || now.Sub(lastBatch) >= ebpfTelemetryBatchInterval
-}
-
-// demand (nil: none) says whether the stream's control plane takes gzip
-// payloads.
-func sendEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetryDemand, payload *PushPayload) {
-	payload.TelemetrySendFailures = ebpfTelemetrySendFailures.Load()
-	payload.TelemetryDelivery = ebpfTelemetryRetention.snapshot()
-	payload.TelemetryDelivery.Compression = "none"
-	if demand.gzip() {
-		payload.TelemetryDelivery.Compression = "gzip"
-		payload.TelemetryDelivery.PaddedBatches = telemetryPaddedBatches.Load()
-	}
-	payload.BatchID = rand.Text()
-	counts := telemetryBatchCounts{
-		events: len(payload.Events) + len(payload.TraceEvents) + len(payload.Enforcement),
-		trace:  payload.traceByClass,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		ebpfTelemetrySendFailures.Add(1)
-		ebpfTelemetryRetention.discard(counts)
-		return
-	}
-	if !ebpfTelemetryRetention.add(payload.BatchID, body, counts, time.Now()) {
-		log.Printf("[ebpf-grpc] telemetry retention full; discarded batch events=%d", len(payload.Events)+len(payload.TraceEvents)+len(payload.Enforcement))
-	}
-	flushEBPFTelemetry(send, demand)
-}
-
-// flushEBPFTelemetry sends the next retained batch that is due; false: none was.
-func flushEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetryDemand) bool {
-	batch := ebpfTelemetryRetention.next(time.Now())
-	if batch == nil {
-		return false
-	}
-	if err := send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Ack{Ack: telemetryAck(batch.body, demand.gzip())}}); err != nil {
-		ebpfTelemetrySendFailures.Add(1)
-		log.Printf("[ebpf-grpc] telemetry send failed; retained for bounded retry: %v", err)
-	}
-	return true
-}
-
-// ebpfFinalFlushTimeout bounds finishEBPFStream.
-const ebpfFinalFlushTimeout = 3 * time.Second
-
-// finishEBPFStream runs when the agent stops on a connected stream: the events
-// and enforcement entries still queued go in a last batch, every retained
-// batch is sent, and their receipts are awaited (at most
-// ebpfFinalFlushTimeout), so a kill just before a restart still reaches the
-// control plane. Kill entries waiting for their outcome go as they are.
-func finishEBPFStream(send func(*agentv1.AgentMessage) error, demand *telemetryDemand, pc *PushClient,
-	forward *traceForwardFilter, tMgr *wafebpf.TraceManager) {
-	deadline := time.Now().Add(ebpfFinalFlushTimeout)
-	if tMgr != nil {
-		tMgr.ReleaseOutcomeHold()
-	}
-	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
-		payload := &PushPayload{}
-		pc.collectFastBatch(payload, false, forward)
-		if len(payload.Events) == 0 && len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 {
-			break
-		}
-		sendEBPFTelemetry(send, demand, payload)
-		if !payload.fullBatch() {
-			break
-		}
-	}
-	start := time.Now()
-	for {
-		for flushEBPFTelemetry(send, demand) {
-		}
-		pending := ebpfTelemetryRetention.snapshot().PendingBatches
-		if pending == 0 {
-			log.Printf("[ebpf-grpc] stopping: last telemetry confirmed after %s", time.Since(start).Round(time.Millisecond))
-			return
-		}
-		if !time.Now().Before(deadline) {
-			log.Printf("[ebpf-grpc] stopping: %d telemetry batches unconfirmed after %s", pending, ebpfFinalFlushTimeout)
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// reportHostSecurityDataStatus checks which security-data files the host agent
-// has installed and sends a CommandAck{command_id:"secdata:status"} to the
-// control plane. Only the components relevant to the host/eBPF agent are
-// checked (geoip-country); WAF-only components (crs, firehol, ja3, ua) are
-// excluded to avoid misleading "missing" entries in the dashboard.
-func reportHostSecurityDataStatus(send func(*agentv1.AgentMessage) error) {
-	ebpfGRPCMu.Lock()
-	dir := ebpfGRPCSecDataDir
-	compPaths := ebpfComponentPaths
-	ebpfGRPCMu.Unlock()
-	if dir == "" {
-		dir = "/etc/wafio/security-data"
-	}
-
-	// Default path — control plane recommended layout.
-	checks := map[string]string{
-		"geoip-country": filepath.Join(dir, "geoip", "country.mmdb"),
-	}
-	// Override with explicit configured paths (same pattern as WAF agent).
-	for comp, path := range compPaths {
-		if path != "" {
-			checks[comp] = path
-		}
-	}
-
-	status := make(map[string]agentcore.AgentComponentInfo, len(checks))
-	for comp, path := range checks {
-		absPath, _ := filepath.Abs(path)
-		if absPath == "" {
-			absPath = path
-		}
-		info := agentcore.AgentComponentInfo{Path: absPath}
-		if fi, err := os.Stat(path); err == nil {
-			info.Exists = true
-			info.SizeBytes = fi.Size()
-			info.ModifiedAt = fi.ModTime().UTC().Format(time.RFC3339)
-		}
-		status[comp] = info
-	}
-
-	payload, err := json.Marshal(status)
-	if err != nil {
-		return
-	}
-	_ = send(&agentv1.AgentMessage{
-		Kind: &agentv1.AgentMessage_Ack{Ack: &agentv1.CommandAck{
-			CommandId: "secdata:status",
-			Ok:        true,
-			Error:     string(payload),
-		}},
-	})
 }

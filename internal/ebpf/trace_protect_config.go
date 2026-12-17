@@ -10,15 +10,13 @@ import (
 	"unicode"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Protected-process configuration
+// Protected-process configuration
 //
-//  Operators extend the protected set with their own daemons (host agent
-//  --protected-processes / WAFIO_PROTECTED_PROCESSES and
-//  --protected-exe-paths / WAFIO_PROTECTED_EXE_PATHS). Configured names are
-//  ADDED to DefaultProtectedProcessNames; the built-in names are dropped only
-//  when ReplaceDefaults is set explicitly.
-// ────────────────────────────────────────────────────────────────────────────
+// Operators extend the protected set with their own daemons (host agent
+// --protected-processes / WAFIO_PROTECTED_PROCESSES and
+// --protected-exe-paths / WAFIO_PROTECTED_EXE_PATHS). Configured names are
+// ADDED to DefaultProtectedProcessNames; the built-in names are dropped only
+// when ReplaceDefaults is set explicitly.
 
 const (
 	// maxProtectedNameLen is NAME_MAX: no executable basename is longer.
@@ -246,7 +244,7 @@ func (s *ProtectedProcessSet) unitExePaths() []string {
 
 // riskyProtectedNames are shells, interpreters and multi-call binaries.
 // Protecting one exempts every root process running that host binary from
-// Kill enforcement — which is what a post-exploitation shell or one-liner
+// Kill enforcement, which is what a post-exploitation shell or one-liner
 // runs as. Not rejected (an operator may have a reason), but warned about at
 // startup and on the self-check line.
 var riskyProtectedNames = map[string]bool{
@@ -335,10 +333,6 @@ func sortedKeys(m map[string]struct{}) []string {
 	slices.Sort(out)
 	return out
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Startup self-check
-// ────────────────────────────────────────────────────────────────────────────
 
 // protectedSelfCheckPrefix starts the startup self-check log line; deploy
 // verification greps for it.

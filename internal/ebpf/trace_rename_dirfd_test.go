@@ -30,7 +30,7 @@ func renameEvent(oldDirfd uint32, oldName string, newDirfd uint32, newName strin
 
 // renameat/renameat2 record both dirfds; each relative path
 // resolves against its own dirfd, never the CWD, and is flagged when the fd
-// no longer names a directory — like openat/unlinkat/fchmodat.
+// no longer names a directory: like openat/unlinkat/fchmodat.
 func TestRenameResolvesEachPathAgainstItsDirfd(t *testing.T) {
 	fakeProcCWD(t, 4242, nil)
 	fakeProcFDs(t, 4242, map[uint32]string{5: "/etc", 6: "/tmp", 7: "socket:[1]"})

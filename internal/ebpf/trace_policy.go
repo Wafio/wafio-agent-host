@@ -11,20 +11,17 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  PolicyEngine — runtime security enforcement policy evaluation & storage
+// PolicyEngine evaluates and stores the runtime enforcement policies.
 //
-//  Supports two enforcement layers:
-//   1. Kernel (BPF): Fast-path per-event-type rules pushed to trace_enforce_map.
-//      Used for "kill on any module_load" type rules. Instant, no userspace delay.
-//   2. Userspace (Go): Rich matching on comm, filename, UID, severity.
-//      Used for regex/substring policies. Slight latency but more flexible.
-//      Kill is delivered by the TraceManager: pidfd_send_signal(SIGKILL) after
-//      verifying the process start time, else a deferred in-kernel request
-//      fired at the process's next traced syscall. Protected processes are
-//      never targeted (trace_protect.go).
-// ────────────────────────────────────────────────────────────────────────────
-
+// Supports two enforcement layers:
+//  1. Kernel (BPF): Fast-path per-event-type rules pushed to trace_enforce_map.
+//     Used for "kill on any module_load" type rules. Instant, no userspace delay.
+//  2. Userspace (Go): Rich matching on comm, filename, UID, severity.
+//     Used for regex/substring policies. Slight latency but more flexible.
+//     Kill is delivered by the TraceManager: pidfd_send_signal(SIGKILL) after
+//     verifying the process start time, else a deferred in-kernel request
+//     fired at the process's next traced syscall. Protected processes are
+//     never targeted (trace_protect.go).
 type PolicyEngine struct {
 	mu                sync.RWMutex
 	policies          map[uint32]*EnforcementPolicy
@@ -71,10 +68,6 @@ func (pe *PolicyEngine) SetKernelCallbacks(
 	pe.pushKernelRule = push
 	pe.removeKernelRule = remove
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Policy CRUD
-// ────────────────────────────────────────────────────────────────────────────
 
 // policyHasComplexMatch returns true if the policy uses match criteria that
 // kernel BPF cannot evaluate (comm/filename substring, UID). Such policies
@@ -125,7 +118,7 @@ func normalizeEnforcementMode(p *EnforcementPolicy) {
 		p.Action = "alert"
 	}
 
-	// Simulate (dry-run) is a pure userspace concept — the kernel only knows
+	// Simulate (dry-run) is a pure userspace concept: the kernel only knows
 	// alert/kill. Force userspace mode for simulate so we can log "would-have"
 	// without ever firing bpf_send_signal.
 	isSimulate := strings.EqualFold(p.Action, "simulate") ||
@@ -322,10 +315,6 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 	return result
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Evaluation
-// ────────────────────────────────────────────────────────────────────────────
-
 // Evaluate checks an event against all userspace policies and returns
 // the highest-priority action to take. Also logs enforcement actions.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
@@ -351,7 +340,6 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			bestPri = pri
 		}
 
-		// Increment hit count
 		p.HitCount++
 	}
 
@@ -464,7 +452,6 @@ func (pe *PolicyEngine) RecordKernelEnforcement(evt TraceEvent) {
 
 // matchPolicy checks if an event matches a policy's criteria.
 func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
-	// Check event type
 	if len(p.EventTypes) > 0 {
 		matched := false
 		for _, et := range p.EventTypes {
@@ -478,7 +465,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check minimum severity
 	if p.MinSeverity != "" {
 		minSev := ParseSeverityName(p.MinSeverity)
 		if evt.Severity < minSev {
@@ -510,7 +496,7 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check filename — case-insensitive substring match.
+	// Check filename: case-insensitive substring match.
 	// Supports comma-separated list of terms (OR logic): "/tmp/, /dev/shm/"
 	if p.MatchFilename != "" {
 		filenameLower := strings.ToLower(evt.Filename)
@@ -530,7 +516,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check UID
 	if p.MatchUID != nil {
 		if evt.UID != *p.MatchUID {
 			return false
@@ -573,10 +558,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 	return true
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Kernel Rule Sync (push policies to BPF map)
-// ────────────────────────────────────────────────────────────────────────────
-
 // syncKernelRulesLocked pushes kernel enforcement rules to the BPF map.
 // For each event type, we find the highest-action enabled kernel-enforce policy.
 // Must be called with pe.mu held.
@@ -584,17 +565,45 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 	if pe.pushKernelRule == nil || pe.removeKernelRule == nil {
 		for _, p := range pe.policies {
 			if p.KernelEnforce {
-				p.KernelEnforce = false
-				p.AutoDowngraded = true
-				p.EnforcementMode = "downgraded"
+				downgradeToUserspace(p)
 			}
 		}
 		pe.syncKillRoutingLocked()
 		return nil
 	}
 
-	// A single BPF slot cannot represent overlapping severity thresholds.
-	// Keep those policies in userspace rather than silently dropping predicates.
+	pe.downgradeOverlappingThresholdsLocked()
+	bestRules := pe.bestKernelRulesLocked()
+
+	for et := uint32(1); et <= TraceEventMax; et++ {
+		if _, ok := bestRules[et]; !ok {
+			if err := pe.removeKernelRule(et); err != nil {
+				return fmt.Errorf("remove kernel policy %d: %w", et, err)
+			}
+		}
+	}
+
+	for et, rule := range bestRules {
+		if err := pe.pushKernelRule(et, rule); err != nil {
+			return fmt.Errorf("push kernel policy %d: %w", et, err)
+		}
+	}
+
+	pe.syncKillRoutingLocked()
+	return nil
+}
+
+func downgradeToUserspace(p *EnforcementPolicy) {
+	p.KernelEnforce = false
+	p.AutoDowngraded = true
+	p.EnforcementMode = "downgraded"
+}
+
+// downgradeOverlappingThresholdsLocked moves to userspace every kernel policy
+// that shares an event type with a policy of another severity threshold. A
+// single BPF slot cannot represent both, and dropping a predicate silently
+// would change what the policy matches.
+func (pe *PolicyEngine) downgradeOverlappingThresholdsLocked() {
 	candidates := make(map[uint32][]*EnforcementPolicy)
 	for _, p := range pe.policies {
 		if !p.Enabled || !p.KernelEnforce {
@@ -625,21 +634,21 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 		}
 		if different {
 			for _, p := range group {
-				p.KernelEnforce = false
-				p.AutoDowngraded = true
-				p.EnforcementMode = "downgraded"
+				downgradeToUserspace(p)
 			}
 		}
 	}
+}
 
-	// Build map of event_type → best rule
+// bestKernelRulesLocked picks the rule of each event type's slot among the
+// enabled kernel policies the kernel can evaluate.
+func (pe *PolicyEngine) bestKernelRulesLocked() map[uint32]TraceEnforceRuleBPF {
 	nameToType := make(map[string]uint32)
 	for k, v := range TraceEventTypes {
 		nameToType[v.Name] = k
 	}
 
 	bestRules := make(map[uint32]TraceEnforceRuleBPF)
-
 	for _, p := range pe.policies {
 		if !p.Enabled || !p.KernelEnforce {
 			continue
@@ -649,65 +658,39 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 			continue
 		}
 
-		pAction := ParseActionName(p.Action)
-		pSev := ParseSeverityName(p.MinSeverity)
-
+		rule := TraceEnforceRuleBPF{
+			Enabled:     1,
+			Action:      ParseActionName(p.Action),
+			MinSeverity: ParseSeverityName(p.MinSeverity),
+			PolicyID:    p.ID,
+		}
 		if len(p.EventTypes) == 0 {
-			// Apply to ALL event types
 			for et := uint32(1); et <= TraceEventMax; et++ {
-				existing, ok := bestRules[et]
-				if !ok || ActionPriority(pAction) > ActionPriority(existing.Action) || (pAction == existing.Action && p.ID < existing.PolicyID) {
-					bestRules[et] = TraceEnforceRuleBPF{
-						Enabled:     1,
-						Action:      pAction,
-						MinSeverity: pSev,
-						PolicyID:    p.ID,
-					}
-				}
+				offerKernelRule(bestRules, et, rule)
 			}
-		} else {
-			for _, name := range p.EventTypes {
-				et, ok := nameToType[strings.ToLower(name)]
-				if !ok {
-					continue
-				}
-				existing, has := bestRules[et]
-				if !has || ActionPriority(pAction) > ActionPriority(existing.Action) || (pAction == existing.Action && p.ID < existing.PolicyID) {
-					bestRules[et] = TraceEnforceRuleBPF{
-						Enabled:     1,
-						Action:      pAction,
-						MinSeverity: pSev,
-						PolicyID:    p.ID,
-					}
-				}
+			continue
+		}
+		for _, name := range p.EventTypes {
+			if et, ok := nameToType[strings.ToLower(name)]; ok {
+				offerKernelRule(bestRules, et, rule)
 			}
 		}
 	}
-
-	// Clear all existing rules for event types not in bestRules
-	for et := uint32(1); et <= TraceEventMax; et++ {
-		if _, ok := bestRules[et]; !ok {
-			if err := pe.removeKernelRule(et); err != nil {
-				return fmt.Errorf("remove kernel policy %d: %w", et, err)
-			}
-		}
-	}
-
-	// Push the best rules
-	for et, rule := range bestRules {
-		if err := pe.pushKernelRule(et, rule); err != nil {
-			return fmt.Errorf("push kernel policy %d: %w", et, err)
-		}
-	}
-
-	pe.syncKillRoutingLocked()
-	return nil
+	return bestRules
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Log
-// ────────────────────────────────────────────────────────────────────────────
+// offerKernelRule gives rule the slot of an event type when the slot is empty,
+// the rule's action is stronger, or the action is equal and the policy ID
+// lower.
+func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceEnforceRuleBPF) {
+	existing, ok := best[et]
+	if !ok || ActionPriority(rule.Action) > ActionPriority(existing.Action) || (rule.Action == existing.Action && rule.PolicyID < existing.PolicyID) {
+		best[et] = rule
+	}
+}
 
+// GetEnforcementLog returns up to limit entries (all when limit <= 0), newest
+// first.
 func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.RLock()
 	defer pe.mu.RUnlock()
@@ -720,12 +703,10 @@ func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 		limit = n
 	}
 
-	// Return newest first
 	start := n - limit
 	result := make([]EnforcementLogEntry, limit)
 	copy(result, pe.enforcementLog[start:])
 
-	// Reverse for newest-first
 	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
 		result[i], result[j] = result[j], result[i]
 	}

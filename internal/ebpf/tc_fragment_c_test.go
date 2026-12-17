@@ -107,7 +107,7 @@ func cBytes(b []byte) string {
 
 // TestParsePacketFragments: every IP fragment is still -2 (XDP and TC ingress
 // reject them as before), now with PH_FRAGMENT and, for a first fragment
-// whose L4 header is complete, PH_FRAG_L4 — so TC egress can police its
+// whose L4 header is complete, PH_FRAG_L4, so TC egress can police its
 // ports and let the later fragments of that datagram follow.
 func TestParsePacketFragments(t *testing.T) {
 	const (
@@ -156,7 +156,7 @@ func TestParsePacketFragments(t *testing.T) {
 	var calls, want strings.Builder
 	for i, c := range cases {
 		// frag_proto: what every fragment of the datagram names (the frag
-		// map key) — the fragment header's next header: the L4 protocol,
+		// map key), the fragment header's next header: the L4 protocol,
 		// except where another extension header follows it.
 		fproto := 0
 		if c.flags&frag != 0 {
@@ -330,7 +330,7 @@ malformed_deny_all 11 passed=0
 // linear buffer and then re-checks only the L4 header (reparse_l4) instead
 // of running parse_packet a second time, which the verifier could not afford.
 // The re-check must give what a fresh parse_packet of the grown
-// buffer gives — result, end_offset, PH_DECLARED_EXCEEDS.
+// buffer gives: result, end_offset, PH_DECLARED_EXCEEDS.
 func TestReparseL4AfterPull(t *testing.T) {
 	tcp := tcpHeader(40000, 443, 0x02)
 	tcpOpts := append(append([]byte{}, tcp...), make([]byte, 12)...)

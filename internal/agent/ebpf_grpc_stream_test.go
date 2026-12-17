@@ -31,7 +31,7 @@ func TestHostBundleDowngradesUnacknowledgedBroadKill(t *testing.T) {
 
 func TestHostSnapshotValidationBeforeMutation(t *testing.T) {
 	// Prefixes are stored natively, so a /16 allow, a /8 block and an
-	// IPv6 /64 egress block are one map entry each — no longer refused as
+	// IPv6 /64 egress block are one map entry each: no longer refused as
 	// "exceeds map capacity".
 	for _, state := range []ebpfDesiredState{
 		{Allowlist: []wafebpf.AllowlistEntry{{IP: "10.0.0.0/16"}}},
