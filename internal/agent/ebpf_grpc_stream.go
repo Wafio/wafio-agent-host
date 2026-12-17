@@ -247,21 +247,10 @@ func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 }
 
 func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) error {
-	cert, err := tls.X509KeyPair(cfg.certPEM, cfg.keyPEM)
+	creds, err := ebpfStreamCredentials(cfg)
 	if err != nil {
-		return fmt.Errorf("load client keypair: %w", err)
+		return err
 	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(cfg.caPEM) {
-		return errors.New("append CA: invalid PEM")
-	}
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      caPool,
-		MinVersion:   tls.VersionTLS12,
-		ServerName:   cfg.serverName,
-	}
-	creds := grpccreds.NewTLS(tlsCfg)
 
 	// The dataplane must know the control plane before the stream
 	// exists, so egress Deny All or a blocklist can never cut it — and the
@@ -300,7 +289,73 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 		return stream.Send(m)
 	}
 
-	// Send Hello — auth is host_key + mTLS cert.
+	if err := sendEBPFHandshake(send, cfg); err != nil {
+		return err
+	}
+
+	log.Printf("[ebpf-grpc] connected to %s as %q", cfg.serverAddr, cfg.agentName)
+	// Snapshot cadence and rule-stats reports of this stream.
+	demand := newTelemetryDemand()
+	rules := &ruleStatsDelta{}
+	// Trace forwarding filter of this stream: none until
+	// the control plane sends one.
+	forward := newTraceForwardFilter()
+	defer forward.close()
+
+	pc, eMgr, tMgr := streamCollectors()
+	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
+	defer enrichmentCancel()
+	pc.startEnrichment(enrichmentCtx)
+
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+	go runHostInfoHeartbeat(hbCtx, send)
+
+	fastCtx, fastCancel := context.WithCancel(ctx)
+	defer fastCancel()
+	fast := &fastTelemetryLoop{send: send, demand: demand, pc: pc, forward: forward, eMgr: eMgr, tMgr: tMgr}
+	go fast.run(fastCtx)
+
+	slowCtx, slowCancel := context.WithCancel(ctx)
+	defer slowCancel()
+	go runSlowEBPFTelemetry(slowCtx, send, demand, pc, rules)
+
+	// Last batch when the agent stops.
+	if stopEarly() {
+		go func() {
+			select {
+			case <-streamCtx.Done():
+			case <-ctx.Done():
+				finishEBPFStream(send, demand, pc, forward, tMgr)
+				stopStream()
+			}
+		}()
+	}
+
+	return receiveEBPFStream(stream, demand, forward, send)
+}
+
+// ebpfStreamCredentials builds the mTLS client credentials of the stream.
+func ebpfStreamCredentials(cfg *ebpfGRPCStreamConfig) (grpccreds.TransportCredentials, error) {
+	cert, err := tls.X509KeyPair(cfg.certPEM, cfg.keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("load client keypair: %w", err)
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(cfg.caPEM) {
+		return nil, errors.New("append CA: invalid PEM")
+	}
+	return grpccreds.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      caPool,
+		MinVersion:   tls.VersionTLS12,
+		ServerName:   cfg.serverName,
+	}), nil
+}
+
+// sendEBPFHandshake sends what opens the stream: the Hello (auth is host_key
+// plus the mTLS certificate) and the source of the firewall policy in force.
+func sendEBPFHandshake(send func(*agentv1.AgentMessage) error, cfg *ebpfGRPCStreamConfig) error {
 	if err := send(&agentv1.AgentMessage{
 		Kind: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
 			AgentName:    cfg.agentName,
@@ -319,158 +374,146 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	}}}); err != nil {
 		return fmt.Errorf("send policy source: %w", err)
 	}
+	return nil
+}
 
-	log.Printf("[ebpf-grpc] connected to %s as %q", cfg.serverAddr, cfg.agentName)
-	// Snapshot cadence and rule-stats reports of this stream.
-	demand := newTelemetryDemand()
-	rules := &ruleStatsDelta{}
-	// Trace forwarding filter of this stream: none until
-	// the control plane sends one.
-	forward := newTraceForwardFilter()
-	defer forward.close()
-
-	// Grab collector reference (shared or standalone).
+// streamCollectors returns the push client and the managers telemetry is read
+// from. Without a push client shared with HTTP push it builds one that only
+// drives collectFastBatch and collectMediumWith and never sends over HTTP.
+func streamCollectors() (*PushClient, *wafebpf.Manager, *wafebpf.TraceManager) {
 	ebpfGRPCMu.Lock()
 	pc := ebpfGRPCPushRef
 	eMgr := ebpfGRPCEBPFMgr
 	tMgr := ebpfGRPCTraceMgr
 	ebpfGRPCMu.Unlock()
-
-	// Build a throw-away PushClient for collection if we don't have a shared
-	// one. This client is never used for HTTP — it's only used to drive
-	// collectFast/collectMedium.
 	if pc == nil {
 		pc = NewPushClient("", "", eMgr, tMgr)
 	}
-	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
-	defer enrichmentCancel()
-	pc.startEnrichment(enrichmentCtx)
+	return pc, eMgr, tMgr
+}
 
-	// ── Heartbeat goroutine ───────────────────────────────────────────────
-	// Sends HostInfo immediately on connect, then every 30 s (includes
-	// dynamic fields: uptime, memory, load avg so the dashboard stays live).
-	hbCtx, hbCancel := context.WithCancel(ctx)
-	defer hbCancel()
-	go func() {
-		hi := collectHostInfo("ebpf")
-		hiJSON, _ := json.Marshal(&hi)
-		_ = send(&agentv1.AgentMessage{
-			Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
-				UnixTime:     time.Now().Unix(),
-				HostInfoJson: hiJSON,
-			}},
-		})
-
-		hbTick := time.NewTicker(30 * time.Second)
-		defer hbTick.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-hbTick.C:
-				hi := collectHostInfo("ebpf")
-				hiJSON, _ := json.Marshal(&hi)
-				_ = send(&agentv1.AgentMessage{
-					Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
-						UnixTime:     time.Now().Unix(),
-						HostInfoJson: hiJSON,
-					}},
-				})
-			}
+// runHostInfoHeartbeat sends HostInfo at once, then every 30 s, with its
+// dynamic fields (uptime, memory, load average) so the dashboard stays live.
+func runHostInfoHeartbeat(ctx context.Context, send func(*agentv1.AgentMessage) error) {
+	sendHostInfoHeartbeat(send)
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			sendHostInfoHeartbeat(send)
 		}
-	}()
-
-	// ── Event telemetry (250 ms), metrics (1 s, or 30 s outside a status
-	// window when the control plane asks for status on demand) ───────────
-	// metrics + firewall events + trace events + enforcement log
-	fastCtx, fastCancel := context.WithCancel(ctx)
-	defer fastCancel()
-	go func() {
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
-		var lastMetrics, lastBatch time.Time
-		backlog := false
-		for {
-			select {
-			case <-fastCtx.Done():
-				return
-			case <-tick.C:
-				flushEBPFTelemetry(send, demand)
-				now := time.Now()
-				urgent := tMgr != nil && tMgr.TelemetryUrgent()
-				full := (eMgr != nil && eMgr.PendingEvents() >= fastBatchLimit) ||
-					(tMgr != nil && tMgr.QueuedEvents() >= fastBatchLimit)
-				if !ebpfTelemetryBatchDue(now, lastBatch, backlog, urgent, full) {
-					continue
-				}
-				// One batch per interval normally; while a burst keeps
-				// batches full, up to ebpfTelemetryBatchesPerTick every tick,
-				// as long as the control plane keeps confirming them
-				// (retention capacity is the backpressure).
-				// A tick that finds the retention full sends nothing and
-				// keeps the backlog for the next tick.
-				ran := false
-				for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
-					ran = true
-					payload := &PushPayload{}
-					includeMetrics := n == 0 && demand.metricsDue(time.Now(), lastMetrics)
-					pc.collectFastBatch(payload, includeMetrics, forward)
-					if includeMetrics {
-						lastMetrics = time.Now()
-					}
-					if payload.Metrics == nil && len(payload.Events) == 0 &&
-						len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 &&
-						!payload.hasTraceForwardHits() {
-						backlog = false
-						break
-					}
-					sendEBPFTelemetry(send, demand, payload)
-					backlog = payload.fullBatch()
-					if !backlog {
-						break
-					}
-				}
-				if ran {
-					lastBatch = now
-				}
-			}
-		}
-	}()
-
-	// ── Slow telemetry goroutine ──────────────────────────────────────────
-	// connections + bandwidth + status + trace stats + host info: at once on
-	// connect, then every 3 s (30 s outside a status window when the control
-	// plane asks for status on demand), and at once when a window opens or a
-	// configuration bundle was applied.
-	slowCtx, slowCancel := context.WithCancel(ctx)
-	defer slowCancel()
-	go func() {
-		tick := time.NewTicker(telemetryLiveInterval)
-		defer tick.Stop()
-		runSlowTelemetry(slowCtx, demand, tick.C, time.Now, func(now time.Time) {
-			snapshots := demand.due(now)
-			payload := &PushPayload{}
-			pc.collectMediumWith(payload, snapshots, rules)
-			if snapshots {
-				demand.sent(now)
-			}
-			sendEBPFTelemetry(send, demand, payload)
-		})
-	}()
-
-	// ── Last batch when the agent stops ───────────────────────────────────
-	if stopEarly() {
-		go func() {
-			select {
-			case <-streamCtx.Done():
-			case <-ctx.Done():
-				finishEBPFStream(send, demand, pc, forward, tMgr)
-				stopStream()
-			}
-		}()
 	}
+}
 
-	// ── Receive loop ──────────────────────────────────────────────────────
+func sendHostInfoHeartbeat(send func(*agentv1.AgentMessage) error) {
+	hi := collectHostInfo("ebpf")
+	hiJSON, _ := json.Marshal(&hi)
+	_ = send(&agentv1.AgentMessage{
+		Kind: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
+			UnixTime:     time.Now().Unix(),
+			HostInfoJson: hiJSON,
+		}},
+	})
+}
+
+// fastTelemetryLoop sends metrics, firewall events, trace events and the
+// enforcement log every 250 ms tick: metrics every second (every 30 s outside
+// a status window when the control plane asks for status on demand), events in
+// batches (see ebpfTelemetryBatchDue).
+type fastTelemetryLoop struct {
+	send    func(*agentv1.AgentMessage) error
+	demand  *telemetryDemand
+	pc      *PushClient
+	forward *traceForwardFilter
+	eMgr    *wafebpf.Manager
+	tMgr    *wafebpf.TraceManager
+
+	lastMetrics time.Time
+	lastBatch   time.Time
+	backlog     bool
+}
+
+func (f *fastTelemetryLoop) run(ctx context.Context) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			f.tick()
+		}
+	}
+}
+
+func (f *fastTelemetryLoop) tick() {
+	flushEBPFTelemetry(f.send, f.demand)
+	now := time.Now()
+	urgent := f.tMgr != nil && f.tMgr.TelemetryUrgent()
+	full := (f.eMgr != nil && f.eMgr.PendingEvents() >= fastBatchLimit) ||
+		(f.tMgr != nil && f.tMgr.QueuedEvents() >= fastBatchLimit)
+	if !ebpfTelemetryBatchDue(now, f.lastBatch, f.backlog, urgent, full) {
+		return
+	}
+	if f.sendBatches() {
+		f.lastBatch = now
+	}
+}
+
+// sendBatches sends one batch normally; while a burst keeps batches full, up
+// to ebpfTelemetryBatchesPerTick, as long as the control plane keeps
+// confirming them (retention capacity is the backpressure). A tick that finds
+// the retention full sends nothing, keeps the backlog for the next tick and
+// reports false.
+func (f *fastTelemetryLoop) sendBatches() (ran bool) {
+	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
+		ran = true
+		payload := &PushPayload{}
+		includeMetrics := n == 0 && f.demand.metricsDue(time.Now(), f.lastMetrics)
+		f.pc.collectFastBatch(payload, includeMetrics, f.forward)
+		if includeMetrics {
+			f.lastMetrics = time.Now()
+		}
+		if payload.Metrics == nil && len(payload.Events) == 0 &&
+			len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 &&
+			!payload.hasTraceForwardHits() {
+			f.backlog = false
+			break
+		}
+		sendEBPFTelemetry(f.send, f.demand, payload)
+		f.backlog = payload.fullBatch()
+		if !f.backlog {
+			break
+		}
+	}
+	return ran
+}
+
+// runSlowEBPFTelemetry sends connections, bandwidth, status, trace stats and
+// host info: at once on connect, then every 3 s (30 s outside a status window
+// when the control plane asks for status on demand), and at once when a window
+// opens or a configuration bundle was applied.
+func runSlowEBPFTelemetry(ctx context.Context, send func(*agentv1.AgentMessage) error, demand *telemetryDemand, pc *PushClient, rules *ruleStatsDelta) {
+	tick := time.NewTicker(telemetryLiveInterval)
+	defer tick.Stop()
+	runSlowTelemetry(ctx, demand, tick.C, time.Now, func(now time.Time) {
+		snapshots := demand.due(now)
+		payload := &PushPayload{}
+		pc.collectMediumWith(payload, snapshots, rules)
+		if snapshots {
+			demand.sent(now)
+		}
+		sendEBPFTelemetry(send, demand, payload)
+	})
+}
+
+// receiveEBPFStream serves the messages of the control plane until the stream
+// ends: nil on a clean close, the error otherwise.
+func receiveEBPFStream(stream agentv1.AgentControl_StreamClient, demand *telemetryDemand, forward *traceForwardFilter,
+	send func(*agentv1.AgentMessage) error) error {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
