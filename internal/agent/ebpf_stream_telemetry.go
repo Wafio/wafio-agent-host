@@ -41,7 +41,7 @@ func ebpfTelemetryBatchDue(now, lastBatch time.Time, backlog, urgent, full bool)
 
 // sendEBPFTelemetry marshals a PushPayload as JSON and sends it as a
 // CommandAck with command_id="ebpf:telemetry:v2". The Error field carries the
-// JSON data (repurposed as a byte carrier — the name is misleading but the
+// JSON data (repurposed as a byte carrier: the name is misleading but the
 // wire encoding is identical to any other string field). demand (nil: none)
 // says whether the stream's control plane takes gzip payloads.
 func sendEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetryDemand, payload *PushPayload) {
@@ -138,7 +138,7 @@ func reportHostSecurityDataStatus(send func(*agentv1.AgentMessage) error) {
 		dir = "/etc/wafio/security-data"
 	}
 
-	// Default path — control plane recommended layout.
+	// Default path: the layout the control plane recommends.
 	checks := map[string]string{
 		"geoip-country": filepath.Join(dir, "geoip", "country.mmdb"),
 	}

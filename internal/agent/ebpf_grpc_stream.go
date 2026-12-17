@@ -1,12 +1,8 @@
 package agent
 
-// gRPC stream client of the host agent. It mirrors grpc_stream.go of the WAF
-// agent, with two differences. BundleUpdate applies host firewall and runtime
-// security snapshots. Telemetry goes out every 1 s (fast path) and 3 s (slow
-// path) as CommandAck messages with command_id "ebpf:telemetry", ok = true and
-// error = the JSON-encoded PushPayload (data, not an error), so the proto needs
-// no schema change. The server-side Stream() handler routes them to
-// application.HostTelemetryIngest.
+// gRPC stream client of the host agent. It applies host firewall and runtime
+// security bundles and sends telemetry as CommandAck "ebpf:telemetry:v2" (see
+// sendEBPFTelemetry and telemetryAck for the payload and gzip rules).
 
 import (
 	"context"

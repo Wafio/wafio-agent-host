@@ -144,8 +144,8 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 
 	startHostTelemetry(ctx, cfg, ebpfMgr, traceMgr)
 
-	// Local API: every route except /healthz needs the
-	// per-start token — firewall writes, trace events, the enforcement log.
+	// Local API: every route except /healthz needs the per-start token
+	// (firewall writes, trace events, the enforcement log).
 	localToken, err := localAPITokenFor(cfg)
 	if err != nil {
 		return err

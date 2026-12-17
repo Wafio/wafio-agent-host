@@ -230,8 +230,8 @@ func applyEBPFState(s *ebpfDesiredState) error {
 	for _, w := range warnings {
 		log.Printf("[ebpf-grpc] firewall lockout check: %s: %s", w.Code, w.Message)
 	}
-	// The geo plan is resolved — ranges read and checked against the tries'
-	// capacity — before any map is written; geo applies last and degrades
+	// The geo plan is resolved (ranges read and checked against the tries'
+	// capacity) before any map is written; geo applies last and degrades
 	// alone (planGeo, applyGeoState).
 	var resolver geoRangeResolver
 	if enricher := currentGeoEnricher(); enricher != nil {
@@ -290,7 +290,7 @@ func applyEBPFState(s *ebpfDesiredState) error {
 	// The rule table MUST land before the deny switch below: a restart
 	// re-applies the full snapshot, and if the config (enabled +
 	// default_ingress=deny) went live ahead of the allow rules, every
-	// inbound packet — including the allow-listed ports — is dropped until
+	// inbound packet, including the allow-listed ports, is dropped until
 	// the next successful push. Rules first, switch last. The swap itself
 	// never removes a rule that stays: removing every rule and
 	// adding the set back left the default deny on with no allow rules for
@@ -301,7 +301,7 @@ func applyEBPFState(s *ebpfDesiredState) error {
 		}
 	}
 
-	// Port policy config — applied only after the rule table is populated.
+	// The port policy config is applied only after the rule table is populated.
 	if s.PortPolicyConfig != nil {
 		if err := mgr.UpdatePortPolicyConfig(*s.PortPolicyConfig); err != nil {
 			return err
