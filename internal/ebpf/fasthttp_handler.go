@@ -27,7 +27,7 @@ func bytesTrimSpace(b []byte) []byte {
 type FastHTTPHandler struct {
 	Manager *Manager
 	// AuthToken is the host-agent local API token. When non-empty,
-	// every method — GET included — must carry "Authorization: Bearer
+	// every method, GET included, must carry "Authorization: Bearer
 	// <token>". agent.Run always sets it on the host agent.
 	AuthToken string
 }

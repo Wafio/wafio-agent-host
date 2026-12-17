@@ -70,8 +70,8 @@ func serveAgent(t *testing.T, h fasthttp.RequestHandler) func(method, path, auth
 	}
 }
 
-// /healthz stays open; every other local route — eBPF, trace, SSE,
-// unknown paths — needs the token. The routes the host agent no longer serves
+// /healthz stays open; every other local route (eBPF, trace, SSE,
+// unknown paths) needs the token. The routes the host agent no longer serves
 // (analyze, /internal/config, /internal/telemetry) are unknown paths: 401
 // without the token, 404 with it.
 func TestLocalAPIHealthzStaysOpen(t *testing.T) {
@@ -118,7 +118,7 @@ func TestLocalAPIHealthzStaysOpen(t *testing.T) {
 	}
 }
 
-// Each local mutation is logged — method, path, outcome — never the token.
+// Each local mutation is logged (method, path, outcome) never the token.
 func TestLocalAPIMutationsLoggedWithoutToken(t *testing.T) {
 	var buf lockedBuffer
 	prevOut, prevFlags := log.Writer(), log.Flags()

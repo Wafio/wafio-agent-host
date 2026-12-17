@@ -620,11 +620,11 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		if evt.Action != ActionMonitor {
 			tm.policyEngine.RecordKernelEnforcement(evt)
 		}
-		// Not already enforced by the kernel — check userspace policies.
+		// Not already enforced by the kernel: check userspace policies.
 		// Userspace kill: protected-process guard, then an immediate
 		// identity-verified pidfd SIGKILL, else a deferred kernel request; the
 		// outcome lands in the enforcement log. Simulate never delivers a
-		// signal — it's a dry run (trace_userspace_action.go).
+		// signal: it's a dry run (trace_userspace_action.go).
 		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
 		// Kill chains of the control plane's correlation rules.
 		tm.correlate(&evt)
@@ -636,7 +636,7 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 }
 
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first — exactly-once delivery for the push loop. Snapshot/query
+// oldest first: exactly-once delivery for the push loop. Snapshot/query
 // readers use the non-destructive ring (FilterRecentEvents).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)

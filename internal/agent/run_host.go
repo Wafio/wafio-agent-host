@@ -394,7 +394,7 @@ func hostGeoIPPath(flagValue string, getenv func(string) string) string {
 // firewall and /healthz. The caller wraps it in withLocalAPIAuth.
 func agentHandler(ebpfHTTP *wafebpf.FastHTTPHandler, traceHTTP *wafebpf.TraceFastHTTPHandler, sseHTTP *wafebpf.SSEHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		// SSE streaming endpoint (must come first — long-lived connection)
+		// SSE streaming endpoint (must come first: long-lived connection)
 		if sseHTTP != nil && sseHTTP.Handle(ctx) {
 			return
 		}

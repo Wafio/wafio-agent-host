@@ -18,8 +18,8 @@ import (
 // Geo allow mode under BPF_PROG_TEST_RUN (private maps, nothing attached):
 // a source inside an allowed country's ranges passes, any other public
 // source is dropped (or counted as would-drop in monitor mode), and the
-// exemptions — replies, the allowlist, private sources, ICMP errors and
-// echo replies, established verified TCP connections — pass.
+// exemptions (replies, the allowlist, private sources, ICMP errors and
+// echo replies, established verified TCP connections) pass.
 //
 //	WAFIO_TEST_BPF_DIR=<objects> go test -run TestKernelGeo -v ./internal/ebpf/
 

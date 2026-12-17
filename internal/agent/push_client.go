@@ -260,7 +260,7 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		}
 	}
 
-	// Events (firewall perf events — drain since last push)
+	// Events (firewall perf events: drain since last push)
 	if pc.ebpfMgr != nil {
 		evts := pc.ebpfMgr.DrainRecentEvents(fastBatchLimit)
 		if len(evts) > 0 {
@@ -290,7 +290,7 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		payload.TraceForward = fwd.report()
 	}
 
-	// Enforcement log — Drain (not Get) so the same entries are not
+	// Enforcement log: Drain (not Get) so the same entries are not
 	// re-pushed every tick. Server has ON CONFLICT DO NOTHING as a
 	// safety-net (migration 000026) for any retry path that may be
 	// added later.
@@ -313,7 +313,7 @@ func (pc *PushClient) collectMedium(payload *PushPayload) { pc.collectMediumWith
 // them on demand); rules, when set, keeps the rule hit counts to the lists
 // that changed.
 func (pc *PushClient) collectMediumWith(payload *PushPayload, snapshots bool, rules *ruleStatsDelta) {
-	// Host info — attached on every medium push so the server can keep the
+	// Host info: attached on every medium push so the server can keep the
 	// agents table in sync with what the host currently looks like.
 	info := collectHostInfo("ebpf")
 	payload.HostInfo = &info

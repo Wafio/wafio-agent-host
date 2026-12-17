@@ -58,7 +58,7 @@ func TestTelemetryAckGzipOnlyWhenAnnounced(t *testing.T) {
 }
 
 // A batch that compresses more than the control plane's cap
-// (telemetrygz.MaxRatio) — here 500 identical trace events, ±150× — is
+// (telemetrygz.MaxRatio) (here 500 identical trace events, ±150×) is
 // padded, not refused: the control plane accepts it and reads the batch
 // byte for byte, and the padding is counted.
 func TestTelemetryAckPadsHighRatioBatches(t *testing.T) {

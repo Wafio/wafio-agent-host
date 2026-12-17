@@ -7,8 +7,8 @@ import (
 )
 
 // The lockout guard reads entries the way the agent stores them,
-// so a family-wide block in any spelling — or a set of blocks covering half
-// a family or more — needs the same conntrack and escape hatch as
+// so a family-wide block in any spelling, or a set of blocks covering half
+// a family or more, needs the same conntrack and escape hatch as
 // 0.0.0.0/0 / ::/0.
 func TestGuardReadsEntriesAsStored(t *testing.T) {
 	tracked := &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}}

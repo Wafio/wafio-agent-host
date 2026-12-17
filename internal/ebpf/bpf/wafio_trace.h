@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// wafio_trace.h — Shared definitions for Wafio enterprise runtime security tracing.
+// wafio_trace.h: Shared definitions for Wafio enterprise runtime security tracing.
 //
 // Provides struct & constant definitions shared between the BPF tracepoint
 // programs (wafio_trace.c) and the Go userspace manager.
@@ -9,46 +9,46 @@
 #ifndef __WAFIO_TRACE_H__
 #define __WAFIO_TRACE_H__
 
-#include "vmlinux.h"           /* all kernel types — CO-RE portable */
+#include "vmlinux.h"           /* all kernel types: CO-RE portable */
 #include "wafio_compat.h"      /* UAPI constants not in BTF         */
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  TRACE EVENT TYPES — one per syscall / hook
+ *  TRACE EVENT TYPES: one per syscall / hook
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-#define TRACE_EVENT_EXECVE         1   /* execve() — command execution          */
-#define TRACE_EVENT_EXECVEAT       2   /* execveat() — command execution (alt)  */
-#define TRACE_EVENT_OPEN           3   /* openat() — file open / create         */
-#define TRACE_EVENT_CONNECT        4   /* connect() — outbound connection       */
-#define TRACE_EVENT_ACCEPT         5   /* accept4() — inbound connection        */
-#define TRACE_EVENT_CLONE          6   /* clone() / fork() — process spawn      */
-#define TRACE_EVENT_EXIT           7   /* sched_process_exit — process exit     */
-#define TRACE_EVENT_KILL           8   /* kill() — send signal                  */
-#define TRACE_EVENT_UNLINK         9   /* unlinkat() — file deletion            */
-#define TRACE_EVENT_RENAME        10   /* renameat2() — file rename             */
-#define TRACE_EVENT_CHMOD         11   /* fchmodat() — permission change        */
-#define TRACE_EVENT_CHOWN         12   /* fchownat() — ownership change         */
-#define TRACE_EVENT_SETUID        13   /* setuid() — privilege escalation       */
-#define TRACE_EVENT_SETGID        14   /* setgid() — privilege escalation       */
-#define TRACE_EVENT_PTRACE        15   /* ptrace() — process debug / injection  */
-#define TRACE_EVENT_MOUNT         16   /* mount() — filesystem mount            */
-#define TRACE_EVENT_UMOUNT        17   /* umount2() — filesystem unmount        */
-#define TRACE_EVENT_MODULE_LOAD   18   /* finit_module() — kernel module load   */
-#define TRACE_EVENT_MPROTECT      19   /* mprotect() — memory protection change */
-#define TRACE_EVENT_BIND          20   /* bind() — port binding                 */
-#define TRACE_EVENT_SOCKET        21   /* socket() — socket creation            */
-#define TRACE_EVENT_LISTEN        22   /* listen() — start listening            */
-#define TRACE_EVENT_DUP           23   /* dup3() — file descriptor duplication  */
-#define TRACE_EVENT_PIPE          24   /* pipe2() — pipe creation               */
-#define TRACE_EVENT_PRCTL         25   /* prctl() — process control             */
-#define TRACE_EVENT_MEMFD         26  /* memfd_create() — memory file creation */
-#define TRACE_EVENT_INIT_MODULE   27  /* init_module() — kernel module (raw)   */
-#define TRACE_EVENT_SENDTO        28  /* sendto() — unconnected UDP egress     */
-#define TRACE_EVENT_BPF_SYSCALL   29  /* bpf() — BPF program/map manipulation  */
-#define TRACE_EVENT_EXEC_EXIT     30  /* sys_exit execve — execve() result     */
-#define TRACE_EVENT_CONNECT_EXIT  31  /* sys_exit connect — connect() result   */
+#define TRACE_EVENT_EXECVE         1   /* execve(): command execution           */
+#define TRACE_EVENT_EXECVEAT       2   /* execveat(): command execution (alt)   */
+#define TRACE_EVENT_OPEN           3   /* openat(): file open / create          */
+#define TRACE_EVENT_CONNECT        4   /* connect(): outbound connection        */
+#define TRACE_EVENT_ACCEPT         5   /* accept4(): inbound connection         */
+#define TRACE_EVENT_CLONE          6   /* clone() / fork(): process spawn       */
+#define TRACE_EVENT_EXIT           7   /* sched_process_exit: process exit      */
+#define TRACE_EVENT_KILL           8   /* kill(): send signal                   */
+#define TRACE_EVENT_UNLINK         9   /* unlinkat(): file deletion             */
+#define TRACE_EVENT_RENAME        10   /* renameat2(): file rename              */
+#define TRACE_EVENT_CHMOD         11   /* fchmodat(): permission change         */
+#define TRACE_EVENT_CHOWN         12   /* fchownat(): ownership change          */
+#define TRACE_EVENT_SETUID        13   /* setuid(): privilege escalation        */
+#define TRACE_EVENT_SETGID        14   /* setgid(): privilege escalation        */
+#define TRACE_EVENT_PTRACE        15   /* ptrace(): process debug / injection   */
+#define TRACE_EVENT_MOUNT         16   /* mount(): filesystem mount             */
+#define TRACE_EVENT_UMOUNT        17   /* umount2(): filesystem unmount         */
+#define TRACE_EVENT_MODULE_LOAD   18   /* finit_module(): kernel module load    */
+#define TRACE_EVENT_MPROTECT      19   /* mprotect(): memory protection change */
+#define TRACE_EVENT_BIND          20   /* bind(): port binding                  */
+#define TRACE_EVENT_SOCKET        21   /* socket(): socket creation             */
+#define TRACE_EVENT_LISTEN        22   /* listen(): start listening             */
+#define TRACE_EVENT_DUP           23   /* dup3(): file descriptor duplication   */
+#define TRACE_EVENT_PIPE          24   /* pipe2(): pipe creation                */
+#define TRACE_EVENT_PRCTL         25   /* prctl(): process control              */
+#define TRACE_EVENT_MEMFD         26  /* memfd_create(): memory file creation */
+#define TRACE_EVENT_INIT_MODULE   27  /* init_module(): kernel module (raw)    */
+#define TRACE_EVENT_SENDTO        28  /* sendto(): unconnected UDP egress      */
+#define TRACE_EVENT_BPF_SYSCALL   29  /* bpf(): BPF program/map manipulation   */
+#define TRACE_EVENT_EXEC_EXIT     30  /* sys_exit execve: execve() result      */
+#define TRACE_EVENT_CONNECT_EXIT  31  /* sys_exit connect: connect() result    */
 
 #define TRACE_EVENT_MAX           31
 
@@ -67,11 +67,11 @@
  *  SEVERITY LEVELS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-#define SEV_INFO      0   /* informational — normal operation        */
-#define SEV_LOW       1   /* low — slightly unusual                  */
-#define SEV_MEDIUM    2   /* medium — suspicious activity            */
-#define SEV_HIGH      3   /* high — likely attack                    */
-#define SEV_CRITICAL  4   /* critical — confirmed compromise pattern */
+#define SEV_INFO      0   /* informational: normal operation         */
+#define SEV_LOW       1   /* low: slightly unusual                   */
+#define SEV_MEDIUM    2   /* medium: suspicious activity             */
+#define SEV_HIGH      3   /* high: likely attack                     */
+#define SEV_CRITICAL  4   /* critical: confirmed compromise pattern */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  CATEGORIES (bitflags)
@@ -94,7 +94,7 @@
 #define TRACE_ARG_CHUNK     128  /* max bytes copied per argument (8×128 = buffer) */
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  TRACE CONFIG — per-event-type enable/disable (key=0, single entry)
+ *  TRACE CONFIG: per-event-type enable/disable (key=0, single entry)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 struct trace_config {
@@ -189,7 +189,7 @@ struct trace_open_ctl {
  *  ring used to fill with INFO openat and drop whatever came next, MEDIUM+
  *  events included. Past a fill level, low-value events are shed instead of
  *  exported and counted per event type in trace_shed_stats:
- *    ≥ 6/8 full: events of TRACE_NOISE_TYPES below MEDIUM — the file and
+ *    ≥ 6/8 full: events of TRACE_NOISE_TYPES below MEDIUM: the file and
  *                network types the control plane's noise filter does not
  *                store below MEDIUM anyway;
  *    ≥ 7/8 full: every event below MEDIUM.
@@ -225,7 +225,7 @@ struct trace_open_ctl {
 
 struct wafio_event {
     /* ── identity (32 bytes) ──────────────────────────────────────────── */
-    __u64 timestamp_ns;          /* bpf_ktime_get_ns() — monotonic        */
+    __u64 timestamp_ns;          /* bpf_ktime_get_ns(): monotonic         */
     __u64 cgroup_id;             /* bpf_get_current_cgroup_id()           */
     __u32 pid;                   /* userspace PID (kernel tgid)           */
     __u32 tid;                   /* kernel thread ID (kernel pid)         */
@@ -257,7 +257,7 @@ struct wafio_event {
     char  grandparent_comm[TRACE_COMM_LEN];  /* real_parent->real_parent->comm */
 
     /* ── enforcement (8 bytes) ────────────────────────────────────────── */
-    __u32 action;                /* TRACE_ACTION_* — action taken         */
+    __u32 action;                /* TRACE_ACTION_*: action taken          */
     __u32 policy_id;             /* which policy triggered (0 = none)     */
     __s32 signal_result;
     __u32 signal_attempted;
@@ -272,7 +272,7 @@ struct wafio_event {
  * older objects (no flags). */
 
 /* proc_flags: the process was PID 1 or in trace_protected_tgids when the event
- * was produced — the agent-verified protected set, or a child forked by it
+ * was produced: the agent-verified protected set, or a child forked by it
  * that has not exec'd since. Detection rules key on it instead of the
  * attacker-settable comm. */
 #define TRACE_PROC_PROTECTED 1

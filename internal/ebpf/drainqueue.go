@@ -22,7 +22,7 @@ func newDrainQueue[T any](capacity int) *drainQueue[T] {
 	return &drainQueue[T]{buf: make([]T, capacity)}
 }
 
-// push appends an event. When the queue is full the OLDEST event is dropped —
+// push appends an event. When the queue is full the OLDEST event is dropped:
 // under sustained overload the freshest events survive.
 func (q *drainQueue[T]) push(v T) {
 	q.mu.Lock()

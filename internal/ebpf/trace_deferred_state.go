@@ -10,7 +10,7 @@ const deferredResultPending int32 = 1
 
 // deferredClaimGrace: a claim (state 1) is completed within one program run
 // (microseconds). One still standing this long after the request expired was
-// abandoned — a program that claimed a hash element the agent had just
+// abandoned: a program that claimed a hash element the agent had just
 // deleted and reused for this request, then found it was not its own.
 const deferredClaimGrace = uint64(time.Second)
 

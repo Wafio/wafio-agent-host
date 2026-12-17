@@ -1,4 +1,4 @@
-// Command wafio-host-agent — host-scoped eBPF kernel firewall + runtime
+// Command wafio-host-agent: host-scoped eBPF kernel firewall + runtime
 // tracing agent. This binary does NOT perform L7 WAF analysis; pair it with
 // wafio-waf-agent if you need HTTP inspection on the same host.
 //
@@ -91,7 +91,7 @@ func init() {
 		"replace the built-in protected names and unit-bound paths (WAF agent, systemd-networkd) instead of extending them (env "+agent.EnvProtectedReplaceDefaults+")")
 
 	// Local control/callback listener. Only used for ops callbacks from the
-	// control plane (block-ip, reload, etc.) — NOT for HTTP analysis.
+	// control plane (block-ip, reload, etc.), NOT for HTTP analysis.
 	rootCmd.Flags().StringVar(&cfg.ListenAddr, "listen", "127.0.0.1:18089", "local control/callback HTTP listen address")
 	// Local API token: generated each start, required as Bearer on
 	// every local route except /healthz.

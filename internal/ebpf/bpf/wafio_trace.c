@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
-// wafio_trace.c — Enterprise runtime security tracing via eBPF tracepoints.
+// wafio_trace.c: Enterprise runtime security tracing via eBPF tracepoints.
 //
 //  Hooks 20+ syscalls across four domains:
-//    • Process   — execve, execveat, clone/fork, exit, kill, prctl
-//    • File      — openat, unlinkat, renameat2, fchmodat, fchownat
-//    • Network   — connect, accept4, bind, socket, listen
-//    • Security  — setuid, setgid, ptrace, finit_module, init_module,
+//    • Process:    execve, execveat, clone/fork, exit, kill, prctl
+//    • File:       openat, unlinkat, renameat2, fchmodat, fchownat
+//    • Network:    connect, accept4, bind, socket, listen
+//    • Security:   setuid, setgid, ptrace, finit_module, init_module,
 //                   mount, mprotect, memfd_create, dup3, pipe2
 //
 //  Events are emitted into a shared BPF_MAP_TYPE_RINGBUF and consumed by the
@@ -49,7 +49,7 @@ struct {
     __uint(max_entries, 1);
 } trace_config_map SEC(".maps");
 
-/* Enforcement rules map — keyed by event_type for O(1) lookup */
+/* Enforcement rules map: keyed by event_type for O(1) lookup */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key,   __u32);          /* event_type (TRACE_EVENT_*) */
@@ -703,7 +703,7 @@ static __always_inline __u16 trace_ntohs(__u16 v)
  *  Called AFTER event is fully populated but BEFORE bpf_ringbuf_submit().
  *  Looks up the enforcement rule for this event_type, checks severity
  *  threshold, and applies the configured action (ALERT / KILL).
- *  On KILL: sends SIGKILL via bpf_send_signal() — signal acceptance is not observed process exit.
+ *  On KILL: sends SIGKILL via bpf_send_signal(). Signal acceptance is not observed process exit.
  *  pid<=1, the agent and trace_protected_tgids entries are refused (-1).
  * ──────────────────────────────────────────────────────────────────────── */
 static __always_inline void enforce_check(struct wafio_event *evt)
@@ -1136,7 +1136,7 @@ static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32
  * (long arguments must survive: the old scheme truncated every
  * argument at 31 bytes).
  *
- * Verifier safety: fixed compile-time slot offsets via X-macro expansion —
+ * Verifier safety: fixed compile-time slot offsets via X-macro expansion:
  * every probe_write touches evt->args + <literal>, which the verifier bounds
  * statically. 8 slots × 128 bytes (127 usable per argument). Zero padding
  * between slots is invisible to the userspace NUL-split join.
@@ -1167,7 +1167,7 @@ read_argv_into(struct wafio_event *evt, const char * const *argv)
 	READ_ARG_SLOT(5); READ_ARG_SLOT(6); READ_ARG_SLOT(7); READ_ARG_SLOT(8);
 }
 
-/* ── execve() — command execution ────────────────────────────────────────── */
+/* ── execve(): command execution ─────────────────────────────────────────── */
 static __always_inline int sys_enter_execve_args(const __u64 *a)
 {
     if (!should_trace(TRACE_EVENT_EXECVE, SEV_INFO))
@@ -1212,7 +1212,7 @@ int trace_ksys_execve(struct pt_regs *ctx)
 }
 #endif
 
-/* ── execveat() — command execution (alternate) ──────────────────────────── */
+/* ── execveat(): command execution (alternate) ───────────────────────────── */
 static __always_inline int sys_enter_execveat_args(const __u64 *a)
 {
     if (!should_trace(TRACE_EVENT_EXECVEAT, SEV_INFO))
@@ -1254,7 +1254,7 @@ int trace_ksys_execveat(struct pt_regs *ctx)
 }
 #endif
 
-/* ── sched_process_fork — process creation (covers clone/fork/vfork) ─────── */
+/* ── sched_process_fork: process creation (covers clone/fork/vfork) ──────── */
 /* The formatted tracepoint changed its comm fields to __data_loc in Linux 6.16.
  * Raw TP arguments remain parent/child task_struct pointers across kernels. */
 SEC("raw_tracepoint/sched_process_fork")
@@ -1280,7 +1280,7 @@ int trace_sched_process_fork(struct bpf_raw_tracepoint_args *ctx)
     return 0;
 }
 
-/* ── sched_process_exit — process exit ───────────────────────────────────── */
+/* ── sched_process_exit: process exit ────────────────────────────────────── */
 SEC("tracepoint/sched/sched_process_exit")
 int trace_sched_process_exit(struct sched_process_exit_ctx *ctx)
 {
@@ -1304,7 +1304,7 @@ int trace_sched_process_exit(struct sched_process_exit_ctx *ctx)
     return 0;
 }
 
-/* ── sched_process_exec — protected-set maintenance only ────────────────── */
+/* ── sched_process_exec: protected-set maintenance only ─────────────────── */
 /* No event: execve/execveat entry and exec_exit already report the exec. */
 SEC("tracepoint/sched/sched_process_exec")
 int trace_sched_process_exec(void *ctx)
@@ -1336,7 +1336,7 @@ int trace_sys_exit_setresuid(void *ctx)
     return 0;
 }
 
-/* ── kill() — send signal ────────────────────────────────────────────────── */
+/* ── kill(): send signal ─────────────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_kill")
 int trace_sys_enter_kill(struct syscall_enter_ctx *ctx)
 {
@@ -1363,7 +1363,7 @@ int trace_sys_enter_kill(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── prctl() — process control ───────────────────────────────────────────── */
+/* ── prctl(): process control ────────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_prctl")
 int trace_sys_enter_prctl(struct syscall_enter_ctx *ctx)
 {
@@ -1415,7 +1415,7 @@ int trace_sys_enter_prctl(struct syscall_enter_ctx *ctx)
 /* O_RDWR: what an openat2 with an unreadable open_how is taken to request. */
 #define TRACE_O_RDWR 02
 
-/* ── open event — openat() and open/creat/openat2 ───────────────────────── */
+/* ── open event: openat() and open/creat/openat2 ────────────────────────── */
 /* One event shape for every open syscall, so policies, detection rules and
  * kill-candidate routing see them alike: detail = dirfd, flags = open
  * flags; mark = TRACE_EVT_* bits for proc_flags; kind = TRACE_OPEN_KIND_* of
@@ -1509,8 +1509,8 @@ int trace_ksys_openat(struct pt_regs *ctx)
 /* openat2(dfd, filename, struct open_how *how, size): how->flags is the
  * first __u64; the kernel refuses bits above 31 (EINVAL), so the low word
  * is the whole of it. The tracepoint cannot fault a page in, so a read that
- * fails may still leave the syscall a readable how: fail closed — O_RDWR,
- * marked TRACE_EVT_ARGS_UNREADABLE. */
+ * fails may still leave the syscall a readable how: fail closed (O_RDWR,
+ * marked TRACE_EVT_ARGS_UNREADABLE). */
 static __always_inline int sys_enter_openat2_args(const __u64 *a, __u32 kind)
 {
     __u64 how_flags = 0;
@@ -1538,7 +1538,7 @@ int trace_ksys_openat2(struct pt_regs *ctx)
 }
 #endif
 
-/* Legacy syscalls without a dirfd (x86_64; arm64 and riscv lack them — the
+/* Legacy syscalls without a dirfd (x86_64; arm64 and riscv lack them: the
  * agent skips a missing tracepoint). */
 static __always_inline int sys_enter_open_args(const __u64 *a, __u32 kind)
 {
@@ -1611,7 +1611,7 @@ int trace_sys_exit_creat(struct syscall_exit_ctx *ctx)
     return trace_open_exit(TRACE_OPEN_KIND_CREAT, ctx->ret);
 }
 
-/* ── unlink event — unlinkat() and unlink() ──────────────────────────────── */
+/* ── unlink event: unlinkat() and unlink() ───────────────────────────────── */
 static __always_inline int
 trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
 {
@@ -1676,7 +1676,7 @@ int trace_ksys_unlink(struct pt_regs *ctx)
 }
 #endif
 
-/* ── rename event — renameat2() and rename()/renameat() ──────────────────── */
+/* ── rename event: renameat2() and rename()/renameat() ───────────────────── */
 /* Both directory fds are recorded: detail = old dirfd, aux =
  * new dirfd, marked TRACE_EVT_DIRFDS; the agent resolves each relative path
  * against its own dirfd like the other *at calls. */
@@ -1773,7 +1773,7 @@ int trace_ksys_rename(struct pt_regs *ctx)
 }
 #endif
 
-/* ── chmod event — fchmodat() and chmod()/fchmodat2() ──────────────────── */
+/* ── chmod event: fchmodat() and chmod()/fchmodat2() ───────────────────── */
 static __always_inline int
 trace_chmod_path(__u32 dirfd, const char *fn, __u32 mode)
 {
@@ -1865,7 +1865,7 @@ int trace_ksys_chmod(struct pt_regs *ctx)
 }
 #endif
 
-/* ── fchownat() — ownership change ──────────────────────────────────────── */
+/* ── fchownat(): ownership change ───────────────────────────────────────── */
 static __always_inline int sys_enter_fchownat_args(const __u64 *a)
 {
     if (!should_trace(TRACE_EVENT_CHOWN, SEV_LOW))
@@ -1911,7 +1911,7 @@ int trace_ksys_fchownat(struct pt_regs *ctx)
  *  NETWORK HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* ── connect() — outbound connection ─────────────────────────────────────── */
+/* ── connect(): outbound connection ──────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_connect")
 int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
 {
@@ -1959,7 +1959,7 @@ int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── accept4() — inbound connection ──────────────────────────────────────── */
+/* ── accept4(): inbound connection ───────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_accept4")
 int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
 {
@@ -1979,7 +1979,7 @@ int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── bind() — port binding ───────────────────────────────────────────────── */
+/* ── bind(): port binding ────────────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_bind")
 int trace_sys_enter_bind(struct syscall_enter_ctx *ctx)
 {
@@ -2022,7 +2022,7 @@ int trace_sys_enter_bind(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── socket() — socket creation ──────────────────────────────────────────── */
+/* ── socket(): socket creation ───────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_socket")
 int trace_sys_enter_socket(struct syscall_enter_ctx *ctx)
 {
@@ -2053,7 +2053,7 @@ int trace_sys_enter_socket(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── listen() — start listening ──────────────────────────────────────────── */
+/* ── listen(): start listening ───────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_listen")
 int trace_sys_enter_listen(struct syscall_enter_ctx *ctx)
 {
@@ -2073,7 +2073,7 @@ int trace_sys_enter_listen(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── sendto() — unconnected UDP egress ─────────────────────────────────────
+/* ── sendto(): unconnected UDP egress ──────────────────────────────────────
  *  connect()-based coverage is blind to UDP sends that never call connect:
  *  hardcoded-IP C2 beacons and DNS exfiltration both ship via sendto.
  *  args[0]=fd, args[1]=buf, args[2]=len, args[4]=dest sockaddr, args[5]=addrlen
@@ -2117,7 +2117,7 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── bpf() — BPF program/map manipulation ──────────────────────────────────
+/* ── bpf(): BPF program/map manipulation ───────────────────────────────────
  *  A runtime-security product must see attackers loading their own BPF
  *  (rootkits, hidden keyloggers). The agent's own bpf() traffic is dropped by
  *  the agent-pid filter in should_trace(). args[0]=cmd (BPF_MAP_CREATE=0,
@@ -2161,9 +2161,9 @@ int trace_sys_enter_bpf(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── sys_exit execve — did the exec actually succeed? ──────────────────────
+/* ── sys_exit execve: did the exec actually succeed? ───────────────────────
  *  Enter-side events cannot distinguish a successful exec from an exploit
- *  spray of failing ones. ret_val<0 = failed exec (ENOENT/EACCES/...) — the
+ *  spray of failing ones. ret_val<0 = failed exec (ENOENT/EACCES/...): the
  *  canonical signature of exploit brute-forcing.
  */
 SEC("tracepoint/syscalls/sys_exit_execve")
@@ -2184,7 +2184,7 @@ int trace_sys_exit_execve(struct syscall_exit_ctx *ctx)
     return 0;
 }
 
-/* ── sys_exit connect — successful vs failed connection ────────────────────
+/* ── sys_exit connect: successful vs failed connection ─────────────────────
  *  Enables userspace rules like "successful connection to internal range"
  *  (ret_val >= 0) without the noise of refused/dropped attempts.
  */
@@ -2209,7 +2209,7 @@ int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
  *  SECURITY HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* ── setuid() — privilege change ─────────────────────────────────────────── */
+/* ── setuid(): privilege change ──────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_setuid")
 int trace_sys_enter_setuid(struct syscall_enter_ctx *ctx)
 {
@@ -2235,7 +2235,7 @@ int trace_sys_enter_setuid(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── setgid() — privilege change ─────────────────────────────────────────── */
+/* ── setgid(): privilege change ──────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_setgid")
 int trace_sys_enter_setgid(struct syscall_enter_ctx *ctx)
 {
@@ -2260,7 +2260,7 @@ int trace_sys_enter_setgid(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── ptrace() — process debug/injection ──────────────────────────────────── */
+/* ── ptrace(): process debug/injection ───────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_ptrace")
 int trace_sys_enter_ptrace(struct syscall_enter_ctx *ctx)
 {
@@ -2297,7 +2297,7 @@ int trace_sys_enter_ptrace(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── finit_module() / init_module() — kernel module loading ──────────────── */
+/* ── finit_module() / init_module(): kernel module loading ───────────────── */
 static __always_inline int sys_enter_finit_module_args(const __u64 *a)
 {
     /* Kernel module loading is always critical */
@@ -2374,7 +2374,7 @@ int trace_ksys_init_module(struct pt_regs *ctx)
 }
 #endif
 
-/* ── mount() — filesystem mount ──────────────────────────────────────────── */
+/* ── mount(): filesystem mount ───────────────────────────────────────────── */
 static __always_inline int sys_enter_mount_args(const __u64 *a)
 {
     if (!should_trace(TRACE_EVENT_MOUNT, SEV_HIGH))
@@ -2416,7 +2416,7 @@ int trace_ksys_mount(struct pt_regs *ctx)
 }
 #endif
 
-/* ── umount2() — filesystem unmount ──────────────────────────────────────── */
+/* ── umount2(): filesystem unmount ───────────────────────────────────────── */
 static __always_inline int sys_enter_umount_args(const __u64 *a)
 {
     if (!should_trace(TRACE_EVENT_UMOUNT, SEV_MEDIUM))
@@ -2454,7 +2454,7 @@ int trace_ksys_umount(struct pt_regs *ctx)
 }
 #endif
 
-/* ── mprotect() — memory protection change ───────────────────────────────── */
+/* ── mprotect(): memory protection change ────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_mprotect")
 int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
 {
@@ -2492,7 +2492,7 @@ int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── memfd_create() — anonymous memory-backed file creation ──────────────── */
+/* ── memfd_create(): anonymous memory-backed file creation ───────────────── */
 static __always_inline int sys_enter_memfd_create_args(const __u64 *a)
 {
     /* Creation is also used for ordinary shared memory; execution is separate. */
@@ -2531,7 +2531,7 @@ int trace_ksys_memfd_create(struct pt_regs *ctx)
 }
 #endif
 
-/* ── dup3() — file descriptor duplication ────────────────────────────────── */
+/* ── dup3(): file descriptor duplication ─────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_dup3")
 int trace_sys_enter_dup3(struct syscall_enter_ctx *ctx)
 {
@@ -2555,7 +2555,7 @@ int trace_sys_enter_dup3(struct syscall_enter_ctx *ctx)
     return 0;
 }
 
-/* ── pipe2() — pipe creation ─────────────────────────────────────────────── */
+/* ── pipe2(): pipe creation ──────────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_pipe2")
 int trace_sys_enter_pipe2(struct syscall_enter_ctx *ctx)
 {

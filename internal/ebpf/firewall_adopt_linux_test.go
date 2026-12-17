@@ -12,8 +12,8 @@ import (
 	cebpf "github.com/cilium/ebpf"
 )
 
-// A flow whose first packet after the attach is one the host sends —
-// an SSH session that predates the agent — is the reply side of an inbound
+// A flow whose first packet after the attach is one the host sends
+// (an SSH session that predates the agent) is the reply side of an inbound
 // connection when the kernel holds an established connection for exactly that
 // 4-tuple and a TCP listener owns its local port. Adopting it as a host-opened
 // flow put it under the egress port policy with the client's ephemeral port as
@@ -167,7 +167,7 @@ func TestKernelPreexistingInboundSurvivesEgressDeny(t *testing.T) {
 
 // A listener alone is not an inbound flow: a process with CAP_NET_RAW can emit
 // a plain ACK sourced from a listening port (sshd :22) to any destination.
-// With no connection for the tuple the packet is host-opened — no inbound
+// With no connection for the tuple the packet is host-opened: no inbound
 // entry, dropped under egress Deny All.
 func TestKernelForgedAckFromListenerIsNotAdopted(t *testing.T) {
 	for _, fam := range adoptFamilies {

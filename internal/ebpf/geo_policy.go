@@ -99,7 +99,7 @@ func captureGeo(s geoRangeStore) (*GeoSnapshot, error) {
 // through:
 //
 //   - to allow: the desired ranges are written first (block mode ignores
-//     allowed ranges), then the mode record, then the old ranges go — so an
+//     allowed ranges), then the mode record, then the old ranges go, so an
 //     allowed source is never unlisted while allow mode is on;
 //   - to block: the mode record first (allowed ranges then mean nothing),
 //     then the blocked ranges are written and the old ones go.

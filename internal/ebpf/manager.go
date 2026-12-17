@@ -396,7 +396,7 @@ func (m *Manager) loadTC() error {
 
 	// Reuse shared maps from XDP collection. A replacement must exist in the
 	// TC spec (cilium/ebpf rejects unknown names), so a TC object older than
-	// the XDP object still loads — without the maps it does not know.
+	// the XDP object still loads, without the maps it does not know.
 	//
 	// Size and flags of each replacement are those of the XDP map: the
 	// objects may declare other sizes or flags (an older TC object, another
@@ -517,7 +517,7 @@ func (m *Manager) writeDefaultConfig() error {
 	}
 
 	// Default rate config: 10k pps, 100Mbps, 1000 syn/s, all with burst.
-	// SynPressurePPS: global pressure mode arms at 50k SYN/s aggregate —
+	// SynPressurePPS: global pressure mode arms at 50k SYN/s aggregate,
 	// far above legitimate traffic, far below a real distributed flood.
 	var rateCfg RateConfig
 	rateCfg.FromAPI(def.Rate)

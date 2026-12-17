@@ -158,7 +158,7 @@ func (w *K8sWatcher) Start(ctx context.Context) {
 
 // watchPods streams GET /api/v1/pods and rewrites the container → pod map on
 // every snapshot (full-list watch: simple, self-healing, small at node scale
-// when restricted to the local namespace — here we watch all pods visible to
+// when restricted to the local namespace: here we watch all pods visible to
 // the service account, which on a node-restricted RBAC is the node's pods).
 func (w *K8sWatcher) watchPods(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", w.baseURL+"/api/v1/pods", nil)

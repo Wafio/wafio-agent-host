@@ -229,7 +229,7 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	}
 
 	// The dataplane must know the control plane before the stream
-	// exists, so egress Deny All or a blocklist can never cut it — and the
+	// exists, so egress Deny All or a blocklist can never cut it, and the
 	// stream dials exactly the endpoints the dataplane passes.
 	pinned := refreshControlPlaneEndpoints(ctx, cfg.serverAddr)
 	if len(pinned) > 0 {
@@ -552,8 +552,8 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 		return nil
 	}
 	// Host/eBPF agents receive BundleUpdate for two kinds of payloads:
-	//   - {"trace_policies": [...]}    — enforcement policy sync
-	//   - {"ebpf_state": {...}}         — desired eBPF state push
+	//   - {"trace_policies": [...]}:      enforcement policy sync
+	//   - {"ebpf_state": {...}}:          desired eBPF state push
 	err := apply(bundle)
 	ack := &agentv1.CommandAck{CommandId: bundle.GetCommandId(), Ok: err == nil}
 	if err != nil {

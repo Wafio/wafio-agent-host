@@ -46,8 +46,8 @@ func localAPITokenPath(cfg HostConfig) string {
 }
 
 // withLocalAPIAuth gates the local listener and logs each local
-// mutation — method, path, peer and status, never the token. /healthz is
-// always open. Every other route — eBPF, trace, SSE, unknown paths — needs
+// mutation: method, path, peer and status, never the token. /healthz is
+// always open. Every other route (eBPF, trace, SSE, unknown paths) needs
 // "Authorization: Bearer <local token>". An empty token matches nothing (fail
 // closed).
 func withLocalAPIAuth(token string, next fasthttp.RequestHandler) fasthttp.RequestHandler {

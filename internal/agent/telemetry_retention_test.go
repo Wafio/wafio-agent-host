@@ -56,7 +56,7 @@ func TestTelemetryRetentionBoundsAndExpiryAccountLostEvents(t *testing.T) {
 }
 
 // Trace events of a discarded batch reach the trace loss
-// accounting by class — on expiry, on a full queue and on an encode failure.
+// accounting by class: on expiry, on a full queue and on an encode failure.
 // Index: wafebpf.TraceClass (0 significant, 1 watched, 2 noise).
 func TestTelemetryRetentionReportsTraceLoss(t *testing.T) {
 	q := newTelemetryRetention(1, 1024, time.Minute)

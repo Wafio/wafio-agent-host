@@ -339,7 +339,7 @@ func TestProtectedPIDReasonGuards(t *testing.T) {
 			t.Errorf("pid %d must be killable, refused: %s", pid, reason)
 		}
 	}
-	// Process gone from /proc: nothing to verify and nothing left to kill —
+	// Process gone from /proc: nothing to verify and nothing left to kill:
 	// the event comm alone never protects (pidfd_open then reports the exit).
 	if reason := s.protectedPIDReason(root, 999, self, "sshd"); reason != "" {
 		t.Errorf("vanished process protected by its event comm: %s", reason)
@@ -531,7 +531,7 @@ func TestProcIdentityDenied(t *testing.T) {
 	if !procIdentityDenied(denied) {
 		t.Fatal("unreadable pid 1 exe not reported as denied")
 	}
-	// What the scan sees in that state: no identity, so no match — the
+	// What the scan sees in that state: no identity, so no match, the
 	// failure the self-check must name instead of reporting 0 as healthy.
 	if got, _, err := s.scanProtectedTGIDs(denied, 4242); err != nil || len(got) != 0 {
 		t.Fatalf("scan under denial = %v, %v", got, err)

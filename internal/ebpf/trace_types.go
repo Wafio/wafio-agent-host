@@ -51,7 +51,7 @@ const TraceEventSize = 1432
 const TraceEventSizeWithIdentity = 1440
 
 // traceProcProtected mirrors TRACE_PROC_PROTECTED: when the kernel produced
-// the event, the process was PID 1 or in trace_protected_tgids — the
+// the event, the process was PID 1 or in trace_protected_tgids: the
 // agent-verified protected set (host binary by inode, root, no loader
 // injection) or a child forked by such a process that has not exec'd since.
 const traceProcProtected uint32 = 1
@@ -98,7 +98,7 @@ type RawTraceEvent struct {
 	Args            [1024]byte
 	ParentComm      [16]byte // real_parent->comm (process lineage)
 	GrandparentComm [16]byte // real_parent->real_parent->comm
-	Action          uint32   // TRACE_ACTION_* — enforcement action taken
+	Action          uint32   // TRACE_ACTION_*: enforcement action taken
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
@@ -706,7 +706,7 @@ type TraceStatus struct {
 	// ForwardFiltered* count the events not sent since the agent started
 	// because the control plane would discard them: a suppress rule matched
 	// (Suppressed), or ingest would neither store nor correlate them
-	// (Unstored). Not loss — the rule hits they carry are reported.
+	// (Unstored). Not loss: the rule hits they carry are reported.
 	ForwardFilter             string `json:"forward_filter,omitempty"`
 	ForwardFilterDigest       string `json:"forward_filter_digest,omitempty"`
 	ForwardFilteredSuppressed uint64 `json:"forward_filtered_suppressed"`
@@ -779,7 +779,7 @@ type EnforcementLogEntry struct {
 	Mode          string     `json:"mode"`                     // "kernel" | "userspace"
 	Event         TraceEvent `json:"event"`
 
-	// MITRE ATT&CK attribution — copied off the matching policy at log time.
+	// MITRE ATT&CK attribution: copied off the matching policy at log time.
 	// Stored on every entry (denormalized) so downstream SIEM ingestion does
 	// not need to round-trip back to the policy store. `omitempty` keeps the
 	// wire format compatible with old servers that don't know these fields.

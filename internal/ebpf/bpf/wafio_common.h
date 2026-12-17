@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// wafio_common.h — Shared definitions between all Wafio eBPF programs.
+// wafio_common.h: Shared definitions between all Wafio eBPF programs.
 // Enterprise WAF kernel dataplane: IP firewall, SYN-flood, rate-limit, metrics.
 //
 // CO-RE (Compile Once, Run Everywhere): uses vmlinux.h for all kernel types.
@@ -8,7 +8,7 @@
 #ifndef __WAFIO_COMMON_H__
 #define __WAFIO_COMMON_H__
 
-#include "vmlinux.h"          /* all kernel types from BTF — CO-RE portable  */
+#include "vmlinux.h"          /* all kernel types from BTF: CO-RE portable   */
 #include "wafio_compat.h"     /* UAPI constants not in BTF (ETH_P_IP, etc.)  */
 #include <bpf/bpf_helpers.h>  /* SEC(), __uint/__type, bpf_map_lookup_elem() */
 #include <bpf/bpf_endian.h>   /* bpf_htons / bpf_ntohs                       */
@@ -115,7 +115,7 @@ struct subnet_val {
  * else IPPROTO_TCP or IPPROTO_UDP). An entry without ALLOW_F_ALL decides
  * only for a TCP or UDP packet whose destination port lies in one of its
  * first nscopes scopes (lo..hi inclusive, lo >= 1); every other packet of
- * the source — ICMP, other protocols, ports outside the scopes — walks on
+ * the source (ICMP, other protocols, ports outside the scopes) walks on
  * to a shorter prefix and then the normal path. */
 struct allow_scope {
     __u16 lo;
@@ -203,15 +203,15 @@ struct conn_key {
 } __attribute__((packed));
 
 /* flags_seen marks (bits above the 8 TCP flag bits):
- *   CONN_OUTBOUND — TC egress entry of a flow this host opened; its replies
+ *   CONN_OUTBOUND:  TC egress entry of a flow this host opened; its replies
  *                   pass the ingress default deny and wildcard blocklists.
- *   CONN_REPLY    — XDP ingress entry created by such a reply. It is the
+ *   CONN_REPLY:     XDP ingress entry created by such a reply. It is the
  *                   reply side of a host-opened flow, NOT a tracked inbound
  *                   connection, so TC must not exempt the flow's outbound
  *                   packets from the egress port filter. TC
  *                   also sets it on an XDP entry it finds to be the remote
  *                   side of a flow this host opened (tc_verify_inbound).
- *   CONN_VERIFIED — XDP ingress entry TC confirmed as an inbound connection:
+ *   CONN_VERIFIED:  XDP ingress entry TC confirmed as an inbound connection:
  *                   the host answered its SYN with a SYN-ACK, or the kernel
  *                   holds a connection for exactly the tuple and a TCP
  *                   listener owns its local port; entries TC
@@ -220,7 +220,7 @@ struct conn_key {
 #define CONN_OUTBOUND (1U << 31)
 #define CONN_REPLY    (1U << 30)
 #define CONN_VERIFIED (1U << 29)
-/* CONN_HOST_ACKED — XDP ingress entry of an inbound TCP connection on which
+/* CONN_HOST_ACKED: XDP ingress entry of an inbound TCP connection on which
  * TC saw the host send a segment without SYN or RST after the handshake (an
  * ACK or data). Together with CONN_VERIFIED and tcp_state 1 it exempts the
  * connection from the per-IP rate limit; a blind spoofed handshake
@@ -228,8 +228,8 @@ struct conn_key {
 #define CONN_HOST_ACKED (1U << 28)
 #define CONN_TCP_TTL_NS 300000000000ULL
 /* Established inbound TCP connections (tcp_state 1) keep their egress reply
- * exemption this long without traffic — the netfilter default for
- * established flows — so an idle SSH session is not stalled when the server
+ * exemption this long without traffic (the netfilter default for
+ * established flows), so an idle SSH session is not stalled when the server
  * speaks first after five quiet minutes. */
 #define CONN_TCP_EST_TTL_NS 432000000000000ULL
 #define CONN_UDP_TTL_NS 30000000000ULL
@@ -265,7 +265,7 @@ struct syn_state {
 };
 
 /* ── Global SYN pressure (per-CPU, stateless-adjacent mitigation) ────────── */
-/* PERCPU map: each CPU owns its copy — no spin_lock (unsupported on per-CPU
+/* PERCPU map: each CPU owns its copy: no spin_lock (unsupported on per-CPU
  * maps, and unnecessary since there is no cross-CPU sharing). */
 
 struct syn_pressure_state {
@@ -435,11 +435,11 @@ struct port_policy_config {
 /*
  * Kept out of wafio_conntrack (inbound packets of other hosts' DHCP traffic
  * share its keys). Both maps are shared by XDP and TC.
- *   wafio_dhcp_pending — broadcast BOOTREQUESTs this host sent, keyed by xid
+ *   wafio_dhcp_pending: broadcast BOOTREQUESTs this host sent, keyed by xid
  *     (wire order): TC records xid + chaddr; XDP accepts a BOOTREPLY only
  *     with that xid and chaddr, addressed to broadcast or to that hardware
  *     address, within DHCP_PENDING_TTL_NS. Inbound packets never write it.
- *   wafio_dhcp_servers — sources of such replies (learned by XDP); TC passes
+ *   wafio_dhcp_servers: sources of such replies (learned by XDP); TC passes
  *     the unicast RENEW/RELEASE to them for DHCP_SERVER_TTL_NS, after which
  *     the client falls back to a broadcast REBIND.
  */
