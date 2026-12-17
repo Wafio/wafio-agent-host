@@ -1,0 +1,50 @@
+package agent
+
+import (
+	"strings"
+	"testing"
+)
+
+// Every refusal below happens before a map changes, on a host with no
+// managers registered. The order of the checks is part of what the control
+// plane sees in the acknowledgement.
+func TestApplyEBPFBundleRefusals(t *testing.T) {
+	alert := func(id string) string {
+		return `{"id":` + id + `,"name":"p","enabled":true,"action":"alert","match_comm":"nc"}`
+	}
+	tests := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"not json", `not json`, "invalid character"},
+		{"empty object", `{}`, "empty host bundle"},
+		{"unknown section", `{"bogus":{}}`, `unsupported host bundle section "bogus"`},
+		{"unknown section beats null policies", `{"trace_policies":null,"bogus":1}`, `unsupported host bundle section "bogus"`},
+		{"null policies", `{"trace_policies":null}`, "trace_policies must be an array"},
+		{"policies not an array", `{"trace_policies":{}}`, "cannot unmarshal"},
+		{"policy without a name", `{"trace_policies":[{"id":1}]}`, "policy name is required"},
+		{"policy without an id", `{"trace_policies":[{"name":"p"}]}`, "invalid or duplicate policy identity"},
+		{"duplicate policy id", `{"trace_policies":[` + alert("5") + `,` + alert("5") + `]}`, "invalid or duplicate policy identity"},
+		{"policies without a trace manager", `{"trace_policies":[` + alert("5") + `]}`, "runtime tracing unavailable"},
+		{"policies are checked before the state", `{"trace_policies":[` + alert("5") + `],"ebpf_state":null}`, "runtime tracing unavailable"},
+		{"null state", `{"ebpf_state":null}`, "ebpf_state must be an object"},
+		{"state not an object", `{"ebpf_state":[]}`, "STATE_INVALID"},
+		{"state that fails validation", `{"ebpf_state":{"blocklist":[{"ip":"10.0.0.0/33"}]}}`, "the previous firewall policy stays in force"},
+		{"firewall state without a firewall", `{"ebpf_state":{"blocklist":[{"ip":"10.1.1.1"}]}}`, "firewall unavailable"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := applyEBPFBundleWith([]byte(tc.payload), 0, false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyEBPFBundleAcceptsAnEmptyState(t *testing.T) {
+	if err := applyEBPFBundleWith([]byte(`{"ebpf_state":{}}`), 0, false); err != nil {
+		t.Fatalf("an empty desired state with no managers: %v", err)
+	}
+}
