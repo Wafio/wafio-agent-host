@@ -10,15 +10,13 @@ import (
 	"unicode"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Protected-process configuration
+// Protected-process configuration
 //
-//  Operators extend the protected set with their own daemons (host agent
-//  --protected-processes / WAFIO_PROTECTED_PROCESSES and
-//  --protected-exe-paths / WAFIO_PROTECTED_EXE_PATHS). Configured names are
-//  ADDED to DefaultProtectedProcessNames; the built-in names are dropped only
-//  when ReplaceDefaults is set explicitly.
-// ────────────────────────────────────────────────────────────────────────────
+// Operators extend the protected set with their own daemons (host agent
+// --protected-processes / WAFIO_PROTECTED_PROCESSES and
+// --protected-exe-paths / WAFIO_PROTECTED_EXE_PATHS). Configured names are
+// ADDED to DefaultProtectedProcessNames; the built-in names are dropped only
+// when ReplaceDefaults is set explicitly.
 
 const (
 	// maxProtectedNameLen is NAME_MAX: no executable basename is longer.
@@ -335,10 +333,6 @@ func sortedKeys(m map[string]struct{}) []string {
 	slices.Sort(out)
 	return out
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Startup self-check
-// ────────────────────────────────────────────────────────────────────────────
 
 // protectedSelfCheckPrefix starts the startup self-check log line; deploy
 // verification greps for it.

@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  TraceManager Config (platform-independent)
-// ────────────────────────────────────────────────────────────────────────────
-
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
 	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
@@ -43,11 +39,9 @@ func (c TraceManagerConfig) ProtectedConfig() ProtectedProcessConfig {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Raw BPF Trace Event (matches struct wafio_event in wafio_trace.h)
-//  Total: 1440 bytes (1408 core + 8 signal + 8 exact process identity +
-//  8 identity flags); objects before the identity flags emit the first 1432.
-// ────────────────────────────────────────────────────────────────────────────
+// Raw BPF Trace Event (matches struct wafio_event in wafio_trace.h)
+// Total: 1440 bytes (1408 core + 8 signal + 8 exact process identity +
+// 8 identity flags); objects before the identity flags emit the first 1432.
 
 const TraceEventSize = 1432
 
@@ -544,10 +538,6 @@ func prctlOptionName(option uint32) string {
 	return fmt.Sprintf("option=%d", option)
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Config Types (API)
-// ────────────────────────────────────────────────────────────────────────────
-
 // BPF-level config (matches struct trace_config)
 type TraceConfigBPF struct {
 	Enabled      uint32
@@ -611,10 +601,6 @@ func TraceConfigFromBPF(bpf TraceConfigBPF) TraceConfigAPI {
 	return api
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Statistics (API)
-// ────────────────────────────────────────────────────────────────────────────
-
 type TraceStats struct {
 	KernelEventsDropped uint64 `json:"kernel_events_dropped"`
 	// EventsShed: per event name, low-severity events the kernel shed to
@@ -628,10 +614,6 @@ type TraceStats struct {
 	BufferTotal uint64            `json:"buffer_total"` // ring buffer size
 	UptimeMs    int64             `json:"uptime_ms"`
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Trace Status (API)
-// ────────────────────────────────────────────────────────────────────────────
 
 type TraceStatus struct {
 	EnforcementDropped     uint64            `json:"enforcement_dropped"`
@@ -747,10 +729,6 @@ type TraceStatus struct {
 	OpenResultUnknown uint64 `json:"open_result_unknown"`
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Policy (API)
-// ────────────────────────────────────────────────────────────────────────────
-
 // ActionPriority returns the ordering used to pick the "best" matching policy
 // action when multiple policies fire on the same event: kill trumps alert
 // trumps simulate trumps monitor. The raw uint32 constants cannot be used
@@ -790,10 +768,6 @@ type TraceEnforceRuleBPF struct {
 	MinSeverity uint32
 	PolicyID    uint32
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Log Entry (audit trail)
-// ────────────────────────────────────────────────────────────────────────────
 
 type EnforcementLogEntry struct {
 	Timestamp     string     `json:"timestamp"`

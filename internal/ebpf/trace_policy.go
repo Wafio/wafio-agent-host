@@ -11,19 +11,17 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  PolicyEngine — runtime security enforcement policy evaluation & storage
+// PolicyEngine — runtime security enforcement policy evaluation & storage
 //
-//  Supports two enforcement layers:
-//   1. Kernel (BPF): Fast-path per-event-type rules pushed to trace_enforce_map.
-//      Used for "kill on any module_load" type rules. Instant, no userspace delay.
-//   2. Userspace (Go): Rich matching on comm, filename, UID, severity.
-//      Used for regex/substring policies. Slight latency but more flexible.
-//      Kill is delivered by the TraceManager: pidfd_send_signal(SIGKILL) after
-//      verifying the process start time, else a deferred in-kernel request
-//      fired at the process's next traced syscall. Protected processes are
-//      never targeted (trace_protect.go).
-// ────────────────────────────────────────────────────────────────────────────
+// Supports two enforcement layers:
+//  1. Kernel (BPF): Fast-path per-event-type rules pushed to trace_enforce_map.
+//     Used for "kill on any module_load" type rules. Instant, no userspace delay.
+//  2. Userspace (Go): Rich matching on comm, filename, UID, severity.
+//     Used for regex/substring policies. Slight latency but more flexible.
+//     Kill is delivered by the TraceManager: pidfd_send_signal(SIGKILL) after
+//     verifying the process start time, else a deferred in-kernel request
+//     fired at the process's next traced syscall. Protected processes are
+//     never targeted (trace_protect.go).
 
 type PolicyEngine struct {
 	mu                sync.RWMutex
@@ -71,10 +69,6 @@ func (pe *PolicyEngine) SetKernelCallbacks(
 	pe.pushKernelRule = push
 	pe.removeKernelRule = remove
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Policy CRUD
-// ────────────────────────────────────────────────────────────────────────────
 
 // policyHasComplexMatch returns true if the policy uses match criteria that
 // kernel BPF cannot evaluate (comm/filename substring, UID). Such policies
@@ -322,10 +316,6 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 	return result
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Evaluation
-// ────────────────────────────────────────────────────────────────────────────
-
 // Evaluate checks an event against all userspace policies and returns
 // the highest-priority action to take. Also logs enforcement actions.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
@@ -351,7 +341,6 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			bestPri = pri
 		}
 
-		// Increment hit count
 		p.HitCount++
 	}
 
@@ -464,7 +453,6 @@ func (pe *PolicyEngine) RecordKernelEnforcement(evt TraceEvent) {
 
 // matchPolicy checks if an event matches a policy's criteria.
 func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
-	// Check event type
 	if len(p.EventTypes) > 0 {
 		matched := false
 		for _, et := range p.EventTypes {
@@ -478,7 +466,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check minimum severity
 	if p.MinSeverity != "" {
 		minSev := ParseSeverityName(p.MinSeverity)
 		if evt.Severity < minSev {
@@ -530,7 +517,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 		}
 	}
 
-	// Check UID
 	if p.MatchUID != nil {
 		if evt.UID != *p.MatchUID {
 			return false
@@ -572,10 +558,6 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 
 	return true
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Kernel Rule Sync (push policies to BPF map)
-// ────────────────────────────────────────────────────────────────────────────
 
 // syncKernelRulesLocked pushes kernel enforcement rules to the BPF map.
 // For each event type, we find the highest-action enabled kernel-enforce policy.
@@ -710,10 +692,6 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement Log
-// ────────────────────────────────────────────────────────────────────────────
-
 func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.RLock()
 	defer pe.mu.RUnlock()
@@ -726,12 +704,10 @@ func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 		limit = n
 	}
 
-	// Return newest first
 	start := n - limit
 	result := make([]EnforcementLogEntry, limit)
 	copy(result, pe.enforcementLog[start:])
 
-	// Reverse for newest-first
 	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
 		result[i], result[j] = result[j], result[i]
 	}

@@ -19,22 +19,10 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// PushClient — sends eBPF telemetry from agent → wafio server (authenticated)
-// ──────────────────────────────────────────────────────────────────────────────
-//
-// Architecture:
-//   Agent (eBPF) → PushClient → HTTP POST /api/internal/host/ingest → Server → PostgreSQL
-//
-// The agent periodically collects metrics, events, connections, bandwidth, trace
-// events, stats, and enforcement log entries — then POSTs them as a single batch
-// to the server's ingestion endpoint. The server checks the host key and
-// stores data in PostgreSQL.
-//
-// Push intervals:
-//   • metrics + events + trace + enforcement  → every 1s
-//   • connections + bandwidth + stats/status   → every 3s
-
+// PushClient posts the agent's telemetry as one batch to
+// /api/internal/host/ingest. The server checks the host key and stores the data
+// in PostgreSQL. Metrics, events, trace and the enforcement log go every 1s;
+// connections, bandwidth, stats and status every 3s.
 type PushClient struct {
 	httpSendFailures  atomic.Uint64
 	httpDroppedEvents atomic.Uint64
@@ -113,25 +101,12 @@ type PushPayload struct {
 	EBPFStatus  json.RawMessage `json:"ebpf_status,omitempty"`
 	TraceStatus json.RawMessage `json:"trace_status,omitempty"`
 
-	// Metrics
-	Metrics json.RawMessage `json:"metrics,omitempty"`
-
-	// Events (firewall)
-	Events []json.RawMessage `json:"events,omitempty"`
-
-	// Connections snapshot
+	Metrics     json.RawMessage   `json:"metrics,omitempty"`
+	Events      []json.RawMessage `json:"events,omitempty"`
 	Connections []json.RawMessage `json:"connections,omitempty"`
-
-	// Bandwidth snapshot
-	Bandwidth []json.RawMessage `json:"bandwidth,omitempty"`
-
-	// Trace events
+	Bandwidth   []json.RawMessage `json:"bandwidth,omitempty"`
 	TraceEvents []json.RawMessage `json:"trace_events,omitempty"`
-
-	// Trace stats
-	TraceStats json.RawMessage `json:"trace_stats,omitempty"`
-
-	// Enforcement log
+	TraceStats  json.RawMessage   `json:"trace_stats,omitempty"`
 	Enforcement []json.RawMessage `json:"enforcement,omitempty"`
 
 	// RuleStats reports current hit counts from BPF maps so the UI can
@@ -204,7 +179,6 @@ func (pc *PushClient) Run(ctx context.Context) {
 	mediumTick := time.NewTicker(3 * time.Second)
 	defer mediumTick.Stop()
 
-	// Send initial burst
 	pc.pushAll(ctx)
 
 	for {
@@ -278,7 +252,6 @@ func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilt
 // forwarding filter; nil (HTTP push) sends every event and
 // no report.
 func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *traceForwardFilter) {
-	// Metrics
 	if metrics && pc.ebpfMgr != nil {
 		if m, err := pc.ebpfMgr.ReadMetrics(); err == nil {
 			if b, err := json.Marshal(m); err == nil {
@@ -299,12 +272,10 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 		}
 	}
 
-	// Trace events
 	if pc.traceMgr != nil {
 		tevts := pc.traceMgr.DrainRecentTraceEvents(fastBatchLimit)
 		if len(tevts) > 0 {
 			for i := range tevts {
-				// Enrich with container metadata from Docker socket
 				if pc.containerEnricher != nil {
 					pc.enrichTraceEvent(&tevts[i])
 				}

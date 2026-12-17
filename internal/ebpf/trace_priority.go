@@ -8,20 +8,18 @@ import (
 	"time"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Kill-candidate routing
+// Kill-candidate routing
 //
-//  Every traced syscall used to share one 16 MB ring buffer. A process that
-//  floods cheap events (openat at INFO) could fill it, and the event that
-//  should trigger its userspace kill was then dropped like any other — only
-//  counted. The trace object now has a small second ring,
-//  trace_priority_events: submit_event routes an event there when
-//  trace_priority_rules says some enabled Kill policy evaluated in userspace
-//  could select it (event type, minimum severity), or when the kernel already
-//  killed for it. A full priority ring falls back to the shared ring; the
-//  per-CPU trace_priority_stats count routed / full / lost, and a rise in the
-//  drop counters becomes an alert event.
-// ────────────────────────────────────────────────────────────────────────────
+// Every traced syscall used to share one 16 MB ring buffer. A process that
+// floods cheap events (openat at INFO) could fill it, and the event that
+// should trigger its userspace kill was then dropped like any other — only
+// counted. The trace object now has a small second ring,
+// trace_priority_events: submit_event routes an event there when
+// trace_priority_rules says some enabled Kill policy evaluated in userspace
+// could select it (event type, minimum severity), or when the kernel already
+// killed for it. A full priority ring falls back to the shared ring; the
+// per-CPU trace_priority_stats count routed / full / lost, and a rise in the
+// drop counters becomes an alert event.
 
 // killCandidateRoutes returns, per trace event type, the lowest severity at
 // which an enabled Kill policy could select an event of that type. Only

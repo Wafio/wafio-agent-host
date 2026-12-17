@@ -24,10 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  BPF Map Names (must match SEC(".maps") in wafio_trace.c)
-// ────────────────────────────────────────────────────────────────────────────
-
+// Map names. They must match the SEC(".maps") names in wafio_trace.c.
 const (
 	traceMapConfig    = "trace_config_map"
 	traceMapStats     = "trace_stats"
@@ -43,10 +40,6 @@ const (
 	// inheritance budget; such objects are not shipped with this agent).
 	traceMapProtectedBudget = "trace_protected_budget"
 )
-
-// ────────────────────────────────────────────────────────────────────────────
-//  TraceManager — lifecycle controller for runtime security tracing
-// ────────────────────────────────────────────────────────────────────────────
 
 type TraceManager struct {
 	mu sync.RWMutex
@@ -209,10 +202,6 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Lifecycle: Start / Stop / Status
-// ────────────────────────────────────────────────────────────────────────────
-
 func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -244,7 +233,6 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Start ringbuf reader
 	reader, err := ringbuf.NewReader(tm.eventsMap)
 	if err != nil {
 		tm.closeLinks()
@@ -600,10 +588,6 @@ func (tm *TraceManager) IsRunning() bool {
 	return tm.running
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Ring Buffer Reader Loop
-// ────────────────────────────────────────────────────────────────────────────
-
 // ringbufLoop reads one trace ring: the shared trace_events ring, or the
 // kill-candidate priority ring in its own goroutine.
 func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader) {
@@ -657,10 +641,6 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Event Queries
-// ────────────────────────────────────────────────────────────────────────────
-
 // DrainRecentTraceEvents removes and returns up to limit pending events,
 // oldest first — exactly-once delivery for the push loop. Snapshot/query
 // readers use the non-destructive ring (FilterRecentEvents).
@@ -684,10 +664,6 @@ func (tm *TraceManager) TelemetryUrgent() bool {
 func (tm *TraceManager) FilterRecentEvents(category string, minSeverity uint32, limit int) []TraceEvent {
 	return tm.events.filter(category, minSeverity, limit)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Config Read/Write
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) GetConfig() (*TraceConfigAPI, error) {
 	tm.mu.RLock()
@@ -740,10 +716,6 @@ func (tm *TraceManager) writeConfig(bpfCfg TraceConfigBPF) error {
 	binary.LittleEndian.PutUint32(val[16:20], bpfCfg.AgentPid)
 	return tm.configMap.Update(key, val, ebpf.UpdateAny)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Statistics
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) GetStats() (*TraceStats, error) {
 	tm.mu.RLock()
@@ -800,10 +772,6 @@ func (tm *TraceManager) GetStats() (*TraceStats, error) {
 	return stats, nil
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement: BPF Map Operations
-// ────────────────────────────────────────────────────────────────────────────
-
 func (tm *TraceManager) pushKernelRule(eventType uint32, rule TraceEnforceRuleBPF) error {
 	if tm.enforceMap == nil {
 		return fmt.Errorf("enforcement map not available")
@@ -826,10 +794,6 @@ func (tm *TraceManager) removeKernelRule(eventType uint32) error {
 	}
 	return nil
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Enforcement: Policy CRUD (delegates to PolicyEngine)
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, error) {
 	return tm.policyEngine.AddPolicy(p)
@@ -886,10 +850,6 @@ func (tm *TraceManager) noteMissingProgram(probe traceProbe, droppedReason map[s
 	tm.probeFailures[probe.name] = reason
 	tm.log.Printf("trace program %q not available (%s), skipping", probe.funcName, reason)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Status
-// ────────────────────────────────────────────────────────────────────────────
 
 func (tm *TraceManager) Status() TraceStatus {
 	tm.mu.RLock()

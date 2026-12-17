@@ -1,20 +1,12 @@
 package agent
 
-// ebpf_grpc_stream.go — eBPF agent gRPC stream client.
-//
-// Mirrors grpc_stream.go but for the eBPF/runtime-security agent rather than
-// the WAF agent. Key differences:
-//
-//   • BundleUpdate applies host firewall and runtime security snapshots.
-//   • Telemetry (metrics, events, trace, connections, …) is sent every 1 s
-//     (fast path) and 3 s (slow path) as CommandAck messages with
-//     command_id = "ebpf:telemetry". The server-side Stream() handler routes
-//     these to application.HostTelemetryIngest for storage.
-//
-// This approach reuses the existing proto without schema changes:
-//   CommandAck.command_id = "ebpf:telemetry"
-//   CommandAck.ok        = true
-//   CommandAck.error     = <JSON-encoded PushPayload>   ← data, not an error
+// gRPC stream client of the host agent. It mirrors grpc_stream.go of the WAF
+// agent, with two differences. BundleUpdate applies host firewall and runtime
+// security snapshots. Telemetry goes out every 1 s (fast path) and 3 s (slow
+// path) as CommandAck messages with command_id "ebpf:telemetry", ok = true and
+// error = the JSON-encoded PushPayload (data, not an error), so the proto needs
+// no schema change. The server-side Stream() handler routes them to
+// application.HostTelemetryIngest.
 
 import (
 	"context"
@@ -36,10 +28,6 @@ import (
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
 )
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Global state
-// ──────────────────────────────────────────────────────────────────────────────
 
 type ebpfGRPCStreamConfig struct {
 	serverAddr string
@@ -130,10 +118,6 @@ func SetEBPFPushClientRef(pc *PushClient) {
 	ebpfGRPCPushRef = pc
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Public API
-// ──────────────────────────────────────────────────────────────────────────────
-
 // EnableEBPFGRPCStream arms the eBPF agent to maintain a persistent mTLS gRPC
 // connection to the control plane for streaming telemetry. Must be called
 // before StartEBPFGRPCStreamIfConfigured.
@@ -202,10 +186,6 @@ func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
 		runEBPFGRPCStream(ctx, cfg)
 	}()
 }
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Internal reconnect loop
-// ──────────────────────────────────────────────────────────────────────────────
 
 // WaitEBPFGRPCStream waits, at most d, until the stream started by
 // StartEBPFGRPCStreamIfConfigured has ended after its context did, which is

@@ -104,7 +104,6 @@ func (m *Manager) GetRecentEvents(limit int) []Event {
 	if n > limit {
 		start = n - limit
 	}
-	// Return newest first.
 	out := make([]Event, 0, n-start)
 	for i := n - 1; i >= start; i-- {
 		out = append(out, m.recentEvents[i])

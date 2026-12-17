@@ -55,17 +55,17 @@ type Manager struct {
 	decodeFailures  atomic.Uint64
 	mu              sync.RWMutex
 
-	// ── loaded BPF objects ──
+	// loaded BPF objects
 	xdpColl *ebpf.Collection
 	tcColl  *ebpf.Collection
 
-	// ── attached links ──
+	// attached links
 	xdpLink       link.Link
 	tcIngressLink link.Link
 	tcEgressLink  link.Link
 	legacyTC      *legacyTCAttachment
 
-	// ── shortcut map references (from xdpColl / tcColl) ──
+	// shortcut map references (from xdpColl / tcColl)
 	configMap          *ebpf.Map
 	allow4Map          *ebpf.Map // nil on objects without the prefix IP lists
 	allow6Map          *ebpf.Map
@@ -116,23 +116,23 @@ type Manager struct {
 	// applied desired state this object could not enforce (not written).
 	allowlistScopedSkipped int
 
-	// ── perf reader ──
+	// perf reader
 	perfReader *perf.Reader
 
-	// ── config ──
+	// config
 	cfg ManagerConfig
 	log *log.Logger
 
-	// ── state ──
+	// state
 	running   bool
 	startedAt time.Time
 	ifIndex   int
 	ifName    string
 
-	// ── event channel ──
+	// event channel
 	events chan Event
 
-	// ── recent events ring buffer (survives multiple reads) ──
+	// recent events ring buffer (survives multiple reads)
 	recentEvents    []Event
 	recentEventsMu  sync.Mutex
 	maxRecentEvents int
@@ -141,16 +141,16 @@ type Manager struct {
 	// above stays non-destructive for snapshot APIs.
 	pushQueue *drainQueue[Event]
 
-	// ── boot-time offset for converting bpf_ktime_get_ns → wall clock ──
+	// boot-time offset for converting bpf_ktime_get_ns → wall clock
 	bootTimeOffset time.Duration
 
-	// ── metrics snapshot (updated by poller) ──
+	// metrics snapshot (updated by poller)
 	lastMetrics   *Metrics
 	lastMetricsMu sync.RWMutex
 	prevMetrics   *MetricsVal
 	prevMetricsAt time.Time
 
-	// ── map capacity (sampled by the poller, read by Status) ──
+	// map capacity (sampled by the poller, read by Status)
 	capMu     sync.Mutex
 	capSample []MapCapacity
 	capAt     time.Time
@@ -161,7 +161,7 @@ type Manager struct {
 	jailFull    atomic.Uint64
 	jailSweptAt atomic.Int64
 
-	// ── background goroutines ──
+	// background goroutines
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -229,53 +229,46 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.ifIndex = iface.Index
 	m.ifName = iface.Name
 
-	// Ensure pin directory exists.
 	if err := os.MkdirAll(m.cfg.PinPath, 0700); err != nil {
 		return fmt.Errorf("create pin path %s: %w", m.cfg.PinPath, err)
 	}
 
-	// ── Load XDP ──
 	if err := m.loadXDP(); err != nil {
 		m.cleanup()
 		return fmt.Errorf("load XDP: %w", err)
 	}
 
-	// ── Load TC (reuse shared maps from XDP) ──
+	// TC reuses the maps XDP created.
 	if err := m.loadTC(); err != nil {
 		m.cleanup()
 		return fmt.Errorf("load TC: %w", err)
 	}
 
-	// ── Attach XDP ──
 	if err := m.attachXDP(); err != nil {
 		m.cleanup()
 		return fmt.Errorf("attach XDP: %w", err)
 	}
 
-	// ── Attach TC ──
 	if err := m.attachTC(); err != nil {
 		m.cleanup()
 		return fmt.Errorf("attach TC: %w", err)
 	}
 
-	// ── Write default config ──
 	if err := m.writeDefaultConfig(); err != nil {
 		m.log.Printf("WARN: write default config: %v", err)
 	}
 
-	// ── Start perf reader ──
 	if err := m.startPerfReader(); err != nil {
 		m.log.Printf("WARN: start perf reader: %v", err)
 	}
 
-	// ── Compute boot-time offset for bpf_ktime_get_ns → wall-clock conversion ──
+	// Offset that turns bpf_ktime_get_ns into wall-clock time.
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
 		monoNow := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)*time.Nanosecond
 		m.bootTimeOffset = time.Duration(time.Now().UnixNano()) - monoNow
 	}
 
-	// ── Start background goroutines ──
 	bgCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 	m.running = true
@@ -356,7 +349,6 @@ func (m *Manager) loadXDP() error {
 	}
 	m.xdpColl = coll
 
-	// Cache map references.
 	m.configMap = coll.Maps[mapConfig]
 	m.allow4Map = coll.Maps[mapAllow4]
 	m.allow6Map = coll.Maps[mapAllow6]
@@ -438,7 +430,6 @@ func (m *Manager) loadTC() error {
 	}
 	m.tcColl = coll
 
-	// TC-specific maps.
 	m.bandwidthMap = coll.Maps[mapBandwidth]
 	m.anomalyConfigMap = coll.Maps[mapAnomalyConfig]
 	m.egressSubnetV4Map = coll.Maps[mapEgressSubnetV4]
@@ -594,14 +585,12 @@ func (m *Manager) cleanup() {
 		m.tcColl = nil
 	}
 
-	// Clean up pin directory.
 	if m.cfg.PinPath != "" {
 		if err := os.RemoveAll(m.cfg.PinPath); err != nil {
 			m.log.Printf("WARN: remove pin path %s: %v", m.cfg.PinPath, err)
 		}
 	}
 
-	// Nil out map references.
 	m.configMap = nil
 	m.allow4Map = nil
 	m.allow6Map = nil

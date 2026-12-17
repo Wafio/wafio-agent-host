@@ -402,7 +402,6 @@ func agentHandler(ebpfHTTP *wafebpf.FastHTTPHandler, traceHTTP *wafebpf.TraceFas
 		if traceHTTP != nil && traceHTTP.Handle(ctx) {
 			return
 		}
-		// eBPF API routes
 		if ebpfHTTP != nil && ebpfHTTP.Handle(ctx) {
 			return
 		}

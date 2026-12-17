@@ -77,7 +77,6 @@ func (h *FastHTTPHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 	case path == "/api/ebpf/events" && method == "GET":
 		h.getEvents(ctx)
 
-	// ── Port Policies (enterprise ingress/egress port firewall) ──
 	case path == "/api/ebpf/port-policies" && method == "GET":
 		h.listPortPolicies(ctx)
 	case path == "/api/ebpf/port-policies" && method == "POST":
@@ -89,7 +88,6 @@ func (h *FastHTTPHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 	case path == "/api/ebpf/port-policies/config" && method == "PUT":
 		h.updatePortPolicyConfig(ctx)
 
-	// ── Egress IP Blocklist ──
 	case path == "/api/ebpf/egress-blocklist" && method == "GET":
 		h.listEgressBlocklist(ctx)
 	case path == "/api/ebpf/egress-blocklist" && method == "POST":
@@ -102,8 +100,6 @@ func (h *FastHTTPHandler) Handle(ctx *fasthttp.RequestCtx) bool {
 	}
 	return true
 }
-
-// ── helpers ──────────────────────────────────────────────────────────────────
 
 func writeJSON(ctx *fasthttp.RequestCtx, status int, v any) {
 	ctx.SetStatusCode(status)
@@ -181,8 +177,6 @@ func queryInt(ctx *fasthttp.RequestCtx, key string, def int) int {
 	}
 	return n
 }
-
-// ── endpoints ────────────────────────────────────────────────────────────────
 
 func (h *FastHTTPHandler) getStatus(ctx *fasthttp.RequestCtx) {
 	if !h.requireLinux(ctx) {
@@ -607,8 +601,6 @@ func (h *FastHTTPHandler) getEvents(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, map[string]any{"events": events, "count": len(events)})
 }
 
-// ── Port Policies ────────────────────────────────────────────────────────────
-
 func (h *FastHTTPHandler) listPortPolicies(ctx *fasthttp.RequestCtx) {
 	if !h.requireRunning(ctx) {
 		return
@@ -819,8 +811,6 @@ func (h *FastHTTPHandler) updatePortPolicyConfig(ctx *fasthttp.RequestCtx) {
 	}
 	writeJSON(ctx, fasthttp.StatusOK, map[string]string{"status": "ok"})
 }
-
-// ── Egress Blocklist ─────────────────────────────────────────────────────────
 
 func (h *FastHTTPHandler) listEgressBlocklist(ctx *fasthttp.RequestCtx) {
 	if !h.requireRunning(ctx) {

@@ -56,7 +56,6 @@ func (m *Manager) metricsPollerLoop(ctx context.Context) {
 				Timestamp:           now,
 			}
 
-			// Calculate rates from delta.
 			if m.prevMetrics != nil && !m.prevMetricsAt.IsZero() {
 				dt := now.Sub(m.prevMetricsAt).Seconds()
 				if dt > 0 {

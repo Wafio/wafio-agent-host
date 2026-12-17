@@ -151,8 +151,6 @@ func (e *ContainerEnricher) Start(ctx context.Context) {
 	}()
 }
 
-// ── Docker event stream (sub-millisecond container discovery) ────────────────
-
 // dockerEvent is a minimal subset of the GET /events NDJSON stream.
 type dockerEvent struct {
 	Action string `json:"Action"`

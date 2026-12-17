@@ -238,7 +238,6 @@ func applyEBPFState(s *ebpfDesiredState) error {
 		resolver = enricher
 	}
 	geo := planGeo(s, env, resolver)
-	// Trace config
 	if s.TraceConfig != nil {
 		if ebpfGRPCTraceMgr == nil {
 			return fmt.Errorf("runtime tracing unavailable")
@@ -270,7 +269,6 @@ func applyEBPFState(s *ebpfDesiredState) error {
 	// alive under a new default deny or wildcard block, and expire after
 	// 300 s (TCP) / 30 s (UDP) without outbound traffic.
 
-	// Global / full config
 	if s.Config != nil {
 		if err := mgr.UpdateFullConfig(*s.Config); err != nil {
 			return err

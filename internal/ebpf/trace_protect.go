@@ -13,14 +13,12 @@ import (
 	"sync/atomic"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-//  Protected-process set
+// Protected-process set
 //
-//  A broad Kill policy must never take down the daemons that keep the host
-//  reachable and manageable. Every userspace and deferred kill consults this
-//  set first; the kernel kill paths consult the trace_protected_tgids map that
-//  the TraceManager populates from the same set (when the loaded object has it).
-// ────────────────────────────────────────────────────────────────────────────
+// A broad Kill policy must never take down the daemons that keep the host
+// reachable and manageable. Every userspace and deferred kill consults this
+// set first; the kernel kill paths consult the trace_protected_tgids map that
+// the TraceManager populates from the same set (when the loaded object has it).
 
 // DefaultProtectedProcessNames are executable basenames that are never killed
 // by enforcement. The agent itself is protected by PID (userspace self-check
@@ -1019,10 +1017,6 @@ func reconcileProtectedEntries(have, want map[uint32]uint64, scanStartTicks uint
 	}
 	return del, put
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-//  Process start-time verification
-// ────────────────────────────────────────────────────────────────────────────
 
 // userHZ is USER_HZ, the unit of /proc/<pid>/stat starttime. It is part of the
 // Linux userspace ABI and 100 on every architecture the agent ships for
