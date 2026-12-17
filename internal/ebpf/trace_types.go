@@ -356,9 +356,9 @@ func buildDescription(e TraceEvent) string {
 		}
 		return fmt.Sprintf("Executed: %s", e.Filename)
 	case TraceOpen:
-		return describeOpen(e)
+		return describeOpen(e.Filename, e.Flags, e.ActivityOutcome, e.RetVal)
 	case TraceConnect:
-		return describeConnect(e)
+		return describeConnect(e.Addr, e.Port)
 	case TraceAccept:
 		return fmt.Sprintf("Accepted connection on fd %d", e.Detail)
 	case TraceClone:
@@ -395,7 +395,7 @@ func buildDescription(e TraceEvent) string {
 		}
 		return fmt.Sprintf("Bound port %d", e.Port)
 	case TraceSocket:
-		return describeSocket(e)
+		return describeSocket(e.AddrFamily, e.Detail, e.Flags)
 	case TraceListen:
 		return fmt.Sprintf("Listening on fd %d (backlog=%d)", e.Detail, e.Flags)
 	case TraceDup:
@@ -411,26 +411,26 @@ func buildDescription(e TraceEvent) string {
 	return TraceEventTypes[e.EventType].Description
 }
 
-func describeOpen(e TraceEvent) string {
+func describeOpen(filename string, flags uint32, outcome string, retVal int64) string {
 	mode := "read"
-	if e.Flags&3 == 1 {
+	if flags&3 == 1 {
 		mode = "write"
-	} else if e.Flags&3 == 2 {
+	} else if flags&3 == 2 {
 		mode = "read/write"
 	}
-	if e.ActivityOutcome == "failure" {
-		return fmt.Sprintf("Open of %s failed: %s (%s)", e.Filename, openFailure(e.RetVal), mode)
+	if outcome == "failure" {
+		return fmt.Sprintf("Open of %s failed: %s (%s)", filename, openFailure(retVal), mode)
 	}
-	return fmt.Sprintf("Opened %s (%s)", e.Filename, mode)
+	return fmt.Sprintf("Opened %s (%s)", filename, mode)
 }
 
-func describeConnect(e TraceEvent) string {
-	if e.Addr != "" && e.Port > 0 {
+func describeConnect(addr string, port uint16) string {
+	if addr != "" && port > 0 {
 		proto := "TCP"
-		if e.Port == 53 {
+		if port == 53 {
 			proto = "DNS"
 		}
-		return fmt.Sprintf("%s connect to %s:%d", proto, e.Addr, e.Port)
+		return fmt.Sprintf("%s connect to %s:%d", proto, addr, port)
 	}
 	return "Outbound connection"
 }
@@ -470,11 +470,11 @@ func describeMprotect(prot uint32) string {
 
 // The socket type is the low byte of Detail (SOCK_NONBLOCK and SOCK_CLOEXEC sit
 // above it); Flags holds the protocol.
-func describeSocket(e TraceEvent) string {
-	domain := socketDomainName(e.AddrFamily)
-	sockType := e.Detail & 0xff
+func describeSocket(addrFamily uint16, detail, flags uint32) string {
+	domain := socketDomainName(addrFamily)
+	sockType := detail & 0xff
 	typeName := socketTypeName(sockType)
-	if sockType == 3 && e.Flags == 50 {
+	if sockType == 3 && flags == 50 {
 		return fmt.Sprintf("Socket creation requested (%s, %s, IPPROTO_ESP=50)", domain, typeName)
 	}
 	return fmt.Sprintf("Socket creation requested (%s, %s)", domain, typeName)
