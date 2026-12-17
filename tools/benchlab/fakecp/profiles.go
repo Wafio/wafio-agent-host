@@ -5,32 +5,23 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wafio/wafio-agent-host/internal/benchlab/cpadmin"
 	"github.com/wafio/wafio-agent-host/internal/benchlab/lab"
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
-)
-
-// Profile names the firewall policy the fake control plane pushes.
-const (
-	// profileDefault is what a new host gets: everything on, nothing dropped.
-	profileDefault = "default"
-	// profileEnforce drops, with limits no probe reaches.
-	profileEnforce = "enforce"
-	// profileFlood drops what exceeds low per-source limits.
-	profileFlood = "flood"
 )
 
 // fullConfig is the firewall configuration of a profile.
 func fullConfig(profile string) (hostpolicy.FullConfigAPI, error) {
 	cfg := hostpolicy.DefaultFullConfigAPI()
 	switch profile {
-	case profileDefault:
-	case profileEnforce, profileFlood:
+	case cpadmin.ProfileDefault:
+	case cpadmin.ProfileEnforce, cpadmin.ProfileFlood:
 		cfg.Global.MonitorOnly = false
 		cfg.Rate.DropOnLimit = true
 		cfg.Anomaly.DropOnDetect = true
 		cfg.Rate.MaxPPS, cfg.Rate.BurstPPS = 2_000_000_000, 1000
 		cfg.Rate.MaxSynPPS, cfg.Rate.BurstSyn = 2_000_000_000, 1000
-		if profile == profileFlood {
+		if profile == cpadmin.ProfileFlood {
 			cfg.Rate.MaxPPS, cfg.Rate.BurstPPS = 100, 50
 			cfg.Rate.MaxSynPPS, cfg.Rate.BurstSyn = 50, 20
 		}

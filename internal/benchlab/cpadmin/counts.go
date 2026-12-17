@@ -31,6 +31,8 @@ type Counts struct {
 	TCPIn  uint64 `json:"tcp_in"`
 	TCPOut uint64 `json:"tcp_out"`
 
-	// Acks of pushed bundles: command id to the time the ack arrived.
-	Acks map[string]int64 `json:"acks"`
+	// Acks of pushed bundles: command id to the time the ack arrived, and the
+	// error text of those the agent refused.
+	Acks      map[string]int64  `json:"acks"`
+	AckErrors map[string]string `json:"ack_errors"`
 }

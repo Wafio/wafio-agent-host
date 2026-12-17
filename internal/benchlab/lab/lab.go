@@ -40,11 +40,16 @@ type Meta struct {
 	BootToRunS  float64 `json:"boot_to_run_s"`
 }
 
-// Startup is the time from exec of the agent to each milestone.
+// Startup is the time from the exec of the agent to each milestone.
 type Startup struct {
-	AttachMs      float64 `json:"attach_ms"`
+	// XDPMs is the first time the program is seen on the interface; ReadyMs
+	// the time the local API answers, which the agent opens after the
+	// firewall and the trace probes are in.
+	XDPMs         float64 `json:"xdp_attached_ms"`
+	ReadyMs       float64 `json:"ready_ms"`
 	ConnectMs     float64 `json:"connect_ms"`
 	FirstPolicyMs float64 `json:"first_policy_ms"`
+	TraceProbes   int     `json:"trace_probes"`
 }
 
 // Resource is what the agent used in one window.
@@ -79,13 +84,15 @@ type Load struct {
 	QueueDropped  uint64 `json:"queue_dropped"`
 	DeliveryLost  uint64 `json:"delivery_lost"`
 	Resource
-	// CPU per generated operation, gross and without the idle CPU of the
-	// same window length, and per event the agent read.
+	// Agent CPU per operation and per event read, gross and without the CPU
+	// the idle agent uses over the same time.
 	CPUUsPerOp    float64 `json:"cpu_us_per_op"`
-	CPUUsPerOpNet float64 `json:"cpu_us_per_op_net"`
-	CPUUsPerRead  float64 `json:"cpu_us_per_read"`
-	WireBytes     uint64  `json:"wire_bytes"`
-	WirePerEvent  float64 `json:"wire_bytes_per_event"`
+	CPUUsPerEvent float64 `json:"cpu_us_per_event"`
+	CPUUsNet      float64 `json:"cpu_us_per_event_net"`
+	// Wire is the TCP bytes the agent sent in the phase, TLS included, and
+	// WirePerEvent those bytes over the trace events delivered.
+	WireBytes    uint64  `json:"wire_bytes"`
+	WirePerEvent float64 `json:"wire_bytes_per_event"`
 }
 
 // Gen is what a load generator reports about its own run.
@@ -193,3 +200,20 @@ const (
 	KillUserPolicy  = "lab-kill-userspace"
 	KillKernPolicy  = "lab-kill-kernel"
 )
+
+// Result is one run of the lab: what ran and every phase's numbers.
+type Result struct {
+	Meta    Meta     `json:"meta"`
+	Startup Startup  `json:"startup"`
+	Idle    Resource `json:"idle"`
+	Steady  Load     `json:"steady"`
+	Burst   Load     `json:"burst"`
+	Step    Step     `json:"step"`
+	Kill    Kill     `json:"kill"`
+	Block   Block    `json:"block"`
+	Packets []Packet `json:"packets"`
+	// KernelOnly names the drops that have no userspace latency to time.
+	KernelOnly []string `json:"kernel_only_drops"`
+	// Notes lists phases that failed or were cut short, with the reason.
+	Notes []string `json:"notes,omitempty"`
+}

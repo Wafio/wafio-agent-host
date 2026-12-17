@@ -26,6 +26,15 @@ func New(base string) *Client {
 	return &Client{Base: base, http: http.Client{Timeout: 10 * time.Second}}
 }
 
+// The firewall profiles the fake control plane can push. Default is what a new
+// host gets: everything on, nothing dropped. Enforce drops, with limits no
+// probe reaches. Flood drops what goes over low per-source limits.
+const (
+	ProfileDefault = "default"
+	ProfileEnforce = "enforce"
+	ProfileFlood   = "flood"
+)
+
 // Sent is the answer to a push: the monotonic time the control plane handed
 // the message to the stream, and the command id the agent will acknowledge.
 type Sent struct {

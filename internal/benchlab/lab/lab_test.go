@@ -22,7 +22,7 @@ func TestSummarize(t *testing.T) {
 
 func TestEmitLine(t *testing.T) {
 	var b bytes.Buffer
-	if err := Emit(&b, Phase, "startup", Startup{AttachMs: 12.5}); err != nil {
+	if err := Emit(&b, Phase, "startup", Startup{XDPMs: 12.5}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(b.String(), "LAB-PHASE startup {") || !strings.HasSuffix(b.String(), "}\n") {

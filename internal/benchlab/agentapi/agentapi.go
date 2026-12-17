@@ -25,7 +25,7 @@ type Client struct {
 	Metrics   string // metrics listener base URL, empty when off
 	TokenFile string
 
-	once  sync.Once
+	mu    sync.Mutex
 	token string
 	http  http.Client
 }
@@ -67,21 +67,35 @@ type TraceStatus struct {
 	RingMB         int    `json:"ringbuf_size_mb"`
 }
 
-// Loss is every event the agent knows it lost: dropped in the kernel, dropped
-// from its own queue, or in telemetry batches it gave up on. Shed events are
-// counted apart because the kernel sheds them on purpose.
-func (s TraceStatus) Loss() uint64 {
-	return s.KernelDropped + s.QueueDropped + s.DeliveryNoise + s.DeliveryWatch + s.DeliverySignif
+// DeliveryLost is the events the agent gave up sending in telemetry batches.
+func (s TraceStatus) DeliveryLost() uint64 {
+	return s.DeliveryNoise + s.DeliveryWatch + s.DeliverySignif
 }
 
+// Loss is every event the agent knows it lost: dropped in the kernel ring,
+// dropped from its own queue, or lost in delivery. Shed events are counted
+// apart because the kernel holds them back on purpose.
+func (s TraceStatus) Loss() uint64 {
+	return s.KernelDropped + s.QueueDropped + s.DeliveryLost()
+}
+
+// bearer reads the token file until it holds a token: the agent writes it
+// late in its start.
 func (c *Client) bearer() string {
-	c.once.Do(func() {
-		raw, err := os.ReadFile(c.TokenFile)
-		if err == nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == "" {
+		if raw, err := os.ReadFile(c.TokenFile); err == nil {
 			c.token = strings.TrimSpace(string(raw))
 		}
-	})
+	}
 	return c.token
+}
+
+// Healthy reports whether the local API answers /healthz, which needs no token.
+func (c *Client) Healthy(ctx context.Context) bool {
+	_, err := c.do(ctx, http.MethodGet, c.API+"/healthz", nil)
+	return err == nil
 }
 
 func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byte, error) {

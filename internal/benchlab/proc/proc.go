@@ -111,3 +111,9 @@ func ReadCgroup(dir string) (Cgroup, error) {
 	}
 	return c, nil
 }
+
+// ResetPeak sets the high-water mark of the resident set (VmHWM) back to the
+// current size, so the next reading is the peak of the window that follows.
+func ResetPeak(pid int) error {
+	return os.WriteFile("/proc/"+strconv.Itoa(pid)+"/clear_refs", []byte("5"), 0o200)
+}

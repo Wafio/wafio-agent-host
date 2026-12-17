@@ -142,7 +142,7 @@ func (s *server) handle(ctx context.Context, msg *agentv1.AgentMessage) error {
 			return s.telemetry(ack)
 		}
 		s.counts.message("ack:"+ack.GetCommandId(), size)
-		s.counts.ack(ack.GetCommandId(), ack.GetOk())
+		s.counts.ack(ack.GetCommandId(), ack.GetOk(), ack.GetError())
 	default:
 		s.counts.message(fmt.Sprintf("other:%T", k), size)
 	}

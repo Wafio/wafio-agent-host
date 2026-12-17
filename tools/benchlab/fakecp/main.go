@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/wafio/wafio-agent-host/internal/benchlab/cpadmin"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 )
 
@@ -48,7 +49,7 @@ func run() error {
 	}
 	counts := newCounters()
 	srv := &server{hostKey: *hostKey, counts: counts, hub: &hub{}}
-	srv.profile.Store(profileDefault)
+	srv.profile.Store(cpadmin.ProfileDefault)
 
 	lis, err := net.Listen("tcp", *grpcAddr)
 	if err != nil {

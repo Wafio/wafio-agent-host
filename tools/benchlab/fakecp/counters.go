@@ -22,7 +22,7 @@ type counters struct {
 
 func newCounters() *counters {
 	return &counters{
-		c:     cpadmin.Counts{Messages: map[string]cpadmin.MsgCount{}, ByType: map[string]uint64{}, Acks: map[string]int64{}},
+		c:     cpadmin.Counts{Messages: map[string]cpadmin.MsgCount{}, ByType: map[string]uint64{}, Acks: map[string]int64{}, AckErrors: map[string]string{}},
 		seen:  map[string]struct{}{},
 		state: map[string]bool{},
 	}
@@ -55,11 +55,14 @@ func (k *counters) expectState(id string) {
 }
 
 // ack records the time an acknowledgement of a pushed command arrived.
-func (k *counters) ack(id string, ok bool) {
+func (k *counters) ack(id string, ok bool, errText string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := clock.Now()
 	k.c.Acks[id] = now
+	if !ok {
+		k.c.AckErrors[id] = errText
+	}
 	if ok && k.state[id] && k.c.FirstStateAckNs == 0 {
 		k.c.FirstStateAckNs = now
 	}
@@ -103,6 +106,7 @@ func (k *counters) snapshot() cpadmin.Counts {
 	out.Messages = copyMap(k.c.Messages)
 	out.ByType = copyMap(k.c.ByType)
 	out.Acks = copyMap(k.c.Acks)
+	out.AckErrors = copyMap(k.c.AckErrors)
 	out.TCPIn, out.TCPOut = k.tcpIn.Load(), k.tcpOut.Load()
 	return out
 }
