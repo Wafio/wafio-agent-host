@@ -584,17 +584,47 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 	if pe.pushKernelRule == nil || pe.removeKernelRule == nil {
 		for _, p := range pe.policies {
 			if p.KernelEnforce {
-				p.KernelEnforce = false
-				p.AutoDowngraded = true
-				p.EnforcementMode = "downgraded"
+				downgradeToUserspace(p)
 			}
 		}
 		pe.syncKillRoutingLocked()
 		return nil
 	}
 
-	// A single BPF slot cannot represent overlapping severity thresholds.
-	// Keep those policies in userspace rather than silently dropping predicates.
+	pe.downgradeOverlappingThresholdsLocked()
+	bestRules := pe.bestKernelRulesLocked()
+
+	// Clear all existing rules for event types not in bestRules
+	for et := uint32(1); et <= TraceEventMax; et++ {
+		if _, ok := bestRules[et]; !ok {
+			if err := pe.removeKernelRule(et); err != nil {
+				return fmt.Errorf("remove kernel policy %d: %w", et, err)
+			}
+		}
+	}
+
+	// Push the best rules
+	for et, rule := range bestRules {
+		if err := pe.pushKernelRule(et, rule); err != nil {
+			return fmt.Errorf("push kernel policy %d: %w", et, err)
+		}
+	}
+
+	pe.syncKillRoutingLocked()
+	return nil
+}
+
+func downgradeToUserspace(p *EnforcementPolicy) {
+	p.KernelEnforce = false
+	p.AutoDowngraded = true
+	p.EnforcementMode = "downgraded"
+}
+
+// downgradeOverlappingThresholdsLocked moves to userspace every kernel policy
+// that shares an event type with a policy of another severity threshold. A
+// single BPF slot cannot represent both, and dropping a predicate silently
+// would change what the policy matches.
+func (pe *PolicyEngine) downgradeOverlappingThresholdsLocked() {
 	candidates := make(map[uint32][]*EnforcementPolicy)
 	for _, p := range pe.policies {
 		if !p.Enabled || !p.KernelEnforce {
@@ -625,21 +655,21 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 		}
 		if different {
 			for _, p := range group {
-				p.KernelEnforce = false
-				p.AutoDowngraded = true
-				p.EnforcementMode = "downgraded"
+				downgradeToUserspace(p)
 			}
 		}
 	}
+}
 
-	// Build map of event_type → best rule
+// bestKernelRulesLocked picks the rule of each event type's slot among the
+// enabled kernel policies the kernel can evaluate.
+func (pe *PolicyEngine) bestKernelRulesLocked() map[uint32]TraceEnforceRuleBPF {
 	nameToType := make(map[string]uint32)
 	for k, v := range TraceEventTypes {
 		nameToType[v.Name] = k
 	}
 
 	bestRules := make(map[uint32]TraceEnforceRuleBPF)
-
 	for _, p := range pe.policies {
 		if !p.Enabled || !p.KernelEnforce {
 			continue
@@ -649,59 +679,35 @@ func (pe *PolicyEngine) syncKernelRulesLocked() error {
 			continue
 		}
 
-		pAction := ParseActionName(p.Action)
-		pSev := ParseSeverityName(p.MinSeverity)
-
+		rule := TraceEnforceRuleBPF{
+			Enabled:     1,
+			Action:      ParseActionName(p.Action),
+			MinSeverity: ParseSeverityName(p.MinSeverity),
+			PolicyID:    p.ID,
+		}
 		if len(p.EventTypes) == 0 {
-			// Apply to ALL event types
 			for et := uint32(1); et <= TraceEventMax; et++ {
-				existing, ok := bestRules[et]
-				if !ok || ActionPriority(pAction) > ActionPriority(existing.Action) || (pAction == existing.Action && p.ID < existing.PolicyID) {
-					bestRules[et] = TraceEnforceRuleBPF{
-						Enabled:     1,
-						Action:      pAction,
-						MinSeverity: pSev,
-						PolicyID:    p.ID,
-					}
-				}
+				offerKernelRule(bestRules, et, rule)
 			}
-		} else {
-			for _, name := range p.EventTypes {
-				et, ok := nameToType[strings.ToLower(name)]
-				if !ok {
-					continue
-				}
-				existing, has := bestRules[et]
-				if !has || ActionPriority(pAction) > ActionPriority(existing.Action) || (pAction == existing.Action && p.ID < existing.PolicyID) {
-					bestRules[et] = TraceEnforceRuleBPF{
-						Enabled:     1,
-						Action:      pAction,
-						MinSeverity: pSev,
-						PolicyID:    p.ID,
-					}
-				}
+			continue
+		}
+		for _, name := range p.EventTypes {
+			if et, ok := nameToType[strings.ToLower(name)]; ok {
+				offerKernelRule(bestRules, et, rule)
 			}
 		}
 	}
+	return bestRules
+}
 
-	// Clear all existing rules for event types not in bestRules
-	for et := uint32(1); et <= TraceEventMax; et++ {
-		if _, ok := bestRules[et]; !ok {
-			if err := pe.removeKernelRule(et); err != nil {
-				return fmt.Errorf("remove kernel policy %d: %w", et, err)
-			}
-		}
+// offerKernelRule gives rule the slot of an event type when the slot is empty,
+// the rule's action is stronger, or the action is equal and the policy ID
+// lower.
+func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceEnforceRuleBPF) {
+	existing, ok := best[et]
+	if !ok || ActionPriority(rule.Action) > ActionPriority(existing.Action) || (rule.Action == existing.Action && rule.PolicyID < existing.PolicyID) {
+		best[et] = rule
 	}
-
-	// Push the best rules
-	for et, rule := range bestRules {
-		if err := pe.pushKernelRule(et, rule); err != nil {
-			return fmt.Errorf("push kernel policy %d: %w", et, err)
-		}
-	}
-
-	pe.syncKillRoutingLocked()
-	return nil
 }
 
 // ────────────────────────────────────────────────────────────────────────────
