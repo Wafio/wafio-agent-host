@@ -31,6 +31,9 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		if policies, err = parseBundlePolicies(policyRaw); err != nil {
 			return err
 		}
+		if ebpfGRPCTraceMgr == nil {
+			return fmt.Errorf("runtime tracing unavailable")
+		}
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
 		if state, scopedSkipped, err = parseBundleState(raw); err != nil {
@@ -115,9 +118,6 @@ func parseBundlePolicies(raw json.RawMessage) ([]wafebpf.EnforcementPolicy, erro
 			return nil, fmt.Errorf("invalid or duplicate policy identity")
 		}
 		seen[p.ID] = true
-	}
-	if ebpfGRPCTraceMgr == nil {
-		return nil, fmt.Errorf("runtime tracing unavailable")
 	}
 	return policies, nil
 }
