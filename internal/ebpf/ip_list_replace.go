@@ -62,6 +62,9 @@ type ipListSide struct {
 	// allow: removing a stale entry early would tighten the policy, so an
 	// overflowing swap is refused instead (lockout safety).
 	allow bool
+	// Set by planListCapacity: the map has no room beside the stale keys, so
+	// its stale (staleFirst) or lapsed (lapsedFirst) keys go before the writes.
+	staleFirst, lapsedFirst bool
 }
 
 // desiredKeys merges the entries of a list into map keys. A key named by
@@ -246,60 +249,94 @@ func liveKeys[E any](entries []E, ipOf func(E) string, expiryOf func(E) *time.Ti
 func ReplaceIPLists(st ipListStore, u IPListUpdate, now time.Time) error {
 	var sides []*ipListSide
 	if u.Allow != nil {
-		desired, err := desiredKeys(u.Allow, func(e AllowlistEntry) string { return e.IP }, func(e AllowlistEntry) *time.Time { return e.ExpiresAt }, allowlistCapacity, now)
+		allow, err := allowlistSides(st, u.Allow, now)
 		if err != nil {
 			return err
 		}
-		desiredPorts, err := desiredAllowPorts(u.Allow, now)
-		if err != nil {
-			return err
-		}
-		live, err := st.ListAllowlist(2*maxAllowPrefixes + 1)
-		if err != nil {
-			return err
-		}
-		sides = append(sides, splitByMap(&ipListSide{name: "allowlist", desired: desired,
-			live:         liveKeys(live, func(e AllowlistEntry) string { return e.IP }, func(e AllowlistEntry) *time.Time { return e.ExpiresAt }),
-			desiredPorts: desiredPorts, livePorts: liveAllowPorts(live),
-			put: st.AddToAllowlistPorts, del: st.RemoveFromAllowlist, allow: true},
-			keyFamily, []string{"IPv4", "IPv6"}, map[string]int{"IPv4": maxAllowPrefixes, "IPv6": maxAllowPrefixes})...)
+		sides = append(sides, allow...)
 	}
 	if u.Block != nil {
-		desired, err := desiredKeys(u.Block, func(e BlocklistEntry) string { return e.IP }, func(e BlocklistEntry) *time.Time { return e.ExpiresAt }, blocklistCapacity, now)
+		block, err := blocklistSides(st, u.Block, now)
 		if err != nil {
 			return err
 		}
-		live, err := st.ListBlocklist(2*maxBlockPrefixes + 1)
-		if err != nil {
-			return err
-		}
-		sides = append(sides, splitByMap(&ipListSide{name: "blocklist", desired: desired,
-			live: liveKeys(live, func(e BlocklistEntry) string { return e.IP }, func(e BlocklistEntry) *time.Time { return e.ExpiresAt }),
-			put:  ignorePorts(st.AddToBlocklist), del: st.RemoveFromBlocklist},
-			keyFamily, []string{"IPv4", "IPv6"}, map[string]int{"IPv4": maxBlockPrefixes, "IPv6": maxBlockPrefixes})...)
+		sides = append(sides, block...)
 	}
 	if u.Egress != nil {
-		desired, err := desiredKeys(u.Egress, func(e EgressBlocklistEntry) string { return e.IP }, func(e EgressBlocklistEntry) *time.Time { return e.ExpiresAt }, egressBlocklistCapacity, now)
+		egress, err := egressSides(st, u.Egress, now)
 		if err != nil {
 			return err
 		}
-		live, err := st.ListEgressBlocklist(egressBlocklistCapacity + egressSubnetV4Capacity + egressSubnetV6Capacity + 1)
-		if err != nil {
-			return err
-		}
-		sides = append(sides, splitByMap(&ipListSide{name: "egress blocklist", desired: desired,
-			live: liveKeys(live, func(e EgressBlocklistEntry) string { return e.IP }, func(e EgressBlocklistEntry) *time.Time { return e.ExpiresAt }),
-			put:  ignorePorts(st.AddToEgressBlocklist), del: st.RemoveFromEgressBlocklist},
-			egressKeyMap, []string{"hash", "IPv4 prefixes", "IPv6 prefixes"},
-			map[string]int{"hash": egressBlocklistCapacity, "IPv4 prefixes": egressSubnetV4Capacity, "IPv6 prefixes": egressSubnetV6Capacity})...)
+		sides = append(sides, egress...)
 	}
+	if err := planListCapacity(sides, now); err != nil {
+		return err
+	}
+	return runListSwap(sides, now)
+}
 
-	// Capacity: with every stale key still in place a map peaks at live +
-	// new keys. The live read covers every map of a list (both families'
-	// tries, the egress hash and tries), so stale entries written past the
-	// desired-state capacity (local API) are found and removed too.
-	staleFirst := map[*ipListSide]bool{}
-	lapsedFirst := map[*ipListSide]bool{}
+// allowlistSides resolves the desired allowlist and reads the live one,
+// split into the IPv4 and IPv6 tries.
+func allowlistSides(st ipListStore, entries []AllowlistEntry, now time.Time) ([]*ipListSide, error) {
+	desired, err := desiredKeys(entries, func(e AllowlistEntry) string { return e.IP }, func(e AllowlistEntry) *time.Time { return e.ExpiresAt }, allowlistCapacity, now)
+	if err != nil {
+		return nil, err
+	}
+	desiredPorts, err := desiredAllowPorts(entries, now)
+	if err != nil {
+		return nil, err
+	}
+	live, err := st.ListAllowlist(2*maxAllowPrefixes + 1)
+	if err != nil {
+		return nil, err
+	}
+	return splitByMap(&ipListSide{name: "allowlist", desired: desired,
+		live:         liveKeys(live, func(e AllowlistEntry) string { return e.IP }, func(e AllowlistEntry) *time.Time { return e.ExpiresAt }),
+		desiredPorts: desiredPorts, livePorts: liveAllowPorts(live),
+		put: st.AddToAllowlistPorts, del: st.RemoveFromAllowlist, allow: true},
+		keyFamily, []string{"IPv4", "IPv6"}, map[string]int{"IPv4": maxAllowPrefixes, "IPv6": maxAllowPrefixes}), nil
+}
+
+// blocklistSides is allowlistSides for the ingress blocklist.
+func blocklistSides(st ipListStore, entries []BlocklistEntry, now time.Time) ([]*ipListSide, error) {
+	desired, err := desiredKeys(entries, func(e BlocklistEntry) string { return e.IP }, func(e BlocklistEntry) *time.Time { return e.ExpiresAt }, blocklistCapacity, now)
+	if err != nil {
+		return nil, err
+	}
+	live, err := st.ListBlocklist(2*maxBlockPrefixes + 1)
+	if err != nil {
+		return nil, err
+	}
+	return splitByMap(&ipListSide{name: "blocklist", desired: desired,
+		live: liveKeys(live, func(e BlocklistEntry) string { return e.IP }, func(e BlocklistEntry) *time.Time { return e.ExpiresAt }),
+		put:  ignorePorts(st.AddToBlocklist), del: st.RemoveFromBlocklist},
+		keyFamily, []string{"IPv4", "IPv6"}, map[string]int{"IPv4": maxBlockPrefixes, "IPv6": maxBlockPrefixes}), nil
+}
+
+// egressSides is allowlistSides for the egress blocklist, split into its hash
+// and its two prefix tries.
+func egressSides(st ipListStore, entries []EgressBlocklistEntry, now time.Time) ([]*ipListSide, error) {
+	desired, err := desiredKeys(entries, func(e EgressBlocklistEntry) string { return e.IP }, func(e EgressBlocklistEntry) *time.Time { return e.ExpiresAt }, egressBlocklistCapacity, now)
+	if err != nil {
+		return nil, err
+	}
+	live, err := st.ListEgressBlocklist(egressBlocklistCapacity + egressSubnetV4Capacity + egressSubnetV6Capacity + 1)
+	if err != nil {
+		return nil, err
+	}
+	return splitByMap(&ipListSide{name: "egress blocklist", desired: desired,
+		live: liveKeys(live, func(e EgressBlocklistEntry) string { return e.IP }, func(e EgressBlocklistEntry) *time.Time { return e.ExpiresAt }),
+		put:  ignorePorts(st.AddToEgressBlocklist), del: st.RemoveFromEgressBlocklist},
+		egressKeyMap, []string{"hash", "IPv4 prefixes", "IPv6 prefixes"},
+		map[string]int{"hash": egressBlocklistCapacity, "IPv4 prefixes": egressSubnetV4Capacity, "IPv6 prefixes": egressSubnetV6Capacity}), nil
+}
+
+// planListCapacity checks that every map has room for the swap and marks the
+// sides that must shed entries first. With every stale key still in place a
+// map peaks at live + new keys. The live read covers every map of a list (both
+// families' tries, the egress hash and tries), so stale entries written past
+// the desired-state capacity (local API) are found and removed too.
+func planListCapacity(sides []*ipListSide, now time.Time) error {
 	for _, s := range sides {
 		newKeys, stale, lapsed := 0, 0, 0
 		for k := range s.desired {
@@ -318,80 +355,96 @@ func ReplaceIPLists(st ipListStore, u IPListUpdate, now time.Time) error {
 		switch {
 		case len(s.live)+newKeys <= s.capacity:
 		case s.allow && len(s.live)-lapsed+newKeys <= s.capacity:
-			lapsedFirst[s] = true
+			s.lapsedFirst = true
 		case !s.allow && len(s.live)-stale+newKeys <= s.capacity:
-			staleFirst[s] = true
+			s.staleFirst = true
 		default:
 			return fmt.Errorf("%w: the %s holds %d entries (%d stale, %d lapsed) and needs room for %d new ones (capacity %d)",
 				ErrIPListBatch, s.name, len(s.live), stale, lapsed, newKeys, s.capacity)
 		}
 	}
+	return nil
+}
 
-	upsert := func(s *ipListSide) error {
-		for k, deadline := range s.desired {
-			if live, ok := s.live[k]; ok && sameDeadline(live, deadline) &&
-				PortScopesKey(s.livePorts[k]) == PortScopesKey(s.desiredPorts[k]) {
-				continue
-			}
-			var ttl time.Duration
-			if !deadline.IsZero() {
-				if ttl = time.Until(deadline); ttl <= 0 {
-					continue // lapsed during the swap: the stale pass removes it
-				}
-			}
-			if err := s.put(k, ttl, s.desiredPorts[k]); err != nil {
-				return fmt.Errorf("%s %s: %w", s.name, k, err)
-			}
-		}
-		return nil
-	}
-	removeStale := func(s *ipListSide) error {
-		for k := range s.live {
-			deadline, keep := s.desired[k]
-			if keep && (deadline.IsZero() || deadline.After(time.Now())) {
-				continue
-			}
-			if err := s.del(k); err != nil && !isKeyNotExist(err) {
-				return fmt.Errorf("%s %s: %w", s.name, k, err)
-			}
-		}
-		return nil
-	}
-
+// runListSwap writes the planned sides in the order ReplaceIPLists documents.
+func runListSwap(sides []*ipListSide, now time.Time) error {
 	for _, s := range sides {
-		if lapsedFirst[s] {
-			for k, d := range s.live {
-				if _, keep := s.desired[k]; keep || d.IsZero() || d.After(now) {
-					continue
-				}
-				if err := s.del(k); err != nil && !isKeyNotExist(err) {
-					return fmt.Errorf("%s %s: %w", s.name, k, err)
-				}
+		if s.lapsedFirst {
+			if err := s.removeLapsed(now); err != nil {
+				return err
 			}
 		}
-		if staleFirst[s] {
-			if err := removeStale(s); err != nil {
+		if s.staleFirst {
+			if err := s.removeStale(); err != nil {
 				return err
 			}
 		}
 	}
 	for _, s := range sides { // allowlist first: it is first in sides
-		if err := upsert(s); err != nil {
+		if err := s.upsert(); err != nil {
 			return err
 		}
 	}
 	for _, s := range sides { // blocks before the allowlist
-		if !s.allow && !staleFirst[s] {
-			if err := removeStale(s); err != nil {
+		if !s.allow && !s.staleFirst {
+			if err := s.removeStale(); err != nil {
 				return err
 			}
 		}
 	}
 	for _, s := range sides {
 		if s.allow {
-			if err := removeStale(s); err != nil {
+			if err := s.removeStale(); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// upsert writes the keys that are new or changed (deadline or port scopes).
+func (s *ipListSide) upsert() error {
+	for k, deadline := range s.desired {
+		if live, ok := s.live[k]; ok && sameDeadline(live, deadline) &&
+			PortScopesKey(s.livePorts[k]) == PortScopesKey(s.desiredPorts[k]) {
+			continue
+		}
+		var ttl time.Duration
+		if !deadline.IsZero() {
+			if ttl = time.Until(deadline); ttl <= 0 {
+				continue // lapsed during the swap: the stale pass removes it
+			}
+		}
+		if err := s.put(k, ttl, s.desiredPorts[k]); err != nil {
+			return fmt.Errorf("%s %s: %w", s.name, k, err)
+		}
+	}
+	return nil
+}
+
+// removeStale removes the live keys the desired list no longer holds, and
+// those whose deadline has passed.
+func (s *ipListSide) removeStale() error {
+	for k := range s.live {
+		deadline, keep := s.desired[k]
+		if keep && (deadline.IsZero() || deadline.After(time.Now())) {
+			continue
+		}
+		if err := s.del(k); err != nil && !isKeyNotExist(err) {
+			return fmt.Errorf("%s %s: %w", s.name, k, err)
+		}
+	}
+	return nil
+}
+
+// removeLapsed removes only the stale keys whose deadline has passed.
+func (s *ipListSide) removeLapsed(now time.Time) error {
+	for k, d := range s.live {
+		if _, keep := s.desired[k]; keep || d.IsZero() || d.After(now) {
+			continue
+		}
+		if err := s.del(k); err != nil && !isKeyNotExist(err) {
+			return fmt.Errorf("%s %s: %w", s.name, k, err)
 		}
 	}
 	return nil
