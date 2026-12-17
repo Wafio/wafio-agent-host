@@ -370,111 +370,23 @@ func (m *Manager) Status() Status {
 		s.GeoDegradedCode, s.GeoDegradedState, s.GeoDegradedMessage = m.geoDegradedCode, m.geoDegradedState, m.geoDegradedMessage
 	}
 	s.LockoutExemptions = m.lockoutExemptions && s.XDPAttached && s.TCEgress
-	s.CoverageWarnings = append([]string(nil), BaselineCoverageNotes...)
-	if !s.EgressIPv6Supported {
-		s.CoverageWarnings = append(s.CoverageWarnings, "IPv6 egress filtering unavailable on attached object")
-	}
-	if !s.LockoutExemptions {
-		s.CoverageWarnings = append(s.CoverageWarnings, "attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused")
-	}
-	if m.xdpColl != nil && (m.allow4Map == nil || m.block4Map == nil) {
-		s.CoverageWarnings = append(s.CoverageWarnings, "attached XDP object predates prefix IP lists; allowlist and blocklist changes are refused until the eBPF objects are updated")
-	}
-	if m.allowlistScopedSkipped > 0 {
-		s.CoverageWarnings = append(s.CoverageWarnings, fmt.Sprintf("%d port-scoped allowlist entries are not enforced: the attached XDP object predates allowlist port scopes; update the eBPF objects with the agent", m.allowlistScopedSkipped))
-	}
-	if !s.TCIngress {
-		s.CoverageWarnings = append(s.CoverageWarnings, "TC ingress is not attached")
-	}
-	if !s.TCEgress {
-		s.CoverageWarnings = append(s.CoverageWarnings, "TC egress is not attached")
-	}
+	s.CoverageWarnings = m.coverageWarningsLocked(&s)
 	if m.running {
 		s.MapSizing = m.mapSizingStatus()
 		if w := mapFullWarning(s.MapSizing, time.Now()); w != "" {
 			s.CoverageWarnings = append(s.CoverageWarnings, w)
 		}
-	}
-
-	if m.running {
 		s.StartedAt = m.startedAt
 		s.UptimeSeconds = time.Since(m.startedAt).Seconds()
 	}
 	if kver, err := kernelVersion(); err == nil {
 		s.KernelVersion = kver
 	}
-	// Include live config from BPF maps (read without lock since we already hold RLock)
+	// Live config and port policies come from the BPF maps (read without a
+	// second lock since we already hold RLock).
 	if m.running {
-		cfg := &FullConfigAPI{}
-		if m.configMap != nil {
-			var key uint32
-			var val GlobalConfig
-			if err := m.configMap.Lookup(key, &val); err == nil {
-				cfg.Global = val.ToAPI()
-			}
-		}
-		if m.rateConfigMap != nil {
-			var key uint32
-			var val RateConfig
-			if err := m.rateConfigMap.Lookup(key, &val); err == nil {
-				cfg.Rate = val.ToAPI()
-			}
-		}
-		if m.anomalyConfigMap != nil {
-			var key uint32
-			var val AnomalyConfig
-			if err := m.anomalyConfigMap.Lookup(key, &val); err == nil {
-				cfg.Anomaly = val.ToAPI()
-			}
-		}
-		s.Config = cfg
-	}
-	// Include port policy snapshot
-	if m.running {
-		ppSnap := &PortPoliciesSnapshot{}
-		if m.portPolicyCfgMap != nil {
-			var key uint32
-			var val PortPolicyConfig
-			if err := m.portPolicyCfgMap.Lookup(key, &val); err == nil {
-				ppSnap.Config = PortPolicyConfigAPI{
-					Enabled:        val.Enabled != 0,
-					DefaultIngress: "allow",
-					DefaultEgress:  "allow",
-				}
-				if val.DefaultIngress == 1 {
-					ppSnap.Config.DefaultIngress = "deny"
-				}
-				if val.DefaultEgress == 1 {
-					ppSnap.Config.DefaultEgress = "deny"
-				}
-			}
-		}
-		if m.portPolicyMap != nil {
-			var pkey PortPolicyKey
-			var pval PortPolicyVal
-			iter := m.portPolicyMap.Iterate()
-			for iter.Next(&pkey, &pval) && len(ppSnap.Policies) < 500 {
-				actionStr := "drop"
-				switch pval.Action {
-				case 0:
-					actionStr = "allow"
-				case 2:
-					actionStr = "log"
-				}
-				ppSnap.Policies = append(ppSnap.Policies, PortPolicyAPI{
-					Port:      pkey.Port,
-					Proto:     protoNumToString(pkey.Proto),
-					Direction: directionNumToString(pkey.Direction),
-					Action:    actionStr,
-					HitCount:  pval.HitCount,
-				})
-			}
-		}
-		if ppSnap.Policies == nil {
-			ppSnap.Policies = []PortPolicyAPI{}
-		}
-		ppSnap.Count = len(ppSnap.Policies)
-		s.PortPolicies = ppSnap
+		s.Config = m.liveConfigLocked()
+		s.PortPolicies = m.portPoliciesSnapshotLocked()
 	}
 	// Jailed addresses, read-only for the dashboard.
 	if m.running && m.jailMap != nil {
@@ -484,6 +396,91 @@ func (m *Manager) Status() Status {
 		}
 	}
 	return s
+}
+
+// coverageWarningsLocked lists what the attached objects and hooks cannot do,
+// from the baseline notes down to the unattached TC hooks.
+func (m *Manager) coverageWarningsLocked(s *Status) []string {
+	warnings := append([]string(nil), BaselineCoverageNotes...)
+	if !s.EgressIPv6Supported {
+		warnings = append(warnings, "IPv6 egress filtering unavailable on attached object")
+	}
+	if !s.LockoutExemptions {
+		warnings = append(warnings, "attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused")
+	}
+	if m.xdpColl != nil && (m.allow4Map == nil || m.block4Map == nil) {
+		warnings = append(warnings, "attached XDP object predates prefix IP lists; allowlist and blocklist changes are refused until the eBPF objects are updated")
+	}
+	if m.allowlistScopedSkipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d port-scoped allowlist entries are not enforced: the attached XDP object predates allowlist port scopes; update the eBPF objects with the agent", m.allowlistScopedSkipped))
+	}
+	if !s.TCIngress {
+		warnings = append(warnings, "TC ingress is not attached")
+	}
+	if !s.TCEgress {
+		warnings = append(warnings, "TC egress is not attached")
+	}
+	return warnings
+}
+
+// liveConfigLocked reads the global, rate and anomaly config out of the BPF
+// maps; a map that is missing or unreadable leaves its section zero.
+func (m *Manager) liveConfigLocked() *FullConfigAPI {
+	cfg := &FullConfigAPI{}
+	if m.configMap != nil {
+		var key uint32
+		var val GlobalConfig
+		if err := m.configMap.Lookup(key, &val); err == nil {
+			cfg.Global = val.ToAPI()
+		}
+	}
+	if m.rateConfigMap != nil {
+		var key uint32
+		var val RateConfig
+		if err := m.rateConfigMap.Lookup(key, &val); err == nil {
+			cfg.Rate = val.ToAPI()
+		}
+	}
+	if m.anomalyConfigMap != nil {
+		var key uint32
+		var val AnomalyConfig
+		if err := m.anomalyConfigMap.Lookup(key, &val); err == nil {
+			cfg.Anomaly = val.ToAPI()
+		}
+	}
+	return cfg
+}
+
+// portPoliciesSnapshotLocked reads the port policy config and up to 500 rules
+// for the status.
+func (m *Manager) portPoliciesSnapshotLocked() *PortPoliciesSnapshot {
+	snap := &PortPoliciesSnapshot{}
+	if m.portPolicyCfgMap != nil {
+		var key uint32
+		var val PortPolicyConfig
+		if err := m.portPolicyCfgMap.Lookup(key, &val); err == nil {
+			snap.Config = portPolicyConfigToAPI(val)
+		}
+	}
+	if m.portPolicyMap != nil {
+		var pkey PortPolicyKey
+		var pval PortPolicyVal
+		iter := m.portPolicyMap.Iterate()
+		for iter.Next(&pkey, &pval) && len(snap.Policies) < 500 {
+			snap.Policies = append(snap.Policies, PortPolicyAPI{
+				Port:      pkey.Port,
+				Proto:     protoNumToString(pkey.Proto),
+				Direction: directionNumToString(pkey.Direction),
+				Action:    portActionName(pval.Action),
+				HitCount:  pval.HitCount,
+			})
+		}
+	}
+	if snap.Policies == nil {
+		snap.Policies = []PortPolicyAPI{}
+	}
+	snap.Count = len(snap.Policies)
+	return snap
 }
 
 // GeoIPMaxEntries is the size of the wafio_geoip cache map, 0 while it is not
@@ -1417,6 +1414,13 @@ func (m *Manager) GetPortPolicyConfig() (*PortPolicyConfigAPI, error) {
 			DefaultEgress:  "allow",
 		}, nil
 	}
+	api := portPolicyConfigToAPI(val)
+	return &api, nil
+}
+
+// portPolicyConfigToAPI spells the kernel record of the port policy config the
+// way the API does.
+func portPolicyConfigToAPI(val PortPolicyConfig) PortPolicyConfigAPI {
 	api := PortPolicyConfigAPI{
 		Enabled:        val.Enabled != 0,
 		DefaultIngress: "allow",
@@ -1428,7 +1432,19 @@ func (m *Manager) GetPortPolicyConfig() (*PortPolicyConfigAPI, error) {
 	if val.DefaultEgress == 1 {
 		api.DefaultEgress = "deny"
 	}
-	return &api, nil
+	return api
+}
+
+// portActionName spells a port policy action: 0 allow, 2 log, anything else
+// drop.
+func portActionName(action uint32) string {
+	switch action {
+	case 0:
+		return "allow"
+	case 2:
+		return "log"
+	}
+	return "drop"
 }
 
 // UpdatePortPolicyConfig writes the port policy global config to BPF map.
@@ -1585,18 +1601,11 @@ func (m *Manager) ListPortPolicies(limit int) ([]PortPolicyAPI, error) {
 	var val PortPolicyVal
 	iter := m.portPolicyMap.Iterate()
 	for iter.Next(&key, &val) && len(policies) < limit {
-		actionStr := "drop"
-		switch val.Action {
-		case 0:
-			actionStr = "allow"
-		case 2:
-			actionStr = "log"
-		}
 		p := PortPolicyAPI{
 			Port:      key.Port,
 			Proto:     protoNumToString(key.Proto),
 			Direction: directionNumToString(key.Direction),
-			Action:    actionStr,
+			Action:    portActionName(val.Action),
 			HitCount:  val.HitCount,
 		}
 		if val.AddedNs > 0 {

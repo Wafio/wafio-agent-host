@@ -84,3 +84,27 @@ func TestStatusOfARunningManagerWithoutMaps(t *testing.T) {
 		t.Fatalf("warnings %q", s.CoverageWarnings)
 	}
 }
+
+func TestPortPolicyConfigToAPI(t *testing.T) {
+	for _, tc := range []struct {
+		val  PortPolicyConfig
+		want PortPolicyConfigAPI
+	}{
+		{PortPolicyConfig{}, PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "allow"}},
+		{PortPolicyConfig{Enabled: 1, DefaultIngress: 1}, PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}},
+		{PortPolicyConfig{DefaultEgress: 1}, PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "deny"}},
+		{PortPolicyConfig{Enabled: 7, DefaultIngress: 2, DefaultEgress: 2}, PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "allow"}},
+	} {
+		if got := portPolicyConfigToAPI(tc.val); got != tc.want {
+			t.Errorf("%+v: got %+v, want %+v", tc.val, got, tc.want)
+		}
+	}
+}
+
+func TestPortActionName(t *testing.T) {
+	for action, want := range map[uint32]string{0: "allow", 1: "drop", 2: "log", 3: "drop", 99: "drop"} {
+		if got := portActionName(action); got != want {
+			t.Errorf("action %d: got %q, want %q", action, got, want)
+		}
+	}
+}
