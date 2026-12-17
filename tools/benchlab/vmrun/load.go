@@ -11,27 +11,33 @@ import (
 
 const (
 	drainLimit = 15 * time.Second
+	settlePoll = 500 * time.Millisecond
+	// settleNoise and settleDepth are the events per poll and the queue length
+	// that still count as quiet.
+	settleNoise = 10
+	settleDepth = 50
 	wireLimit  = 25 * time.Second
 )
 
-// settle waits for the agent to read what is left in the ring and its queue
-// and returns the reading taken once it is quiet.
+// settle waits for the agent to read what is left in the ring and for its send
+// queue to run down, then returns a reading. The lab's own requests make a few
+// events, so quiet is a small change and a short queue, not zero.
 func (r *rig) settle(ctx context.Context) sampler.Snapshot {
 	var last uint64
 	quiet := 0
 	deadline := time.Now().Add(drainLimit)
 	for time.Now().Before(deadline) {
-		s := r.sampler.Snap(ctx)
-		if s.Trace.EventsTotal == last && s.Trace.QueueDepth == 0 {
+		t, err := r.api.Trace(ctx)
+		if err == nil && t.EventsTotal-last <= settleNoise && t.QueueDepth <= settleDepth {
 			quiet++
 		} else {
 			quiet = 0
 		}
-		last = s.Trace.EventsTotal
+		last = t.EventsTotal
 		if quiet >= 2 {
-			return s
+			break
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(settlePoll)
 	}
 	return r.sampler.Snap(ctx)
 }

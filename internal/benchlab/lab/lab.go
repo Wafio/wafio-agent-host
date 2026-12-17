@@ -37,7 +37,6 @@ type Meta struct {
 	MemMaxMB    int     `json:"memory_max_mb"`
 	TraceRingMB int     `json:"trace_ring_mb"`
 	Probes      int     `json:"trace_probes"`
-	BootToRunS  float64 `json:"boot_to_run_s"`
 }
 
 // Startup is the time from the exec of the agent to each milestone.
@@ -61,6 +60,9 @@ type Resource struct {
 	RSSPeakKB   uint64  `json:"rss_peak_kb"`
 	HWMKB       uint64  `json:"hwm_kb"`
 	Threads     int     `json:"threads"`
+	// CgroupMs is the CPU time the scheduler charged to the agent's cgroup,
+	// a check on CPUMs, which counts clock ticks.
+	CgroupMs    float64 `json:"cgroup_cpu_ms"`
 	NrThrottled uint64  `json:"nr_throttled"`
 	ThrottledMs float64 `json:"throttled_ms"`
 }
@@ -132,6 +134,8 @@ type Step struct {
 type Latency struct {
 	N      int     `json:"n"`
 	Failed int     `json:"failed"`
+	// FirstError is the first reason a sample failed.
+	FirstError string `json:"first_error,omitempty"`
 	P50Us  float64 `json:"p50_us"`
 	P99Us  float64 `json:"p99_us"`
 	MaxUs  float64 `json:"max_us"`

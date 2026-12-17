@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -42,16 +43,22 @@ func runKill(kind string, n int, gap time.Duration) (lab.Latency, error) {
 	}
 	var spans []int64
 	failed := 0
+	var first error
 	for i := range n {
 		t1, err := killOne(self, kind, i)
 		if err != nil {
 			failed++
+			first = cmp.Or(first, err)
 			continue
 		}
 		spans = append(spans, t1-int64(binary.NativeEndian.Uint64(mem[i*8:])))
 		time.Sleep(gap)
 	}
-	return lab.Summarize(spans, failed), nil
+	out := lab.Summarize(spans, failed)
+	if first != nil {
+		out.FirstError = first.Error()
+	}
+	return out, nil
 }
 
 func mapShared(n int) ([]byte, error) {

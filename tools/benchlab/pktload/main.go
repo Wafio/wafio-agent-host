@@ -35,13 +35,14 @@ func run(args []string) error {
 	pid := fs.Int("peer-pid", 0, "process that holds the peer namespace")
 	hostIf := fs.String("host-if", "wlh0", "host end of the pair")
 	peerIf := fs.String("peer-if", "wlp0", "peer end of the pair")
-	probes := fs.Int("probes", 32, "probe source addresses to put on the peer end (setup)")
+	probes := fs.Int("probes", 64, "probe source addresses to put on the peer end (setup)")
 	kind := fs.String("kind", kindMix, "syn, ack, udp or mix (send)")
 	pps := fs.Float64("pps", 10000, "packets per second (send)")
 	secs := fs.Float64("secs", 20, "seconds to send (send)")
 	sources := fs.Int("sources", 256, "spoofed source addresses (send)")
 	via := fs.String("via", "jail", "jail or cp (block)")
 	n := fs.Int("n", 20, "samples (block)")
+	first := fs.Int("first", 0, "number of the first probe source, so paths do not share one (block)")
 	api := fs.String("api", "http://127.0.0.1:18089", "agent local API (block)")
 	tokenFile := fs.String("token-file", "", "local API token file (block)")
 	cp := fs.String("cp", "http://127.0.0.1:9091", "fake control plane admin (block)")
@@ -57,18 +58,18 @@ func run(args []string) error {
 		g, err := runSend(*pid, *kind, *pps, time.Duration(*secs*float64(time.Second)), *sources)
 		return printJSON(g, err)
 	case "block":
-		return blockCommand(*pid, *via, *n, agentapi.New(*api, "", *tokenFile), cpadmin.New(*cp))
+		return blockCommand(*pid, *via, *n, *first, agentapi.New(*api, "", *tokenFile), cpadmin.New(*cp))
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
-func blockCommand(pid int, via string, n int, api *agentapi.Client, cp *cpadmin.Client) error {
+func blockCommand(pid int, via string, n, first int, api *agentapi.Client, cp *cpadmin.Client) error {
 	switch via {
 	case "jail":
-		r, err := runBlock(pid, n, jailBlocker(api))
+		r, err := runBlock(pid, n, first, jailBlocker(api))
 		return printJSON(r, err)
 	case "cp":
-		r, err := runBlock(pid, n, cpBlocker(cp))
+		r, err := runBlock(pid, n, first, cpBlocker(cp))
 		return printJSON(r, err)
 	}
 	return fmt.Errorf("unknown path %q: want jail or cp", via)

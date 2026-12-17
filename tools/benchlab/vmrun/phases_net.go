@@ -65,14 +65,14 @@ func (r *rig) blockPhase(ctx context.Context) (lab.Block, error) {
 	if err := r.pushState(ctx, cpadmin.ProfileEnforce); err != nil {
 		return b, err
 	}
-	args := func(via string) []string {
-		return []string{"block", "-peer-pid", strconv.Itoa(r.peerPID), "-via", via, "-n", fmt.Sprint(r.cfg.BlockN),
+	args := func(via string, first int) []string {
+		return []string{"block", "-peer-pid", strconv.Itoa(r.peerPID), "-via", via, "-n", fmt.Sprint(r.cfg.BlockN), "-first", fmt.Sprint(first),
 			"-api", apiURL, "-token-file", r.path("token"), "-cp", adminURL}
 	}
 	var err error
-	if b.Jail, err = toolJSON[lab.BlockPath](ctx, r.tool("pktload"), args("jail")...); err != nil {
+	if b.Jail, err = toolJSON[lab.BlockPath](ctx, r.tool("pktload"), args("jail", 0)...); err != nil {
 		return b, err
 	}
-	b.CP, err = toolJSON[lab.BlockPath](ctx, r.tool("pktload"), args("cp")...)
+	b.CP, err = toolJSON[lab.BlockPath](ctx, r.tool("pktload"), args("cp", r.cfg.BlockN)...)
 	return b, err
 }

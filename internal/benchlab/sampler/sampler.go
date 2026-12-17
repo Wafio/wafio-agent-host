@@ -79,6 +79,7 @@ func Window(a, b Snapshot) lab.Resource {
 		RSSKB:       b.Mem.RSSKB,
 		HWMKB:       b.Mem.HWMKB,
 		Threads:     b.Mem.Threads,
+		CgroupMs:    float64(b.Cgroup.UsageUs-a.Cgroup.UsageUs) / 1e3,
 		NrThrottled: b.Cgroup.NrThrottled - a.Cgroup.NrThrottled,
 		ThrottledMs: float64(b.Cgroup.ThrottledUs-a.Cgroup.ThrottledUs) / 1e3,
 	}

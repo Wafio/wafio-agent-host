@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -43,7 +44,7 @@ type blocker func(ctx context.Context, ips []string) error
 // UDP probes at 20 kpps from the source; the receiver on this side of the pair
 // sees them stop. The first probe that did not arrive was the first dropped,
 // and its send time minus the moment the block was handed over is the latency.
-func runBlock(pid, n int, block blocker) (lab.BlockPath, error) {
+func runBlock(pid, n, first int, block blocker) (lab.BlockPath, error) {
 	rx, p, err := listenProbe()
 	if err != nil {
 		return lab.BlockPath{}, err
@@ -51,18 +52,23 @@ func runBlock(pid, n int, block blocker) (lab.BlockPath, error) {
 	defer func() { _ = unix.Close(rx) }()
 	var spans, apis []int64
 	var blocked []string
+	var firstErr error
 	failed := 0
-	for i := range n {
+	for i := first; i < first+n; i++ {
 		ip := net.IP(probeAddrBytes(i)).String()
 		blocked = append(blocked, ip)
 		span, api, err := blockOne(pid, p, i, ip, blocked, block)
 		if err != nil {
 			failed++
+			firstErr = cmp.Or(firstErr, err)
 			continue
 		}
 		spans, apis = append(spans, span), append(apis, api)
 	}
 	out := lab.BlockPath{Latency: lab.Summarize(spans, failed)}
+	if firstErr != nil {
+		out.FirstError = firstErr.Error()
+	}
 	out.APIP50Us = lab.Summarize(apis, 0).P50Us
 	return out, nil
 }
