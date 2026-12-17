@@ -118,109 +118,174 @@ func warnAgentAPIKey(cfg HostConfig) {
 func RunHost(ctx context.Context, cfg HostConfig) error {
 	warnAgentAPIKey(cfg)
 
-	// The preallocated BPF maps are sized once, from the host memory, before
-	// either manager loads its objects.
-	var mapSizes wafebpf.MapSizes
-	if runtime.GOOS == "linux" && (cfg.EBPFEnabled || cfg.TraceEnabled) {
-		cpus, err := cebpf.PossibleCPU()
-		if err != nil {
-			cpus = runtime.NumCPU()
-		}
-		if mapSizes, err = wafebpf.ResolveMapSizes(cfg.EBPFMapScale, "/", cpus); err != nil {
-			return fmt.Errorf("invalid --ebpf-map-scale %q (or %s): %w", cfg.EBPFMapScale, EnvEBPFMapScale, err)
-		}
-		if mapSizes.Warning != "" {
-			log.Printf("WARN: %s", mapSizes.Warning)
-		}
-		log.Print(mapSizes.LogLine())
+	mapSizes, err := resolveHostMapSizes(cfg)
+	if err != nil {
+		return err
 	}
 
-	// ── eBPF kernel-level firewall (Linux only) ──
-	var ebpfMgr *wafebpf.Manager
-	if cfg.EBPFEnabled && runtime.GOOS == "linux" {
-		xdpMode := wafebpf.XDPModeAuto
-		switch strings.ToLower(cfg.EBPFXDPMode) {
-		case "skb":
-			xdpMode = wafebpf.XDPModeSKB
-		case "driver":
-			xdpMode = wafebpf.XDPModeDriver
-		case "hw":
-			xdpMode = wafebpf.XDPModeHW
-		}
-		mgr := wafebpf.NewManager(wafebpf.ManagerConfig{
-			Interface:     cfg.EBPFInterface,
-			XDPObjectPath: cfg.EBPFXDPObject,
-			TCObjectPath:  cfg.EBPFTCObject,
-			PinPath:       cfg.EBPFPinPath,
-			XDPMode:       xdpMode,
-			MapSizes:      mapSizes,
-		}, nil)
-		if err := mgr.Start(ctx); err != nil {
-			log.Printf("eBPF start failed: %v (continuing without kernel firewall)", err)
-		} else {
-			ebpfMgr = mgr
-			defer func() {
-				if err := ebpfMgr.Stop(); err != nil {
-					log.Printf("eBPF stop error: %v", err)
-				}
-			}()
-			log.Printf("eBPF kernel firewall active on %s", cfg.EBPFInterface)
-		}
-	} else if cfg.EBPFEnabled && runtime.GOOS != "linux" {
-		log.Printf("eBPF requested but not supported on %s", runtime.GOOS)
-	}
-
-	// ── GeoIP enricher: MaxMind → eBPF wafio_geoip map (Linux only) ──
-	// Runs alongside the kernel dataplane so XDP geo-blocking can make
-	// per-packet decisions using country codes resolved in userspace.
+	ebpfMgr := startHostFirewall(ctx, cfg, mapSizes)
 	if ebpfMgr != nil {
-		if dbPath := hostGeoIPPath(cfg.GeoIPDBPath, os.Getenv); dbPath != "" {
-			if lookup, err := geo.NewMaxMindLookup(dbPath); err == nil {
-				enricher := NewGeoIPEnricher(ebpfMgr, lookup, 10*time.Second)
-				SetEBPFGeoEnricher(enricher)
-				go enricher.Run(ctx)
-				log.Printf("eBPF GeoIP enricher active (MaxMind db: %s)", dbPath)
-			} else {
-				log.Printf("eBPF GeoIP enricher disabled: cannot open %s: %v", dbPath, err)
+		defer func() {
+			if err := ebpfMgr.Stop(); err != nil {
+				log.Printf("eBPF stop error: %v", err)
 			}
-		} else {
-			log.Printf("eBPF GeoIP enricher disabled: no MaxMind DB configured (set WAFIO_GEO_COUNTRY_DB_PATH or --geoip-db)")
-		}
+		}()
+	}
+	startHostGeoEnricher(ctx, cfg, ebpfMgr)
+
+	traceMgr := startHostTracing(ctx, cfg, mapSizes)
+	if traceMgr != nil {
+		defer func() {
+			if err := traceMgr.Stop(); err != nil {
+				log.Printf("trace stop error: %v", err)
+			}
+		}()
 	}
 
-	// ── eBPF runtime security tracing (Linux only) ──
-	var traceMgr *wafebpf.TraceManager
-	if cfg.TraceEnabled && runtime.GOOS == "linux" {
-		tmgr := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{
-			ObjectPath: cfg.TraceObjectPath,
-			LSMDeny:    cfg.LSMDeny,
+	startHostTelemetry(ctx, cfg, ebpfMgr, traceMgr)
 
-			ProtectedProcessNames:    cfg.ProtectedProcessNames,
-			ProtectedExePaths:        cfg.ProtectedExePaths,
-			ProtectedReplaceDefaults: cfg.ProtectedReplaceDefaults,
-
-			MapSizes: mapSizes,
-		}, nil)
-		if err := tmgr.Start(ctx); err != nil {
-			log.Printf("trace start failed: %v (continuing without runtime tracing)", err)
-		} else {
-			traceMgr = tmgr
-			defer func() {
-				if err := traceMgr.Stop(); err != nil {
-					log.Printf("trace stop error: %v", err)
-				}
-			}()
-			log.Printf("eBPF runtime security tracing active (%d probes)", traceMgr.Status().Probes)
-		}
-	} else if cfg.TraceEnabled && runtime.GOOS != "linux" {
-		log.Printf("trace requested but not supported on %s", runtime.GOOS)
+	// Local API: every route except /healthz needs the
+	// per-start token — firewall writes, trace events, the enforcement log.
+	localToken, err := localAPITokenFor(cfg)
+	if err != nil {
+		return err
 	}
-
 	errCh := make(chan error, 1)
+	closeListeners, err := startLocalAPI(ctx, cfg, localToken, ebpfMgr, traceMgr, errCh)
+	if err != nil {
+		return err
+	}
+	defer closeListeners()
 
-	// ── Push client: agent → wafio server (if configured) ──
-	// The WAF agent has its own telemetry pipeline (see waf_telemetry.go), so
-	// this client only posts host info of the eBPF/runtime-tracing agent.
+	select {
+	case <-ctx.Done():
+		// The stream sends its last batch before the trace manager stops.
+		WaitEBPFGRPCStream(ebpfFinalFlushTimeout + time.Second)
+		return nil
+	case err := <-errCh:
+		return err
+	}
+}
+
+// resolveHostMapSizes sizes the preallocated BPF maps once, from the host
+// memory, before either manager loads its objects. Zero off Linux or with
+// neither the firewall nor tracing enabled.
+func resolveHostMapSizes(cfg HostConfig) (wafebpf.MapSizes, error) {
+	var mapSizes wafebpf.MapSizes
+	if runtime.GOOS != "linux" || (!cfg.EBPFEnabled && !cfg.TraceEnabled) {
+		return mapSizes, nil
+	}
+	cpus, err := cebpf.PossibleCPU()
+	if err != nil {
+		cpus = runtime.NumCPU()
+	}
+	if mapSizes, err = wafebpf.ResolveMapSizes(cfg.EBPFMapScale, "/", cpus); err != nil {
+		return mapSizes, fmt.Errorf("invalid --ebpf-map-scale %q (or %s): %w", cfg.EBPFMapScale, EnvEBPFMapScale, err)
+	}
+	if mapSizes.Warning != "" {
+		log.Printf("WARN: %s", mapSizes.Warning)
+	}
+	log.Print(mapSizes.LogLine())
+	return mapSizes, nil
+}
+
+// startHostFirewall starts the eBPF kernel firewall (Linux only). Nil when it
+// is off or cannot start.
+func startHostFirewall(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapSizes) *wafebpf.Manager {
+	if !cfg.EBPFEnabled {
+		return nil
+	}
+	if runtime.GOOS != "linux" {
+		log.Printf("eBPF requested but not supported on %s", runtime.GOOS)
+		return nil
+	}
+	mgr := wafebpf.NewManager(wafebpf.ManagerConfig{
+		Interface:     cfg.EBPFInterface,
+		XDPObjectPath: cfg.EBPFXDPObject,
+		TCObjectPath:  cfg.EBPFTCObject,
+		PinPath:       cfg.EBPFPinPath,
+		XDPMode:       xdpAttachMode(cfg.EBPFXDPMode),
+		MapSizes:      mapSizes,
+	}, nil)
+	if err := mgr.Start(ctx); err != nil {
+		log.Printf("eBPF start failed: %v (continuing without kernel firewall)", err)
+		return nil
+	}
+	log.Printf("eBPF kernel firewall active on %s", cfg.EBPFInterface)
+	return mgr
+}
+
+// xdpAttachMode reads --ebpf-xdp-mode; anything but skb, driver and hw is auto.
+func xdpAttachMode(flag string) wafebpf.XDPAttachMode {
+	switch strings.ToLower(flag) {
+	case "skb":
+		return wafebpf.XDPModeSKB
+	case "driver":
+		return wafebpf.XDPModeDriver
+	case "hw":
+		return wafebpf.XDPModeHW
+	}
+	return wafebpf.XDPModeAuto
+}
+
+// startHostGeoEnricher runs the MaxMind enricher that fills the eBPF
+// wafio_geoip map beside the kernel dataplane, so XDP geo-blocking can decide
+// per packet from country codes resolved in userspace. It needs the firewall.
+func startHostGeoEnricher(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Manager) {
+	if ebpfMgr == nil {
+		return
+	}
+	dbPath := hostGeoIPPath(cfg.GeoIPDBPath, os.Getenv)
+	if dbPath == "" {
+		log.Printf("eBPF GeoIP enricher disabled: no MaxMind DB configured (set WAFIO_GEO_COUNTRY_DB_PATH or --geoip-db)")
+		return
+	}
+	lookup, err := geo.NewMaxMindLookup(dbPath)
+	if err != nil {
+		log.Printf("eBPF GeoIP enricher disabled: cannot open %s: %v", dbPath, err)
+		return
+	}
+	enricher := NewGeoIPEnricher(ebpfMgr, lookup, 10*time.Second)
+	SetEBPFGeoEnricher(enricher)
+	go enricher.Run(ctx)
+	log.Printf("eBPF GeoIP enricher active (MaxMind db: %s)", dbPath)
+}
+
+// startHostTracing starts the eBPF runtime security tracing (Linux only). Nil
+// when it is off or cannot start.
+func startHostTracing(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapSizes) *wafebpf.TraceManager {
+	if !cfg.TraceEnabled {
+		return nil
+	}
+	if runtime.GOOS != "linux" {
+		log.Printf("trace requested but not supported on %s", runtime.GOOS)
+		return nil
+	}
+	tmgr := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{
+		ObjectPath: cfg.TraceObjectPath,
+		LSMDeny:    cfg.LSMDeny,
+
+		ProtectedProcessNames:    cfg.ProtectedProcessNames,
+		ProtectedExePaths:        cfg.ProtectedExePaths,
+		ProtectedReplaceDefaults: cfg.ProtectedReplaceDefaults,
+
+		MapSizes: mapSizes,
+	}, nil)
+	if err := tmgr.Start(ctx); err != nil {
+		log.Printf("trace start failed: %v (continuing without runtime tracing)", err)
+		return nil
+	}
+	log.Printf("eBPF runtime security tracing active (%d probes)", tmgr.Status().Probes)
+	return tmgr
+}
+
+// startHostTelemetry starts the telemetry transports to the control plane: the
+// HTTP push client (which also feeds the gRPC stream its collectors) and the
+// mTLS gRPC stream. A configured gRPC stream owns event draining and retained
+// receipts; the legacy HTTP push runs only when gRPC could not be configured.
+// The WAF agent has its own telemetry pipeline (see waf_telemetry.go), so the
+// push client only posts host info of the eBPF/runtime-tracing agent.
+func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager) {
 	var pushClient *PushClient
 	grpcStarted := false
 	if cfg.ServerURL != "" && cfg.HostKey != "" && (cfg.EBPFEnabled || cfg.TraceEnabled) {
@@ -232,9 +297,6 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 		log.Printf("WARNING: server URL configured but no WAFIO_HOST_KEY set; push disabled")
 	}
 
-	// ── gRPC stream: agent → wafio server (if configured) ──
-	// A configured gRPC stream owns event draining and retained receipts.
-	// Legacy HTTP runs only when gRPC could not be configured.
 	if grpcConfigured(cfg) {
 		SetEBPFManagers(ebpfMgr, traceMgr)
 		if pushClient != nil {
@@ -261,69 +323,60 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 	if pushClient != nil && !grpcStarted {
 		go pushClient.Run(ctx)
 	}
+}
 
-	// Local API: every route except /healthz needs the
-	// per-start token — firewall writes, trace events, the enforcement log.
-	localToken, err := localAPITokenFor(cfg)
-	if err != nil {
-		return err
+// startLocalAPI serves the local HTTP API (--listen) behind the token until
+// ctx ends. A serve error other than a closed listener goes to errCh. The
+// returned function closes the listeners; it is a no-op when the API is off.
+func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
+	if !servesLocalAPI(cfg) {
+		log.Printf("local API: off (--listen is empty); the control plane is the only control path")
+		return func() {}, nil
 	}
-
 	var ebpfHTTP *wafebpf.FastHTTPHandler
 	if ebpfMgr != nil {
-		ebpfHTTP = &wafebpf.FastHTTPHandler{Manager: ebpfMgr, AuthToken: localToken}
+		ebpfHTTP = &wafebpf.FastHTTPHandler{Manager: ebpfMgr, AuthToken: token}
 	}
-
 	var traceHTTP *wafebpf.TraceFastHTTPHandler
 	if traceMgr != nil {
-		traceHTTP = &wafebpf.TraceFastHTTPHandler{Trace: traceMgr, AuthToken: localToken}
+		traceHTTP = &wafebpf.TraceFastHTTPHandler{Trace: traceMgr, AuthToken: token}
 	}
-
 	// SSE handler for real-time streaming (shares manager references)
-	sseHTTP := &wafebpf.SSEHandler{Manager: ebpfMgr, Trace: traceMgr, AuthToken: localToken}
+	sseHTTP := &wafebpf.SSEHandler{Manager: ebpfMgr, Trace: traceMgr, AuthToken: token}
 
-	if servesLocalAPI(cfg) {
-		server := &fasthttp.Server{
-			Name:                         "wafio-agent",
-			Handler:                      withLocalAPIAuth(localToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
-			DisablePreParseMultipartForm: true,
-			NoDefaultContentType:         true,
-			ReduceMemoryUsage:            true,
-			ReadTimeout:                  30 * time.Second,
-			WriteTimeout:                 0, // disabled for SSE streaming
-			IdleTimeout:                  120 * time.Second,
-		}
-		listeners, err := buildListeners(cfg)
-		if err != nil {
-			return err
-		}
-		for _, entry := range listeners {
-			ln := entry.ln
-			endpoint := entry.endpoint
-			defer func() { _ = ln.Close() }() // shutdown path; nothing left to report
-			go func() {
-				log.Printf("agent http listening on %s", endpoint)
-				if err := server.Serve(ln); err != nil && !errors.Is(err, net.ErrClosed) {
-					errCh <- err
-				}
-			}()
-		}
+	server := &fasthttp.Server{
+		Name:                         "wafio-agent",
+		Handler:                      withLocalAPIAuth(token, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		DisablePreParseMultipartForm: true,
+		NoDefaultContentType:         true,
+		ReduceMemoryUsage:            true,
+		ReadTimeout:                  30 * time.Second,
+		WriteTimeout:                 0, // disabled for SSE streaming
+		IdleTimeout:                  120 * time.Second,
+	}
+	listeners, err := buildListeners(cfg)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range listeners {
+		ln := entry.ln
+		endpoint := entry.endpoint
 		go func() {
-			<-ctx.Done()
-			_ = server.Shutdown()
+			log.Printf("agent http listening on %s", endpoint)
+			if err := server.Serve(ln); err != nil && !errors.Is(err, net.ErrClosed) {
+				errCh <- err
+			}
 		}()
-	} else {
-		log.Printf("local API: off (--listen is empty); the control plane is the only control path")
 	}
-
-	select {
-	case <-ctx.Done():
-		// The stream sends its last batch before the trace manager stops.
-		WaitEBPFGRPCStream(ebpfFinalFlushTimeout + time.Second)
-		return nil
-	case err := <-errCh:
-		return err
-	}
+	go func() {
+		<-ctx.Done()
+		_ = server.Shutdown()
+	}()
+	return func() {
+		for _, entry := range listeners {
+			_ = entry.ln.Close() // shutdown path; nothing left to report
+		}
+	}, nil
 }
 
 // hostGeoIPPath is the MaxMind database path of the host agent: the flag, else
