@@ -340,23 +340,36 @@ func (e *ContainerEnricher) evictContainer(containerID string) {
 // Enrich returns ContainerInfo for the given cgroup ID, or nil if the event
 // is not from a container or the enricher is unavailable.
 func (e *ContainerEnricher) Enrich(cgroupID uint64) *ContainerInfo {
-	if cgroupID == 0 {
-		return nil
+	if info, known := e.EnrichCached(cgroupID); known {
+		return info
 	}
 	e.mu.RLock()
-	if !e.available {
-		e.mu.RUnlock()
-		return nil
-	}
-	info := e.byCgroupID[cgroupID]
-	_, unmatched := e.unmatched[cgroupID]
 	hasRoots := len(e.byRoot) > 0
 	e.mu.RUnlock()
-	if info != nil || unmatched || !hasRoots {
-		return info
+	if !hasRoots {
+		return nil
 	}
 	// Possibly a sub-cgroup created since the last walk.
 	return e.rescanFor(cgroupID)
+}
+
+// EnrichCached is Enrich from the lookup maps alone: it never walks the
+// cgroup tree, so it is cheap enough for the ring readers. known is false when
+// the enricher cannot say yet whether a container owns cgroupID: the ID is new
+// to it, or no container is known to run and one may start any moment. Only
+// Enrich settles that, and info is nil then.
+func (e *ContainerEnricher) EnrichCached(cgroupID uint64) (info *ContainerInfo, known bool) {
+	if cgroupID == 0 {
+		return nil, true
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if !e.available {
+		return nil, true
+	}
+	info = e.byCgroupID[cgroupID]
+	_, unmatched := e.unmatched[cgroupID]
+	return info, info != nil || unmatched
 }
 
 // Available reports whether Docker/containerd was detected on this host.

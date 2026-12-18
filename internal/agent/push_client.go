@@ -473,17 +473,20 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 }
 
 // admitTrace is the stream's TraceAdmit hook: with a filter in force it
-// enriches, encodes and decides each trace event before the event is queued,
-// so an event the filter keeps back takes no queue slot and no place in the
-// 500 events of a batch. The hits and counts go through fwd.drop as they do
-// at the drain. Without a filter, or when an event does not encode, it leaves
-// the event to the drain.
+// enriches, encodes and decides a trace event before the event is queued, so
+// an event the filter keeps back takes no queue slot and no place in the 500
+// events of a batch. The trace manager asks it only while the queue is long.
+// The hits and counts go through fwd.drop as they do at the drain. It leaves
+// the event to the drain when there is no filter, when the event does not
+// encode, and when the enricher cannot yet say whether a container owns the
+// event's cgroup: a container's first events are recorded before the runtime
+// reports the container, and the filter must see them with their container
+// fields.
 func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
 	return func(evt wafebpf.TraceEvent) ([]byte, bool) {
-		if !fwd.filtering() {
+		if !fwd.filtering() || !pc.enrichTraceCached(&evt) {
 			return nil, false
 		}
-		pc.enrichTraceEvent(&evt)
 		b, err := json.Marshal(&evt)
 		if err != nil {
 			return nil, false
@@ -502,7 +505,26 @@ func (pc *PushClient) enrichTraceEvent(e *wafebpf.TraceEvent) {
 	if pc.containerEnricher == nil || e.CgroupID == 0 {
 		return
 	}
-	info := pc.containerEnricher.Enrich(e.CgroupID)
+	pc.addContainerInfo(e, pc.containerEnricher.Enrich(e.CgroupID))
+}
+
+// enrichTraceCached is enrichTraceEvent from the enricher's maps alone, with
+// no cgroup walk. false: the enricher cannot yet say whether a container owns
+// the event's cgroup, and the event is left unchanged.
+func (pc *PushClient) enrichTraceCached(e *wafebpf.TraceEvent) bool {
+	if pc.containerEnricher == nil || e.CgroupID == 0 {
+		return true
+	}
+	info, known := pc.containerEnricher.EnrichCached(e.CgroupID)
+	if known {
+		pc.addContainerInfo(e, info)
+	}
+	return known
+}
+
+// addContainerInfo copies a container's metadata, and the pod context the k8s
+// watcher holds for it, into e; nil info leaves e unchanged.
+func (pc *PushClient) addContainerInfo(e *wafebpf.TraceEvent, info *ContainerInfo) {
 	if info == nil {
 		return
 	}

@@ -46,9 +46,9 @@ func TestFinishEBPFStreamSendsRetainedBatchAndWaitsForReceipt(t *testing.T) {
 	}
 }
 
-// Events the filter held back before they were queued leave rule hits and no
-// event: the last batch carries them, so the hit counts do not lose what the
-// stream held back in its last second.
+// A last batch with rule hits and no event is sent: events the filter held
+// back before they were queued leave only their hits, and the hit counts must
+// not lose what the stream held back in its last second.
 func TestFinishEBPFStreamSendsRuleHitsOfHeldBackEvents(t *testing.T) {
 	old := ebpfTelemetryRetention
 	ebpfTelemetryRetention = newTelemetryRetention(64, 16<<20, time.Minute)
