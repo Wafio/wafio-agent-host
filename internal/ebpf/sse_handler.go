@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,12 @@ import (
 // Event types are multiplexed on one connection with monotonic sequence IDs
 // (Last-Event-ID reconnection). A heartbeat comment goes out every tick, and a
 // flush error ends the stream.
+//
+// The events and trace channels read the recent rings through a cursor kept
+// per connection: a connection sees only events that arrive after it opens,
+// each once and oldest first, and takes nothing from the queues the push
+// client sends. A client that falls behind the ring misses what the ring
+// overwrote; the stream logs the count when the connection ends.
 
 // SSEHandler serves Server-Sent Events for real-time eBPF data streaming.
 type SSEHandler struct {
@@ -121,11 +128,27 @@ func setCORSHeaders(ctx *fasthttp.RequestCtx) {
 	ctx.Response.Header.Set("Access-Control-Allow-Headers", "Cache-Control, Last-Event-ID")
 }
 
+// sseCursor is a connection's read position in a recent ring and the number
+// of events the ring overwrote before the connection read them.
+type sseCursor struct{ pos, skipped uint64 }
+
 func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 	tick := time.NewTicker(1 * time.Second)
 	defer tick.Stop()
 
 	var seq uint64
+	var evCur, trCur sseCursor
+	if channels["events"] && h.Manager != nil {
+		evCur.pos = h.Manager.RecentEventsEnd()
+	}
+	if channels["trace"] && h.Trace != nil {
+		trCur.pos = h.Trace.RecentTraceEnd()
+	}
+	defer func() {
+		if evCur.skipped+trCur.skipped > 0 {
+			log.Printf("[ebpf] stream client fell behind: %d firewall and %d trace events were overwritten before it read them", evCur.skipped, trCur.skipped)
+		}
+	}()
 
 	h.sendInitialBurst(w, channels, &seq)
 	if err := w.Flush(); err != nil {
@@ -140,10 +163,10 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 			h.sendMetrics(w, &seq)
 		}
 		if channels["events"] && h.Manager != nil {
-			h.sendEvents(w, &seq)
+			h.sendEvents(w, &seq, &evCur)
 		}
 		if channels["trace"] && h.Trace != nil {
-			h.sendTrace(w, &seq)
+			h.sendTrace(w, &seq, &trCur)
 		}
 		if channels["enforcement"] && h.Trace != nil {
 			h.sendEnforcement(w, &seq)
@@ -178,7 +201,9 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 	}
 }
 
-// sendInitialBurst pushes current snapshots for all subscribed channels immediately.
+// sendInitialBurst pushes current snapshots for the subscribed channels
+// immediately. The events and trace channels have none: they carry only what
+// arrives after the connection opens.
 func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool, seq *uint64) {
 	if channels["status"] {
 		h.sendStatus(w, seq)
@@ -186,17 +211,11 @@ func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool,
 	if channels["metrics"] && h.Manager != nil {
 		h.sendMetrics(w, seq)
 	}
-	if channels["events"] && h.Manager != nil {
-		h.sendEvents(w, seq)
-	}
 	if channels["connections"] && h.Manager != nil {
 		h.sendConnections(w, seq)
 	}
 	if channels["bandwidth"] && h.Manager != nil {
 		h.sendBandwidth(w, seq)
-	}
-	if channels["trace"] && h.Trace != nil {
-		h.sendTrace(w, seq)
 	}
 	if channels["stats"] && h.Trace != nil {
 		h.sendStats(w, seq)
@@ -214,8 +233,9 @@ func (h *SSEHandler) sendMetrics(w *bufio.Writer, seq *uint64) {
 	writeSSE(w, "metrics", seq, m)
 }
 
-func (h *SSEHandler) sendEvents(w *bufio.Writer, seq *uint64) {
-	evts := h.Manager.DrainRecentEvents(200)
+func (h *SSEHandler) sendEvents(w *bufio.Writer, seq *uint64, cur *sseCursor) {
+	evts, next, skipped := h.Manager.RecentEventsSince(cur.pos, 200)
+	cur.pos, cur.skipped = next, cur.skipped+skipped
 	if len(evts) == 0 {
 		return // skip empty frames
 	}
@@ -258,8 +278,9 @@ func (h *SSEHandler) sendStatus(w *bufio.Writer, seq *uint64) {
 	writeSSE(w, "status", seq, payload)
 }
 
-func (h *SSEHandler) sendTrace(w *bufio.Writer, seq *uint64) {
-	evts := h.Trace.DrainRecentTraceEvents(500)
+func (h *SSEHandler) sendTrace(w *bufio.Writer, seq *uint64, cur *sseCursor) {
+	evts, next, skipped := h.Trace.RecentTraceSince(cur.pos, 500)
+	cur.pos, cur.skipped = next, cur.skipped+skipped
 	if len(evts) == 0 {
 		return
 	}

@@ -636,10 +636,22 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 }
 
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first: exactly-once delivery for the push loop. Snapshot/query
-// readers use the non-destructive ring (FilterRecentEvents).
+// oldest first, for the push loop. It is the only reader of the push queue:
+// every local API read uses the non-destructive ring (FilterRecentEvents,
+// RecentTraceSince).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)
+}
+
+// RecentTraceEnd is the cursor that reads only events recorded from now on.
+func (tm *TraceManager) RecentTraceEnd() uint64 { return tm.events.end() }
+
+// RecentTraceSince returns up to limit events recorded after cursor, oldest
+// first, without removing them, and the cursor for the next call. Every
+// stream client keeps its own cursor, so each sees each event once. skipped
+// counts the events the ring overwrote before the client read them.
+func (tm *TraceManager) RecentTraceSince(cursor uint64, limit int) (events []TraceEvent, next, skipped uint64) {
+	return tm.events.since(cursor, limit)
 }
 
 // QueuedEvents is the number of trace events waiting in the push queue.

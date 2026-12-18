@@ -15,11 +15,14 @@ import (
 // behind, the kernel drops events (trace_stats[0]). The rings are allocated
 // once, so a busy reader never copies events.
 
-// eventRing is a bounded, non-destructive ring of the newest events.
+// eventRing is a bounded, non-destructive ring of the newest events. Each
+// pushed element gets the next sequence number, starting at 1, so a reader
+// can keep a cursor (the last number it saw) instead of removing elements.
 type eventRing[T any] struct {
 	buf  []T // len == capacity
 	head int // index of the oldest element
 	n    int
+	seq  uint64 // sequence number of the newest element; 0 before the first push
 }
 
 func newEventRing[T any](capacity int) *eventRing[T] {
@@ -32,6 +35,7 @@ func newEventRing[T any](capacity int) *eventRing[T] {
 // push adds v, overwriting the oldest element when full.
 func (r *eventRing[T]) push(v T) {
 	c := len(r.buf)
+	r.seq++
 	if r.n == c {
 		r.buf[r.head] = v
 		r.head = (r.head + 1) % c
@@ -43,6 +47,34 @@ func (r *eventRing[T]) push(v T) {
 
 // len is the number of stored elements.
 func (r *eventRing[T]) len() int { return r.n }
+
+// end is the cursor that reads only elements pushed from now on.
+func (r *eventRing[T]) end() uint64 { return r.seq }
+
+// since returns up to limit (<= 0: all) elements pushed after cursor, oldest
+// first, and the cursor to pass next time. skipped counts the elements after
+// cursor that the ring overwrote before they were read.
+func (r *eventRing[T]) since(cursor uint64, limit int) (out []T, next, skipped uint64) {
+	oldest := r.seq - uint64(r.n) + 1 // sequence number of buf[head]
+	if cursor+1 < oldest {
+		skipped = oldest - 1 - cursor
+		cursor = oldest - 1
+	}
+	if cursor >= r.seq {
+		return nil, cursor, skipped
+	}
+	k := int(r.seq - cursor) // at most n, the cursor being clamped above
+	if limit > 0 {
+		k = min(k, limit)
+	}
+	out = make([]T, k)
+	c := len(r.buf)
+	first := int(cursor + 1 - oldest)
+	for i := range out {
+		out[i] = r.buf[(r.head+first+i)%c]
+	}
+	return out, cursor + uint64(k), skipped
+}
 
 // newestFirst calls fn from the newest element to the oldest until fn
 // returns false.
@@ -112,6 +144,21 @@ func (s *traceEventStore) filter(category string, minSeverity uint32, limit int)
 		result[i], result[j] = result[j], result[i]
 	}
 	return result
+}
+
+// end is the cursor that reads only events recorded from now on.
+func (s *traceEventStore) end() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recent.end()
+}
+
+// since returns up to limit events recorded after cursor, oldest first,
+// from the recent ring (see eventRing.since).
+func (s *traceEventStore) since(cursor uint64, limit int) ([]TraceEvent, uint64, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recent.since(cursor, limit)
 }
 
 // breakdown counts the recent ring by severity name and category.
