@@ -434,6 +434,43 @@ func TestTraceAdmitPauseEndsWhenTheQueueIsShort(t *testing.T) {
 	}
 }
 
+// A window in progress when the queue falls short belongs to the burst that
+// ended. The hook keeps 900 events, the queue drains, and the next burst is one
+// it holds back entirely: every event of it is asked, because the 124 hold-backs
+// that would close the old window must not start a pause.
+func TestTraceAdmitShortQueueEndsTheWindow(t *testing.T) {
+	const backlog, kept = 3, 900
+	s := newTraceEventStore(100, 100, 1<<16)
+	s.admitBacklog = backlog
+	var calls atomic.Int64
+	var holdAll atomic.Bool // not setAdmit: a new hook would reset the window
+	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+		calls.Add(1)
+		if holdAll.Load() {
+			return nil, true
+		}
+		return []byte("e"), false
+	})
+	for range backlog + kept {
+		s.record(TraceEvent{Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != kept {
+		t.Fatalf("hook ran %d times, want the %d events after the backlog", got, kept)
+	}
+	s.push.drainQueued(0)
+	holdAll.Store(true)
+	for range backlog { // a short queue: not asked, and the events refill it
+		s.record(TraceEvent{Category: "process"}, "process")
+	}
+	calls.Store(0)
+	for range traceAdmitWindow {
+		s.record(TraceEvent{Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != traceAdmitWindow {
+		t.Fatalf("hook ran %d times for %d events of a long queue, want every one", got, traceAdmitWindow)
+	}
+}
+
 // Only the recorder whose count completes a window closes it. The count of a
 // recorder that comes in before the first one has reset the window must not
 // close it again: the second close finds no hold-backs and starts a pause.

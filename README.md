@@ -471,10 +471,12 @@ The decision also stops while it holds back little. A long queue of events the
 filter keeps outruns the drain (about 8,000 events a second), so the queue drops
 most of them, and deciding each one on the reader only wastes its time. After 1,024
 decisions that held back fewer than one event in four, the next 16,384 events queue
-undecided and the agent then decides a window of 1,024 again. The pause ends early
-when the queue falls below 500 events, because the drain then keeps up. A filter
-that holds back a quarter or more is asked about every event while the queue is
-long. Only a decision counts toward a window: an event the agent leaves to the drain
+undecided and the agent then decides a window of 1,024 again. The pause and the
+window in progress end when the queue falls below 500 events, because the drain
+then keeps up. A filter that holds back a quarter or more is asked about every
+event while the queue is long. A new filter on the same stream inherits the window
+and any pause, so up to about 17,000 events of a long queue can queue undecided
+before it is asked. Only a decision counts toward a window: an event the agent leaves to the drain
 (no filter yet, a container not yet known) does not. An event queued in a pause
 takes a queue slot and a place in a batch, and the drain decides it. If the queue
 overflows first, the event counts as a queue drop (`queue_dropped_*`) and its rule

@@ -123,8 +123,8 @@ const traceAdmitBacklog = 500
 // The hook is worth its cost while it holds events back. A queue that stays long
 // with the filter keeping nearly everything overflows, and drops most of what the
 // hook encoded. After a window of decisions that held back under 1 event in
-// traceAdmitMinHeld, the next traceAdmitPause events queue undecided, or fewer
-// when the queue falls below traceAdmitBacklog.
+// traceAdmitMinHeld, the next traceAdmitPause events queue undecided. The pause
+// and the window in progress end when the queue falls below traceAdmitBacklog.
 const (
 	traceAdmitWindow  = 1024
 	traceAdmitMinHeld = 4
@@ -184,9 +184,12 @@ func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 		return nil, false
 	}
 	if s.admitBacklog > 0 && s.push.len() < s.admitBacklog {
-		// The drain keeps up, so the overflow that started a pause is over.
-		if s.admitPause.Load() != 0 {
+		// The drain keeps up, so the burst that started a pause or a window is
+		// over. Load first: the idle path writes nothing.
+		if s.admitPause.Load() != 0 || s.admitDecided.Load() != 0 {
 			s.admitPause.Store(0)
+			s.admitDecided.Store(0)
+			s.admitHeld.Store(0)
 		}
 		return nil, false
 	}
@@ -215,8 +218,11 @@ func (s *traceEventStore) noteDecision(hold bool) {
 	if s.admitDecided.Add(1) != traceAdmitWindow {
 		return
 	}
+	// Take the hold-backs before the count resets: a recorder that decides in
+	// between cannot close a window, and its hold-backs go to the next one.
+	held := s.admitHeld.Swap(0)
 	s.admitDecided.Store(0)
-	if s.admitHeld.Swap(0)*traceAdmitMinHeld < traceAdmitWindow {
+	if held*traceAdmitMinHeld < traceAdmitWindow {
 		s.admitPause.Store(traceAdmitPause)
 	}
 }
