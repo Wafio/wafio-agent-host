@@ -448,8 +448,9 @@ event and asks the filter, with the same code ingest runs. An event the control
 plane would discard takes no queue slot and no place in a batch. It stays in the
 recent and per-category events the local API reads, the trace status counts it
 (`forward_filtered_suppressed`, `forward_filtered_unstored`), and the next batch
-reports its rule hit. A stream that ends before it reports its hits hands them to
-the next stream's first report.
+reports its rule hit. A report carries at most 65,536 hits of one rule, as many as
+ingest keeps; the rest goes in the next report. A stream that ends before it
+reports its hits hands them to the next stream's first report.
 
 The decision runs on the goroutine that reads the trace ring, so it runs only
 while the queue holds a batch of 500 events or more. With a shorter queue the
@@ -460,7 +461,10 @@ containers run, or any cgroup while the runtime is reachable and no container
 runs. A container's first events are recorded before the runtime reports the
 container, and the filter must see them with their container fields. The drain
 adds the fields once the agent knows the container. A host without a container
-runtime has nothing to wait for.
+runtime has nothing to wait for. An event the filter keeps but whose JSON is over
+2 KiB waits for the drain too, which decides it again and sends it: the JSON of an
+event grows with its arguments and paths, and the queue is bounded by events. An
+event the filter holds back is never queued, whatever its size.
 
 What the decision costs the reader, measured on the office build host with one CPU
 (`TestTraceRingBurstLoad`): the reader takes 3.3 µs an event without it and 4.8 µs
@@ -469,18 +473,23 @@ share the reader follows about 120,000 events a second without it and about 83,0
 while it runs on every event. In the model, a burst of 8,000, 11,000 or 30,000
 events a second loses and sheds nothing either way. At 100,000 events a second the
 reader with the decision sheds 18 % of the events (the kernel sheds only events
-below MEDIUM) and the reader without it sheds none.
+below MEDIUM) and the reader without it sheds none. The test asks the hook for
+every event, so its figures leave out the queue depth check, one atomic read.
 
 An event queued while the stream holds no filter (the filter has not arrived, the
 stream is down, the filter was refused or failed) is decided when the telemetry
 loop drains it. A host agent that sends over HTTP sends every event.
 
-Memory: a queued event takes a 528-byte slot. An event decided before the queue
-keeps its JSON in place of its strings: 525 bytes for a plain file event, 717 with
-container fields, more with long arguments. A full queue of 32,768 such events
-holds about 17 MiB of slots and 16 to 22 MiB of JSON. The slot buffers grow only
-while a burst outruns the telemetry loop and are released once a class drains
-empty.
+Memory: the queue is bounded by events, not bytes. A queued event takes a
+528-byte slot plus its strings. An event decided before the queue keeps its JSON
+in place of its strings, up to 2 KiB: 525 bytes for a plain file event, 717 with
+container fields. An event whose JSON is longer waits undecided for the drain.
+A full queue of decided events holds at most 32,768 x (528 B + 2 KiB), about
+80 MiB; plain file events take about 17 MiB of slots and 16 to 22 MiB of JSON.
+An event queued undecided keeps its strings, and a file event with a long working
+directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. The
+slot buffers grow only while a burst outruns the telemetry loop and are released
+once a class drains empty.
 
 ### Memory use and map sizes
 
