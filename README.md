@@ -433,6 +433,85 @@ each value the start time of that process in clock ticks (field 22 of
 `/proc/<pid>/stat`). The image map is the `hash` with `key 16B` and the budget map
 is the `array`.
 
+### Trace events on their way to the control plane
+
+Trace events the agent sends wait in a send queue of 32,768 events. When the
+control plane takes events more slowly than the host produces them, a full queue
+drops the oldest event of the most droppable class first: noise, then watched,
+then significant. The trace status counts the drops by class (`queue_dropped_*`).
+The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
+burst keeps them full, about 8,000 events a second.
+
+When the control plane has sent the stream its forwarding filter, the agent also
+decides events before it queues them: it adds the container details, encodes the
+event and asks the filter, with the same code ingest runs. Outside a pause (below),
+an event the control plane would discard takes no queue slot and no place in a
+batch. It stays in the recent and per-category events the local API reads, the
+trace status counts it (`forward_filtered_suppressed`,
+`forward_filtered_unstored`), and the next batch reports its rule hit. A report
+carries at most 65,536 hits of one rule, as many as ingest keeps; the rest goes in
+the next report. A stream that ends before it reports its hits hands them to the
+next stream's first report.
+
+The decision runs on the goroutine that reads the trace ring, so it runs only
+while the queue holds a batch of 500 events or more. With a shorter queue the
+telemetry loop keeps up, and the events wait undecided for the drain, which
+decides them on its own goroutine. An event also waits for the drain when the
+agent cannot yet say whether a container owns its cgroup: a new cgroup while
+containers run, or any cgroup while the runtime is reachable and no container
+runs. A container's first events are recorded before the runtime reports the
+container, and the filter must see them with their container fields. The drain
+adds the fields once the agent knows the container. A host without a container
+runtime has nothing to wait for. An event the filter keeps but whose JSON is over
+2 KiB waits for the drain too, which decides it again and sends it: the JSON of an
+event grows with its arguments and paths, and the queue is bounded by events.
+Outside a pause, an event the filter holds back is never queued, whatever its size.
+
+The decision also stops while it holds back little. A long queue of events the
+filter keeps outruns the drain (about 8,000 events a second), so the queue drops
+most of them, and deciding each one on the reader only wastes its time. After 1,024
+decisions that held back fewer than one event in four, the next 16,384 events queue
+undecided and the agent then decides a window of 1,024 again. The pause and the
+window in progress end when the queue falls below 500 events, because the drain
+then keeps up. A filter that holds back a quarter or more is asked about every
+event while the queue is long. A new filter on the same stream inherits the window
+and any pause, so up to about 17,000 events of a long queue can queue undecided
+before it is asked. Only a decision counts toward a window: an event the agent leaves to the drain
+(no filter yet, a container not yet known) does not. An event queued in a pause
+takes a queue slot and a place in a batch, and the drain decides it. If the queue
+overflows first, the event counts as a queue drop (`queue_dropped_*`) and its rule
+hit is lost; decided, it would count as `forward_filtered_*` and report its hit.
+With a filter that keeps every event and 50,000 events a second against a
+drain of 8,000 (`BenchmarkTraceReaderFlood`, "kept"), recording an event takes
+2.4 µs with the decision on every event and 0.4 µs with the pause, which asks about
+6 % of them.
+
+What the decision costs the reader, measured on the office build host with one CPU
+(`TestTraceRingBurstLoad`): the reader takes 3.3 µs an event without it and 4.8 µs
+with it, and the decision allocates about 1.5 KB an event. At the unit's 40 % CPU
+share the reader follows about 120,000 events a second without it and about 83,000
+while it runs on every event. In the model, a burst of 8,000, 11,000 or 30,000
+events a second loses and sheds nothing either way. At 100,000 events a second the
+reader with the decision sheds 18 % of the events (the kernel sheds only events
+below MEDIUM) and the reader without it sheds none. The test asks the hook for
+every event, so its figures leave out the queue depth check, one atomic read, and
+the pause.
+
+An event queued while the stream holds no filter (the filter has not arrived, the
+stream is down, the filter was refused or failed) is decided when the telemetry
+loop drains it. A host agent that sends over HTTP sends every event.
+
+Memory: the queue is bounded by events, not bytes. A queued event takes a
+528-byte slot plus its strings. An event decided before the queue keeps its JSON
+in place of its strings, up to 2 KiB: 525 bytes for a plain file event, 717 with
+container fields. An event whose JSON is longer waits undecided for the drain.
+A full queue of decided events holds at most 32,768 x (528 B + 2 KiB), about
+80 MiB; plain file events take about 17 MiB of slots and 16 to 22 MiB of JSON.
+An event queued undecided keeps its strings, and a file event with a long working
+directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. The
+slot buffers grow only while a burst outruns the telemetry loop and are released
+once a class drains empty.
+
 ### Memory use and map sizes
 
 The firewall keeps its state in BPF maps that the kernel preallocates when the
@@ -498,7 +577,7 @@ protection goes off without a signal.
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
 | `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry); if the jail is still full the local API answers `409 IP_LIST_FULL` and the refusal is counted. A jailed address is never evicted, and the WAF agent still blocks at L7. |
-| `trace_open_pending` (hash) | The open result is unknown. The event leaves without a result and counts in `open_result_unknown`. |
+| `trace_open_pending` (hash) | The open result is unknown. The event leaves without a result and counts in `open_result_unknown`. An open whose path could not be read at entry (its page is not mapped yet) then leaves with an empty path as well, marked `[path unreadable]` in its description. Such an open is INFO, and the control plane stores a file event only from MEDIUM up or when a policy acted on it, so it is normally not stored: the only sign of a full map is a rising `open_result_unknown`. |
 | `trace_events` (ring) | Low-severity events are shed at 6/8 full and the losses are counted. |
 
 **What the operator sees.** The status carries `map_sizing` (`ebpf_status` for the

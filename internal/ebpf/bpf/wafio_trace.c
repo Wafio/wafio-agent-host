@@ -507,13 +507,14 @@ struct {
 } trace_keep_names SEC(".maps");
 
 /* Open events wait here for the result of their syscall: key = pid_tgid of the
- * thread inside the open (one open at a time), value = the finished event, with
+ * thread inside the open (one open at a time), value = the open's event, with
  * the open's kind (TRACE_OPEN_KIND_*) in aux. The exit probes export it with
  * ret_val set. A full map is not an error: the open then leaves at entry
  * without a result (trace_open_submit). Sized for the threads inside an open at
  * once, a few per CPU plus the blocked ones. Any user can hold entries by
  * blocking in the open of a FIFO: that costs the other opens their result
- * (TRACE_OPEN_NO_FULL) and nothing else. */
+ * (TRACE_OPEN_NO_FULL) and, for an open whose path sits on a page the thread
+ * never touched, its path: it leaves empty, marked TRACE_EVT_PATH_LATE. */
 #define TRACE_OPEN_PENDING_MAX 2048
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -902,21 +903,28 @@ static __always_inline void trace_shed_count(__u32 type)
 #define TRACE_ROUTE_SHARED   1
 #define TRACE_ROUTE_PRIORITY 2
 
+/* A monitor event the trace config does not want: tracing off, a severity
+ * below the minimum, or its type masked out. */
+static __always_inline int trace_config_drops(struct wafio_event *evt)
+{
+    __u32 zero = 0;
+    struct trace_config *cfg = bpf_map_lookup_elem(&trace_config_map, &zero);
+    return evt->action == TRACE_ACTION_MONITOR &&
+           (!cfg || !cfg->enabled || evt->severity < cfg->min_severity ||
+            !(cfg->event_mask_lo & (1u << (evt->event_type - 1))));
+}
+
 /* Where an event goes after enforcement: not exported (the config does not
  * want it, or the shared ring is nearly full: counted in trace_shed_stats), the
  * shared ring, or the kill-candidate ring. A kill candidate goes to
  * trace_priority_events first and falls back to the shared ring when that is
  * full (trace_export); any other event may be shed when the shared ring is
  * nearly full (trace_shed_wanted), unless trace_open_keep keeps it. open_name:
- * the event is an openat (only trace_open_path passes 1): check the
- * final-component route and the openat shed exemptions. */
+ * the event is an open (only trace_open_submit and trace_open_late_path pass
+ * 1): check the final-component route and the openat shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
-    __u32 zero = 0;
-    struct trace_config *cfg = bpf_map_lookup_elem(&trace_config_map, &zero);
-    if (evt->action == TRACE_ACTION_MONITOR &&
-        (!cfg || !cfg->enabled || evt->severity < cfg->min_severity ||
-         !(cfg->event_mask_lo & (1u << (evt->event_type - 1)))))
+    if (trace_config_drops(evt))
         return TRACE_ROUTE_DROP;
     if (trace_is_kill_candidate(evt) ||
         (open_name && trace_open_name_candidate(evt)))
@@ -973,9 +981,16 @@ static __always_inline void submit_event(struct wafio_event *evt)
  *    as the syscall ends);
  *  - its exit probe will not run (kind 0: an x32 task through a kprobe twin);
  *  - the map is full: TRACE_OPEN_NO_FULL;
- *  - the kernel restarts the open, which then enters again: TRACE_OPEN_NO_RESTART;
+ *  - the kernel restarts the open, or a signal handler turns the restart into
+ *    EINTR: TRACE_OPEN_NO_RESTART;
  *  - the thread went on before the exit probe ran: TRACE_OPEN_NO_NEXT;
- *  - the thread exited inside the open: TRACE_OPEN_NO_EXIT. */
+ *  - the thread exited inside the open: TRACE_OPEN_NO_EXIT.
+ * An open whose path could not be read at entry (TRACE_EVT_PATH_LATE) waits for
+ * its exit probe too, armed like the rest, and is judged, enforced and routed
+ * there (trace_open_hold_path). It may leave as a kill candidate or after a
+ * kernel Kill, with its result. A Kill policy that does not match the file name
+ * then acts only when such an open returns; at entry the open has no path for
+ * the policies that do. */
 static __always_inline void trace_open_count(__u32 idx)
 {
     __u64 *cnt = bpf_map_lookup_elem(&trace_open_stats, &idx);
@@ -983,23 +998,28 @@ static __always_inline void trace_open_count(__u32 idx)
         __sync_fetch_and_add(cnt, 1);
 }
 
-/* Export a waiting open as it stands. */
-static __always_inline void trace_open_leave(struct wafio_event *pend, __u32 counter)
+/* Export a waiting open on the ring chosen for it. */
+static __always_inline void
+trace_open_leave(struct wafio_event *pend, __u32 counter, int priority)
 {
     pend->aux = 0;
     trace_open_count(counter);
-    trace_export(pend, 0);
+    trace_export(pend, priority);
 }
 
 /* The waiting open of this thread leaves without a result and its slot is
- * released. */
+ * released. An open still waiting for its path was never routed, so it leaves
+ * only if the trace config wants an INFO open. Only an exported open counts. */
 static __always_inline void trace_open_release(__u32 counter)
 {
     __u64 key = bpf_get_current_pid_tgid();
     struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
     if (!pend)
         return;
-    trace_open_leave(pend, counter);
+    int path_held = pend->ret_val != 0;
+    pend->ret_val = 0; /* a path still waiting leaves without it, not as a result */
+    if (!path_held || !trace_config_drops(pend))
+        trace_open_leave(pend, counter, 0);
     bpf_map_delete_elem(&trace_open_pending, &key);
 }
 
@@ -1011,7 +1031,23 @@ static __always_inline void trace_open_release_stale(void)
     trace_open_release(TRACE_OPEN_NO_NEXT);
 }
 
-/* The last step of trace_open_path. kind: TRACE_OPEN_KIND_* of the syscall, 0
+/* Put an open in trace_open_pending, for the exit probe: 1 held, 0 the agent
+ * did not arm it, -1 the map is full. */
+static __always_inline int trace_open_hold(struct wafio_event *evt, __u32 kind)
+{
+    __u32 zero = 0;
+    struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
+    if (!ctl || !ctl->defer)
+        return 0;
+    __u64 key = bpf_get_current_pid_tgid();
+    evt->aux = kind;
+    if (!bpf_map_update_elem(&trace_open_pending, &key, evt, BPF_ANY))
+        return 1;
+    evt->aux = 0;
+    return -1;
+}
+
+/* The last step of trace_open_enter. kind: TRACE_OPEN_KIND_* of the syscall, 0
  * when its exit probe will not run. */
 static __always_inline void trace_open_submit(struct wafio_event *evt, __u32 kind)
 {
@@ -1019,22 +1055,115 @@ static __always_inline void trace_open_submit(struct wafio_event *evt, __u32 kin
     if (route == TRACE_ROUTE_DROP)
         return;
     if (kind && route == TRACE_ROUTE_SHARED && evt->action != TRACE_ACTION_KILL) {
-        __u32 zero = 0;
-        struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
-        if (ctl && ctl->defer) {
-            __u64 key = bpf_get_current_pid_tgid();
-            evt->aux = kind;
-            if (!bpf_map_update_elem(&trace_open_pending, &key, evt, BPF_ANY))
-                return;
-            evt->aux = 0;
+        int held = trace_open_hold(evt, kind);
+        if (held > 0)
+            return;
+        if (held < 0)
             trace_open_count(TRACE_OPEN_NO_FULL);
-        }
     }
     trace_export(evt, route == TRACE_ROUTE_PRIORITY);
 }
 
+/* The entry read of the path failed: the helper cannot fault a page in, and a
+ * page the thread never touched (the first open of a fresh fork, a path in a
+ * file mapping) is not mapped until the syscall maps it. The open waits for its
+ * exit probe and reads the path again there; the user pointer rides in ret_val
+ * until the result replaces it. 0: it cannot wait, and goes on with an empty
+ * path. */
+static __always_inline int
+trace_open_hold_path(struct wafio_event *evt, const char *fn, __u32 kind)
+{
+    if (!fn || !kind)
+        return 0;
+    evt->ret_val = (__s64)fn;
+    if (trace_open_hold(evt, kind) > 0)
+        return 1;
+    evt->ret_val = 0;
+    return 0;
+}
+
+/* Elevate severity only for exact sensitive path matches.
+ * Use 6-char disambiguation to avoid false positives on paths like
+ * /etc/pam.d/_ (p-a-m diverges at index 7 from /etc/passwd p-a-s).
+ * /etc/shells  (s-h-e diverges at index 7 from /etc/shadow s-h-a).
+ * All other /etc/_ paths are re-evaluated Go-side with process context. */
+static __always_inline void trace_open_severity(struct wafio_event *evt)
+{
+    if (evt->filename[0] == '/' && evt->filename[1] == 'e' &&
+        evt->filename[2] == 't' && evt->filename[3] == 'c' &&
+        evt->filename[4] == '/') {
+        /* /etc/shadow:  s(5)h(6)a(7)d(8)o(9)w(10)\0 */
+        int is_shadow =
+            evt->filename[5]=='s' && evt->filename[6]=='h' &&
+            evt->filename[7]=='a' && evt->filename[8]=='d' &&
+            evt->filename[9]=='o' && evt->filename[10]=='w' &&
+            evt->filename[11]=='\0';
+        /* /etc/passwd:  p(5)a(6)s(7)s(8)w(9)d(10)\0 */
+        int is_passwd =
+            evt->filename[5]=='p' && evt->filename[6]=='a' &&
+            evt->filename[7]=='s' && evt->filename[8]=='s' &&
+            evt->filename[9]=='w' && evt->filename[10]=='d' &&
+            evt->filename[11]=='\0';
+        /* /etc/sudoers: s(5)u(6)d(7)o(8)e(9)r(10)s(11)\0 */
+        int is_sudoers =
+            evt->filename[5]=='s' && evt->filename[6]=='u' &&
+            evt->filename[7]=='d' && evt->filename[8]=='o' &&
+            evt->filename[9]=='e' && evt->filename[10]=='r' &&
+            evt->filename[11]=='s' &&
+            (evt->filename[12]=='\0' ||
+             (evt->filename[12]=='.' && evt->filename[13]=='d' && evt->filename[14]=='/'));
+        if (is_shadow || ((is_passwd || is_sudoers) &&
+                          ((evt->flags & 3) != 0 || (evt->flags & 01000))))
+            evt->severity = SEV_HIGH;
+    }
+
+    /* O_WRONLY or O_RDWR on /proc or /sys → suspicious */
+    __u32 acc_mode = evt->flags & 3; /* O_RDONLY=0, O_WRONLY=1, O_RDWR=2 */
+    if (acc_mode > 0 && evt->filename[0] == '/' &&
+        ((evt->filename[1] == 'p' && evt->filename[2] == 'r' &&
+          evt->filename[3] == 'o' && evt->filename[4] == 'c' && evt->filename[5] == '/') ||
+         (evt->filename[1] == 's' && evt->filename[2] == 'y' &&
+          evt->filename[3] == 's' && evt->filename[4] == '/')))
+        evt->severity = (evt->severity > SEV_MEDIUM) ? evt->severity : SEV_MEDIUM;
+}
+
+/* An open after its event is built: the path, then what depends on it. When
+ * the path cannot be read the open is marked TRACE_EVT_PATH_LATE and held with
+ * nothing decided (the path sets severity, enforcement and route), and
+ * trace_open_late_path finishes it at exit. An open that cannot be held goes on
+ * with an empty path, marked. */
+static __always_inline void
+trace_open_enter(struct wafio_event *evt, const char *fn, __u32 kind)
+{
+    bump_stat(TRACE_EVENT_OPEN);
+    if (bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn) <= 0) {
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+        if (trace_open_hold_path(evt, fn, kind))
+            return;
+    }
+    trace_open_severity(evt);
+    enforce_check(evt);
+    trace_open_submit(evt, kind); /* routed here, exported with the result */
+}
+
+/* The exit side of trace_open_hold_path: the syscall has mapped the page, so the
+ * path reads now. Returns the route. The buffer is read after the syscall, so
+ * another thread may have rewritten it since the kernel copied the path; the
+ * event stays marked TRACE_EVT_PATH_LATE. A path that stays unreadable (the
+ * address was bad for the syscall too) leaves empty, still marked. */
+static __always_inline int trace_open_late_path(struct wafio_event *pend, const char *fn)
+{
+    bpf_probe_read_user_str(pend->filename, sizeof(pend->filename), fn);
+    trace_open_severity(pend);
+    enforce_check(pend);
+    return trace_route(pend, 1);
+}
+
 /* sys_exit of an open syscall of the given kind: the waiting open of this
- * thread leaves with the result. */
+ * thread leaves with the result. A restart code is not a result: the kernel runs
+ * the open again, or a signal handler turns it into EINTR and nothing enters
+ * again. The open leaves without a result; one held for its path reads it now,
+ * since the syscall has mapped the page. */
 static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
 {
     __u64 key = bpf_get_current_pid_tgid();
@@ -1046,14 +1175,25 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
         trace_open_release(TRACE_OPEN_NO_NEXT);
         return 0;
     }
-    if (ret <= -TRACE_ERESTART_FIRST && ret >= -TRACE_ERESTART_LAST) {
-        /* Not a result: the kernel runs the open again, as a new entry. */
+    int restart = ret <= -TRACE_ERESTART_FIRST && ret >= -TRACE_ERESTART_LAST;
+    const char *later = (const char *)pend->ret_val; /* set by trace_open_hold_path */
+    if (restart && !later) {
         trace_open_release(TRACE_OPEN_NO_RESTART);
         return 0;
     }
-    pend->ret_val = ret;
-    pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
-    trace_open_leave(pend, TRACE_OPEN_RESULT);
+    int priority = 0;
+    pend->ret_val = restart ? 0 : ret;
+    if (!restart)
+        pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
+    if (later) {
+        int route = trace_open_late_path(pend, later);
+        if (route == TRACE_ROUTE_DROP) {
+            bpf_map_delete_elem(&trace_open_pending, &key);
+            return 0;
+        }
+        priority = route == TRACE_ROUTE_PRIORITY;
+    }
+    trace_open_leave(pend, restart ? TRACE_OPEN_NO_RESTART : TRACE_OPEN_RESULT, priority);
     bpf_map_delete_elem(&trace_open_pending, &key);
     return 0;
 }
@@ -1419,7 +1559,7 @@ int trace_sys_enter_prctl(struct syscall_enter_ctx *ctx)
 /* One event shape for every open syscall, so policies, detection rules and
  * kill-candidate routing see them alike: detail = dirfd, flags = open
  * flags; mark = TRACE_EVT_* bits for proc_flags; kind = TRACE_OPEN_KIND_* of
- * the syscall, 0 when its exit probe will not run (trace_open_submit). */
+ * the syscall, 0 when its exit probe will not run (trace_open_enter). */
 static __always_inline int
 trace_open_path(__u32 dirfd, const char *fn, __u32 flags, __u32 mark, __u32 kind)
 {
@@ -1434,53 +1574,7 @@ trace_open_path(__u32 dirfd, const char *fn, __u32 flags, __u32 mark, __u32 kind
     evt->detail = dirfd;
     evt->flags  = flags; /* open flags (O_RDWR, O_CREAT, etc.) */
 
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
-
-    /* Elevate severity only for exact sensitive path matches.
-     * Use 6-char disambiguation to avoid false positives on paths like
-     * /etc/pam.d/_ (p-a-m diverges at index 7 from /etc/passwd p-a-s).
-     * /etc/shells  (s-h-e diverges at index 7 from /etc/shadow s-h-a).
-     * All other /etc/_ paths are re-evaluated Go-side with process context. */
-    if (evt->filename[0] == '/' && evt->filename[1] == 'e' &&
-        evt->filename[2] == 't' && evt->filename[3] == 'c' &&
-        evt->filename[4] == '/') {
-        /* /etc/shadow:  s(5)h(6)a(7)d(8)o(9)w(10)\0 */
-        int is_shadow =
-            evt->filename[5]=='s' && evt->filename[6]=='h' &&
-            evt->filename[7]=='a' && evt->filename[8]=='d' &&
-            evt->filename[9]=='o' && evt->filename[10]=='w' &&
-            evt->filename[11]=='\0';
-        /* /etc/passwd:  p(5)a(6)s(7)s(8)w(9)d(10)\0 */
-        int is_passwd =
-            evt->filename[5]=='p' && evt->filename[6]=='a' &&
-            evt->filename[7]=='s' && evt->filename[8]=='s' &&
-            evt->filename[9]=='w' && evt->filename[10]=='d' &&
-            evt->filename[11]=='\0';
-        /* /etc/sudoers: s(5)u(6)d(7)o(8)e(9)r(10)s(11)\0 */
-        int is_sudoers =
-            evt->filename[5]=='s' && evt->filename[6]=='u' &&
-            evt->filename[7]=='d' && evt->filename[8]=='o' &&
-            evt->filename[9]=='e' && evt->filename[10]=='r' &&
-            evt->filename[11]=='s' &&
-            (evt->filename[12]=='\0' ||
-             (evt->filename[12]=='.' && evt->filename[13]=='d' && evt->filename[14]=='/'));
-        if (is_shadow || ((is_passwd || is_sudoers) &&
-                          ((evt->flags & 3) != 0 || (evt->flags & 01000))))
-            evt->severity = SEV_HIGH;
-    }
-
-    /* O_WRONLY or O_RDWR on /proc or /sys → suspicious */
-    __u32 acc_mode = evt->flags & 3; /* O_RDONLY=0, O_WRONLY=1, O_RDWR=2 */
-    if (acc_mode > 0 && evt->filename[0] == '/' &&
-        ((evt->filename[1] == 'p' && evt->filename[2] == 'r' &&
-          evt->filename[3] == 'o' && evt->filename[4] == 'c' && evt->filename[5] == '/') ||
-         (evt->filename[1] == 's' && evt->filename[2] == 'y' &&
-          evt->filename[3] == 's' && evt->filename[4] == '/')))
-        evt->severity = (evt->severity > SEV_MEDIUM) ? evt->severity : SEV_MEDIUM;
-
-    bump_stat(TRACE_EVENT_OPEN);
-    enforce_check(evt);
-    trace_open_submit(evt, kind); /* routed here, exported with the result */
+    trace_open_enter(evt, fn, kind);
     return 0;
 }
 

@@ -170,3 +170,28 @@ func TestTraceOpenResultDecoding(t *testing.T) {
 		t.Errorf("open without a result on the wire: %s", wire)
 	}
 }
+
+// An open whose path the entry probe could not read says so on its
+// description: an empty path was lost, a path read at exit may have changed
+// since the kernel copied it. Other opens and other event types carry no note.
+func TestPathLateOpenIsMarked(t *testing.T) {
+	late := rawOpenEvent(t, 3, traceEvtOpenResult|traceEvtPathLate, TraceEventSizeWithIdentity)
+	if got := late.ToTraceEvent(0).Description; !strings.HasSuffix(got, " [path read at exit]") {
+		t.Errorf("path read at exit described as %q", got)
+	}
+	late.Filename = [256]byte{}
+	if got := late.ToTraceEvent(0).Description; !strings.HasSuffix(got, " [path unreadable]") {
+		t.Errorf("lost path described as %q", got)
+	}
+
+	for name, raw := range map[string]*RawTraceEvent{
+		"read at entry":  rawOpenEvent(t, 3, traceEvtOpenResult, TraceEventSizeWithIdentity),
+		"older object":   rawOpenEvent(t, 0, 0, TraceEventSize),
+		"other event":    {EventType: TraceUnlink, ProcFlags: traceEvtPathLate},
+		"bit of another": rawOpenEvent(t, 0, traceEvtArgsUnreadable, TraceEventSizeWithIdentity),
+	} {
+		if got := raw.ToTraceEvent(0).Description; strings.Contains(got, "[path") {
+			t.Errorf("%s: described as %q", name, got)
+		}
+	}
+}

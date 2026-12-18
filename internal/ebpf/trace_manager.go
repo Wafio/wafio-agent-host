@@ -187,10 +187,12 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	if logger == nil {
 		logger = log.New(os.Stderr, "[trace] ", log.LstdFlags|log.Lmsgprefix)
 	}
+	events := newTraceEventStore(5000, 1000, tracePushQueueCap)
+	events.admitBacklog = traceAdmitBacklog
 	return &TraceManager{
 		cfg:          cfg,
 		log:          logger,
-		events:       newTraceEventStore(5000, 1000, tracePushQueueCap),
+		events:       events,
 		policyEngine: NewPolicyEngine(),
 		protected:    NewProtectedProcessSetFromConfig(cfg.ProtectedConfig()),
 	}
@@ -630,16 +632,49 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		tm.correlate(&evt)
 
 		// Recent and per-category rings, and the at-most-once push queue
-		// (overflow and send failure can lose data).
+		// (overflow and send failure can lose data) unless the stream's
+		// filter holds the event back.
 		tm.events.record(evt, traceEventCategory(evt.EventType))
 	}
 }
 
+// RecordEvent stores evt as a trace ring reader does: in the query rings and,
+// unless the TraceAdmit hook holds it back, in the push queue. Tests of the
+// code around the manager use it to feed events without a kernel.
+func (tm *TraceManager) RecordEvent(evt TraceEvent) {
+	tm.events.record(evt, traceEventCategory(evt.EventType))
+}
+
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first: exactly-once delivery for the push loop. Snapshot/query
-// readers use the non-destructive ring (FilterRecentEvents).
+// oldest first, for tests of a manager that holds no TraceAdmit hook: an event
+// the hook encoded comes back empty. The push loop reads the queue through
+// DrainTraceBatch, and every local API read uses the non-destructive ring
+// (FilterRecentEvents, RecentTraceSince).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)
+}
+
+// DrainTraceBatch removes and returns up to limit pending events, oldest
+// first, with the JSON of the events the TraceAdmit hook decided to send. The
+// push loop is the only reader of the push queue.
+func (tm *TraceManager) DrainTraceBatch(limit int) []QueuedTraceEvent {
+	return tm.events.push.drainQueued(limit)
+}
+
+// SetTraceAdmit sets the hook that decides each event before it is queued for
+// sending (nil: none, and every event is queued undecided). It returns when
+// no call of the previous hook is still running.
+func (tm *TraceManager) SetTraceAdmit(fn TraceAdmit) { tm.events.setAdmit(fn) }
+
+// RecentTraceEnd is the cursor that reads only events recorded from now on.
+func (tm *TraceManager) RecentTraceEnd() uint64 { return tm.events.end() }
+
+// RecentTraceSince returns up to limit events recorded after cursor, oldest
+// first, without removing them, and the cursor for the next call. Every
+// stream client keeps its own cursor, so each sees each event once. skipped
+// counts the events the ring overwrote before the client read them.
+func (tm *TraceManager) RecentTraceSince(cursor uint64, limit int) (events []TraceEvent, next, skipped uint64) {
+	return tm.events.since(cursor, limit)
 }
 
 // QueuedEvents is the number of trace events waiting in the push queue.

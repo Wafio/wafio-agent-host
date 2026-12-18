@@ -147,20 +147,22 @@ struct trace_priority_ctl {
 #define TRACE_FNV64_PRIME   0x100000001b3ULL
 
 /* trace_open_ctl[0], written by the agent once every open exit probe is
- * attached: opens then wait for their result (trace_open_pending). Zero keeps
- * the open event leaving at entry, without a result. */
+ * attached: opens then wait for their result (trace_open_pending), and an open
+ * whose path was unreadable at entry waits for its path as well. Zero keeps
+ * every open event leaving at entry, without a result and, when its path was
+ * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
     __u32 defer;
     __u32 _pad;
 };
 
 /* trace_open_stats indexes (per-CPU counters read by the agent): how open
- * events left the kernel. */
+ * events left the kernel. An open the trace config drops is counted nowhere. */
 #define TRACE_OPEN_RESULT     0   /* with the result of the open                */
 #define TRACE_OPEN_NO_FULL    1   /* at entry, without result: map refused it   */
 #define TRACE_OPEN_NO_NEXT    2   /* without result: the thread went on         */
 #define TRACE_OPEN_NO_EXIT    3   /* without result: the thread exited          */
-#define TRACE_OPEN_NO_RESTART 4   /* without result: the kernel restarts it     */
+#define TRACE_OPEN_NO_RESTART 4   /* without result: a restart code at exit     */
 #define TRACE_OPEN_STATS      5
 
 /* The open syscall an event belongs to, kept in aux while it waits for its
@@ -286,6 +288,11 @@ struct wafio_event {
 /* open events: ret_val is the result of the open, a descriptor or a negative
  * errno. Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
+/* open events: the path could not be read when the entry probe ran. An empty
+ * filename means it was lost; with a filename it was read at exit, after the
+ * syscall mapped the page, from user memory another thread may have rewritten
+ * since the kernel copied the path. */
+#define TRACE_EVT_PATH_LATE       (1u << 11)
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  GENERIC SYSCALL ENTER CONTEXT

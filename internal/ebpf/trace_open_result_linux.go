@@ -15,8 +15,8 @@ const (
 )
 
 // TRACE_OPEN_* indexes of trace_open_stats (wafio_trace.h). Only the first
-// is an open that left with its result; the others waited for one and left
-// without it.
+// is an open exported with its result; the others waited for one and were
+// exported without it.
 const (
 	traceOpenResult    uint32 = 0
 	traceOpenNoFull    uint32 = 1
@@ -75,7 +75,7 @@ func (tm *TraceManager) armOpenResult() {
 }
 
 // readOpenResultCounters sums trace_open_stats: open events exported with
-// their result, and those that waited for one and left without it.
+// their result, and those that waited for one and were exported without it.
 func readOpenResultCounters(m *ebpf.Map) (known, unknown uint64) {
 	known = sumPerCPU(m, traceOpenResult)
 	unknown = sumPerCPU(m, traceOpenNoFull) + sumPerCPU(m, traceOpenNoNext) +

@@ -2,7 +2,8 @@ package ebpf
 
 import "sync"
 
-// drainQueue is a bounded, destructive FIFO. Local drains do not guarantee delivery.
+// drainQueue is a bounded, destructive FIFO that only the telemetry push loop
+// drains; local API reads use the recent rings.
 //
 // It is a circular buffer allocated once: the trace ring reader pushes every
 // event it reads, and the former slice version re-sliced from the front and

@@ -3,6 +3,7 @@ package ebpf
 import (
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -10,16 +11,20 @@ import (
 //
 // Every event the trace ring readers decode lands in three places: the
 // newest-N query ring, a per-category ring (so file events cannot drown out
-// process/network/security ones) and the destructive push queue. The reader
+// process/network/security ones) and the destructive push queue, unless the
+// agent's TraceAdmit hook holds the event back from the queue. The reader
 // goroutine is the bottleneck of the shared trace ring: when it falls
 // behind, the kernel drops events (trace_stats[0]). The rings are allocated
 // once, so a busy reader never copies events.
 
-// eventRing is a bounded, non-destructive ring of the newest events.
+// eventRing is a bounded, non-destructive ring of the newest events. Each
+// pushed element gets the next sequence number, starting at 1, so a reader
+// can keep a cursor (the last number it saw) instead of removing elements.
 type eventRing[T any] struct {
 	buf  []T // len == capacity
 	head int // index of the oldest element
 	n    int
+	seq  uint64 // sequence number of the newest element; 0 before the first push
 }
 
 func newEventRing[T any](capacity int) *eventRing[T] {
@@ -32,6 +37,7 @@ func newEventRing[T any](capacity int) *eventRing[T] {
 // push adds v, overwriting the oldest element when full.
 func (r *eventRing[T]) push(v T) {
 	c := len(r.buf)
+	r.seq++
 	if r.n == c {
 		r.buf[r.head] = v
 		r.head = (r.head + 1) % c
@@ -43,6 +49,34 @@ func (r *eventRing[T]) push(v T) {
 
 // len is the number of stored elements.
 func (r *eventRing[T]) len() int { return r.n }
+
+// end is the cursor that reads only elements pushed from now on.
+func (r *eventRing[T]) end() uint64 { return r.seq }
+
+// since returns up to limit (<= 0: all) elements pushed after cursor, oldest
+// first, and the cursor to pass next time. skipped counts the elements after
+// cursor that the ring overwrote before they were read.
+func (r *eventRing[T]) since(cursor uint64, limit int) (out []T, next, skipped uint64) {
+	oldest := r.seq - uint64(r.n) + 1 // sequence number of buf[head]
+	if cursor+1 < oldest {
+		skipped = oldest - 1 - cursor
+		cursor = oldest - 1
+	}
+	if cursor >= r.seq {
+		return nil, cursor, skipped
+	}
+	k := int(r.seq - cursor) // at most n, the cursor being clamped above
+	if limit > 0 {
+		k = min(k, limit)
+	}
+	out = make([]T, k)
+	c := len(r.buf)
+	first := int(cursor + 1 - oldest)
+	for i := range out {
+		out[i] = r.buf[(r.head+first+i)%c]
+	}
+	return out, cursor + uint64(k), skipped
+}
 
 // newestFirst calls fn from the newest element to the oldest until fn
 // returns false.
@@ -58,12 +92,63 @@ func (r *eventRing[T]) newestFirst(fn func(*T) bool) {
 // traceCategories are the per-category rings FilterRecentEvents serves.
 var traceCategories = [...]string{"process", "file", "network", "security"}
 
+// TraceAdmit decides an event before it takes a push queue slot. hold true:
+// the agent will not send the event (the query rings still get it). Otherwise
+// encoded is the JSON to send, or nil when the hook leaves the decision to
+// the drain, as it does when the agent holds no forwarding filter or cannot
+// tell yet which container the event belongs to. The store treats JSON longer
+// than TraceAdmitMaxEncoded as nil. It runs on the goroutine that records the
+// event, outside the store's lock, and only while the queue holds
+// traceAdmitBacklog events or more and no pause runs.
+type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
+
+// TraceAdmitMaxEncoded is the longest JSON the push queue keeps for an event
+// the hook decided to send. The queue is bounded by events, not bytes, and
+// the JSON of an event grows with strings its user controls: encoding/json
+// writes each <, > and & as 6 bytes, and so a control byte or an invalid
+// UTF-8 byte. A longer event queues undecided, as with no hook: the drain
+// encodes it for a moment and decides it again, which for an event the hook
+// kept is a send. 2 KiB holds a plain exec event with its full 1 KiB of
+// arguments.
+const TraceAdmitMaxEncoded = 2 << 10
+
+// traceAdmitBacklog is the queue depth from which the store asks the
+// TraceAdmit hook: one telemetry batch, the fastBatchLimit of the agent
+// package. The hook costs the ring reader about 1.5 µs and 1.5 KB of garbage an
+// event (TestTraceRingBurstLoad), so below this depth the events wait for the
+// drain, which decides them on the telemetry goroutine, and the reader keeps
+// its time.
+const traceAdmitBacklog = 500
+
+// The hook is worth its cost while it holds events back. A queue that stays long
+// with the filter keeping nearly everything overflows, and drops most of what the
+// hook encoded. After a window of decisions that held back under 1 event in
+// traceAdmitMinHeld, the next traceAdmitPause events queue undecided. The pause
+// and the window in progress end when the queue falls below traceAdmitBacklog.
+const (
+	traceAdmitWindow  = 1024
+	traceAdmitMinHeld = 4
+	traceAdmitPause   = 16 * traceAdmitWindow
+)
+
 // traceEventStore holds the query rings and the push queue.
 type traceEventStore struct {
 	mu     sync.Mutex
 	recent *eventRing[TraceEvent]
 	cat    map[string]*eventRing[TraceEvent]
 	push   *tracePushQueue
+
+	// admit is the TraceAdmit hook; a decision holds admitMu for reading, so
+	// setAdmit returns only when no call of the old hook is still running.
+	// The hook is asked only while the queue holds admitBacklog events or
+	// more (0: always).
+	admitMu      sync.RWMutex
+	admit        TraceAdmit
+	admitBacklog int
+
+	// Decisions and hold-backs of the window in progress, and the events left
+	// to queue undecided. With several readers the counts are approximate.
+	admitDecided, admitHeld, admitPause atomic.Int64
 }
 
 func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
@@ -78,16 +163,84 @@ func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
 	return s
 }
 
-// record stores evt in the recent ring, the push queue and, when category
-// is one of traceCategories, that category's ring.
+// setAdmit sets the hook (nil: none) and waits for a decision in flight. A new
+// hook starts a new window.
+func (s *traceEventStore) setAdmit(fn TraceAdmit) {
+	s.admitMu.Lock()
+	s.admit = fn
+	s.admitDecided.Store(0)
+	s.admitHeld.Store(0)
+	s.admitPause.Store(0)
+	s.admitMu.Unlock()
+}
+
+// decide asks the hook about evt. It leaves the decision to the drain with no
+// hook, while the queue is short, in a pause after a window that held back
+// little, and for JSON over TraceAdmitMaxEncoded.
+func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
+	s.admitMu.RLock()
+	defer s.admitMu.RUnlock()
+	if s.admit == nil {
+		return nil, false
+	}
+	if s.admitBacklog > 0 && s.push.len() < s.admitBacklog {
+		// The drain keeps up, so the burst that started a pause or a window is
+		// over. Load first: the idle path writes nothing.
+		if s.admitPause.Load() != 0 || s.admitDecided.Load() != 0 {
+			s.admitPause.Store(0)
+			s.admitDecided.Store(0)
+			s.admitHeld.Store(0)
+		}
+		return nil, false
+	}
+	if s.admitPause.Load() > 0 {
+		s.admitPause.Add(-1)
+		return nil, false
+	}
+	encoded, hold = s.admit(evt)
+	// (nil, false) leaves the event to the drain: no decision to count.
+	if hold || encoded != nil {
+		s.noteDecision(hold)
+	}
+	if len(encoded) > TraceAdmitMaxEncoded {
+		return nil, hold
+	}
+	return encoded, hold
+}
+
+// noteDecision counts a decision of the hook and, at the end of a window that
+// held back too few events, starts the pause. Only the recorder whose count
+// completes the window closes it.
+func (s *traceEventStore) noteDecision(hold bool) {
+	if hold {
+		s.admitHeld.Add(1)
+	}
+	if s.admitDecided.Add(1) != traceAdmitWindow {
+		return
+	}
+	// Take the hold-backs before the count resets: a recorder that decides in
+	// between cannot close a window, and its hold-backs go to the next one.
+	held := s.admitHeld.Swap(0)
+	s.admitDecided.Store(0)
+	if held*traceAdmitMinHeld < traceAdmitWindow {
+		s.admitPause.Store(traceAdmitPause)
+	}
+}
+
+// record stores evt in the recent ring, the push queue unless the admit hook
+// holds it back and, when category is one of traceCategories, that
+// category's ring.
 func (s *traceEventStore) record(evt TraceEvent, category string) {
+	encoded, hold := s.decide(evt)
 	s.mu.Lock()
 	s.recent.push(evt)
 	if r := s.cat[category]; r != nil {
 		r.push(evt)
 	}
 	s.mu.Unlock()
-	s.push.push(evt)
+	if !hold {
+		s.push.pushEncoded(evt, encoded)
+	}
 }
 
 // filter returns up to limit events (limit <= 0: all) of at least
@@ -112,6 +265,21 @@ func (s *traceEventStore) filter(category string, minSeverity uint32, limit int)
 		result[i], result[j] = result[j], result[i]
 	}
 	return result
+}
+
+// end is the cursor that reads only events recorded from now on.
+func (s *traceEventStore) end() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recent.end()
+}
+
+// since returns up to limit events recorded after cursor, oldest first,
+// from the recent ring (see eventRing.since).
+func (s *traceEventStore) since(cursor uint64, limit int) ([]TraceEvent, uint64, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recent.since(cursor, limit)
 }
 
 // breakdown counts the recent ring by severity name and category.

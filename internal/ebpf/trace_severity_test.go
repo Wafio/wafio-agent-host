@@ -46,7 +46,8 @@ static void submit_event(struct wafio_event *e) {}
 static void submit_event_routed(struct wafio_event *e, int open_name) {}
 static void trace_open_release_stale(void) {}
 static void trace_open_submit(struct wafio_event *e, __u32 kind) {}
-static void bpf_probe_read_user_str(char *dst, unsigned long n, const char *src) { snprintf(dst,n,"%s",src); }
+static int trace_open_hold_path(struct wafio_event *e, const char *fn, __u32 kind) { return 0; }
+static long bpf_probe_read_user_str(char *dst, unsigned long n, const char *src) { snprintf(dst,n,"%s",src); return (long)strlen(src) + 1; }
 static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { if (!src) { memset(dst,0,n); return -14; } memcpy(dst,src,n); return 0; }
 `)
 	for _, line := range strings.Split(string(header), "\n") {
@@ -59,6 +60,14 @@ static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { i
 		if strings.HasPrefix(line, "#define TRACE_AT_FDCWD") || strings.HasPrefix(line, "#define TRACE_CREAT_FLAGS") || strings.HasPrefix(line, "#define TRACE_O_RDWR") {
 			c.WriteString(line + "\n")
 		}
+	}
+	// An open's path decides its severity in helpers the entry and the exit probe share.
+	for _, name := range []string{"trace_open_severity", "trace_open_enter"} {
+		body := regexp.MustCompile(`(?s)static __always_inline void\s+` + name + `\(.*?\n\}`).FindString(string(source))
+		if body == "" {
+			t.Fatalf("missing helper %s", name)
+		}
+		c.WriteString(body + "\n")
 	}
 	// The file hooks share one helper per event type.
 	for _, name := range []string{"trace_open_path", "trace_unlink_path", "trace_rename_paths", "trace_chmod_path"} {
