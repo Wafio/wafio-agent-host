@@ -17,12 +17,33 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openPathCase is one way to open a path through the trace probes.
+type openPathCase struct {
+	name  string
+	entry func() (link.Link, error)
+	exit  string
+	path  string
+	open  func(path uintptr) (uintptr, unix.Errno)
+	want  uint32 // severity, 0 for any
+}
+
+// openAndClose opens the string at path and closes the descriptor it gets.
+func (c openPathCase) openAndClose(path uintptr) unix.Errno {
+	fd, errno := c.open(path)
+	if errno == 0 {
+		_ = unix.Close(int(fd))
+	}
+	return errno
+}
+
 // A path on a page the thread never touched is not mapped when the entry probe
 // runs, and the helper that reads it cannot fault a page in. The open still
 // has to arrive with its path: the exit probe reads it again, after the
 // syscall mapped the page. Each case maps a fresh file page, never reads it,
 // and opens the path stored on it, as a freshly forked child does with a
-// string in its binary.
+// string in its binary. Before that, the same open with the wait off must
+// leave with an empty path, or the kernel read the path at entry and the exit
+// read is not what the case would test.
 func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("attaching the open programs needs root")
@@ -30,9 +51,6 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 	coll := traceObjectCollection(t)
 	// struct trace_config: enabled, open events only, every severity, no PID filter.
 	if err := coll.Maps["trace_config_map"].Update(uint32(0), [8]uint32{1, 1 << (TraceOpen - 1)}, cebpf.UpdateAny); err != nil {
-		t.Fatal(err)
-	}
-	if err := coll.Maps["trace_open_ctl"].Put(uint32(0), traceOpenCtl{Defer: 1}); err != nil {
 		t.Fatal(err)
 	}
 	events, err := ringbuf.NewReader(coll.Maps["trace_events"])
@@ -48,14 +66,7 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 	}
 	cwd := unix.AT_FDCWD
 
-	for _, tc := range []struct {
-		name  string
-		entry func() (link.Link, error)
-		exit  string
-		path  string
-		open  func(path uintptr) (uintptr, unix.Errno)
-		want  uint32 // severity, 0 for any
-	}{
+	for _, tc := range []openPathCase{
 		{
 			name:  "openat",
 			entry: tracepointLink(coll, "sys_enter_openat"),
@@ -108,25 +119,6 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The page holds the path and nothing else. Nothing reads it before
-			// the open: a mapping starts with no page table entry.
-			page := make([]byte, unix.Getpagesize())
-			copy(page, tc.path)
-			file := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
-			if err := os.WriteFile(file, page, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			f, err := os.Open(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mapping, err := unix.Mmap(int(f.Fd()), 0, len(page), unix.PROT_READ, unix.MAP_PRIVATE)
-			_ = f.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = unix.Munmap(mapping) })
-
 			entry, err := tc.entry()
 			if err != nil {
 				t.Skipf("cannot attach the entry probe: %v", err)
@@ -141,46 +133,106 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = exit.Close() })
 
-			// Whatever this process opened while the probes attached is not the open
-			// under test, and the ring should hold only that one.
+			// First show that the entry read fails. Unarmed, the open leaves at
+			// entry with whatever the entry probe read, so a kernel that faults
+			// the string in before the program runs (the syscall tracepoints of
+			// 6.19 and later) would pass the real case below on the entry read
+			// and never test the exit read.
+			setOpenDefer(t, coll, 0)
 			drainEvents(events)
-
-			fd, errno := tc.open(uintptr(unsafe.Pointer(&mapping[0])))
-			if errno == 0 {
-				_ = unix.Close(int(fd))
+			probe := untouchedPage(t, dir, tc.name+" entry probe", tc.path)
+			tc.openAndClose(probe)
+			e, _, err := nextOpen(events, func(path string) bool { return path == "" || path == tc.path })
+			if err != nil {
+				t.Fatalf("the entry probe exported no open of %q: %v", tc.path, err)
+			}
+			if got := unix.ByteSliceToString(e.Filename[:]); got != "" {
+				t.Skipf("this kernel reads the path of an untouched page at entry (%q): the exit read cannot be tested here", got)
+			}
+			if e.ProcFlags&traceEvtPathLate == 0 {
+				t.Errorf("an open that lost its path at entry carries no mark: flags %#x", e.ProcFlags)
 			}
 
-			events.SetDeadline(time.Now().Add(2 * time.Second))
-			pathless := 0
-			for {
-				rec, err := events.Read()
-				if err != nil {
-					t.Fatalf("no open event carried %q (%d open events of this process had no path): %v", tc.path, pathless, err)
-				}
-				e, err := ParseRawTraceEvent(rec.RawSample)
-				if err != nil || e.EventType != TraceOpen || e.PID != uint32(os.Getpid()) {
-					continue
-				}
-				got := unix.ByteSliceToString(e.Filename[:])
-				if got == "" {
-					pathless++
-					continue
-				}
-				if got != tc.path {
-					continue
-				}
-				if e.ProcFlags&traceEvtOpenResult == 0 || (errno == 0) != (e.RetVal >= 0) {
-					t.Errorf("result of the open: flags %#x, ret %d, errno %v", e.ProcFlags, e.RetVal, errno)
-				}
-				if tc.want != 0 && e.Severity != tc.want {
-					t.Errorf("severity %d, want %d", e.Severity, tc.want)
-				}
-				if e.Aux != 0 {
-					t.Errorf("the wait left aux %d in the event", e.Aux)
-				}
-				return
+			// Then arm it and open from a page nothing has read. Whatever this
+			// process opened while the probes attached is not the open under
+			// test, and the ring should hold only that one.
+			setOpenDefer(t, coll, 1)
+			drainEvents(events)
+			page := untouchedPage(t, dir, tc.name, tc.path)
+			errno := tc.openAndClose(page)
+
+			e, others, err := nextOpen(events, func(path string) bool { return path == tc.path })
+			if err != nil {
+				t.Fatalf("no open event carried %q (%d other open events of this process): %v", tc.path, others, err)
+			}
+			if e.ProcFlags&traceEvtOpenResult == 0 || (errno == 0) != (e.RetVal >= 0) {
+				t.Errorf("result of the open: flags %#x, ret %d, errno %v", e.ProcFlags, e.RetVal, errno)
+			}
+			if e.ProcFlags&traceEvtPathLate == 0 {
+				t.Errorf("a path read at exit carries no mark: flags %#x", e.ProcFlags)
+			}
+			if tc.want != 0 && e.Severity != tc.want {
+				t.Errorf("severity %d, want %d", e.Severity, tc.want)
+			}
+			if e.Aux != 0 {
+				t.Errorf("the wait left aux %d in the event", e.Aux)
 			}
 		})
+	}
+}
+
+// untouchedPage maps a file page that holds path and nothing else, and returns
+// its address. Nothing reads it: a fresh mapping has no page table entry until
+// a thread touches it.
+func untouchedPage(t *testing.T, dir, name, path string) uintptr {
+	t.Helper()
+	page := make([]byte, unix.Getpagesize())
+	copy(page, path)
+	file := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+	if err := os.WriteFile(file, page, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := unix.Mmap(int(f.Fd()), 0, len(page), unix.PROT_READ, unix.MAP_PRIVATE)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Munmap(mapping) })
+	return uintptr(unsafe.Pointer(&mapping[0]))
+}
+
+// setOpenDefer arms (1) or disarms (0) the wait of opens for their result and
+// their path.
+func setOpenDefer(t *testing.T, coll *cebpf.Collection, deferOpens uint32) {
+	t.Helper()
+	if err := coll.Maps["trace_open_ctl"].Put(uint32(0), traceOpenCtl{Defer: deferOpens}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nextOpen reads the ring until an open event of this process has a path that
+// accept takes, and returns it with the number of this process's open events
+// it passed over.
+func nextOpen(events *ringbuf.Reader, accept func(path string) bool) (*RawTraceEvent, int, error) {
+	events.SetDeadline(time.Now().Add(2 * time.Second))
+	passed := 0
+	for {
+		rec, err := events.Read()
+		if err != nil {
+			return nil, passed, err
+		}
+		e, err := ParseRawTraceEvent(rec.RawSample)
+		if err != nil || e.EventType != TraceOpen || e.PID != uint32(os.Getpid()) {
+			continue
+		}
+		if accept(unix.ByteSliceToString(e.Filename[:])) {
+			return e, passed, nil
+		}
+		passed++
 	}
 }
 
