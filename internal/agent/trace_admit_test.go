@@ -112,6 +112,49 @@ func TestAdmitTraceFilterPanicSendsEverything(t *testing.T) {
 	}
 }
 
+// Hits a stream ended without reporting ride in the first report of the next
+// stream, once, and add up when several streams end in a row. Events the hook
+// held back leave their hits in no batch, so without this a stream that breaks
+// loses up to a batch interval of them.
+func TestCarryOverLeavesHitsForTheNextStream(t *testing.T) {
+	msg, digest := forwardTestFilter(t)
+	held, _ := admitTestEvents()
+	ended := func(events ...wafebpf.TraceEvent) {
+		f := newTraceForwardFilter()
+		f.handle(msg)
+		admit := (&PushClient{}).admitTrace(f)
+		for _, e := range events {
+			if _, hold := admit(e); !hold {
+				t.Fatalf("setup: %+v was not held back", e)
+			}
+		}
+		f.carryOver()
+		f.close()
+	}
+	ended(held[0], held[0], held[1])
+	ended(held[0])
+
+	next := newTraceForwardFilter()
+	defer next.close()
+	next.handle(msg)
+	if !next.drop(forwardEvent(t, held[0])) {
+		t.Fatal("setup: the next stream's own event was not held back")
+	}
+	r := next.report()
+	if r.Digest != digest || !maps.Equal(r.RuleHits, map[string]int{"tag-lib": 4, "quiet": 1}) {
+		t.Fatalf("first report %+v, want the carried hits and its own: tag-lib=4 quiet=1", r)
+	}
+	if again := next.report(); again.RuleHits != nil {
+		t.Fatalf("carried hits reported twice: %+v", again)
+	}
+
+	// A stream that ended with nothing unreported leaves nothing.
+	ended()
+	if r := next.report(); r.RuleHits != nil {
+		t.Fatalf("hits from nowhere: %+v", r)
+	}
+}
+
 // A drained batch takes an event the hook decided as it is, and decides the
 // others at the drain. Held-back events at the drain count as filtered and
 // still fill the drain for fullBatch; the others are by class.

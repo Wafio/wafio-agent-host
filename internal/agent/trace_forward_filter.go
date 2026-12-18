@@ -17,10 +17,10 @@ import (
 // control plane's own code (tracefilter.TraceForwardFilter), which trace
 // events ingest would discard with no effect, does not send those, and
 // reports the rule hits they carried in the next batch so the rule hit
-// counts stay what they were. It decides before the event is queued
-// (PushClient.admitTrace), so a held-back event takes no slot in the send
-// queue; an event queued while the stream holds no filter is decided when
-// the telemetry loop drains it.
+// counts stay what they were. While the send queue is long it decides before
+// the event is queued (PushClient.admitTrace), so a held-back event takes no
+// slot; any other event, and one queued while the stream holds no filter, is
+// decided when the telemetry loop drains it.
 //
 // Fail open: the filter belongs to one stream. A new stream starts without
 // one (an older control plane never sends it), and a filter that does not
@@ -59,6 +59,14 @@ var (
 	traceForwardUnstored   atomic.Uint64
 )
 
+// traceForwardCarried holds the rule hits a stream ended without reporting,
+// for the first report of the next stream. An event held back before it was
+// queued leaves its hit in no batch, so a stream that breaks would lose them.
+var traceForwardCarried struct {
+	mu   sync.Mutex
+	hits map[string]int
+}
+
 // newTraceForwardFilter starts a stream's filter (none yet) and makes it
 // the one the trace status reports.
 func newTraceForwardFilter() *traceForwardFilter {
@@ -71,6 +79,28 @@ func newTraceForwardFilter() *traceForwardFilter {
 // stream starts.
 func (f *traceForwardFilter) close() {
 	traceForwardCurrent.CompareAndSwap(f, nil)
+}
+
+// carryOver leaves the hits the filter has not reported to the next stream's
+// first report. A stream calls it after its last decision, with the admit
+// hook removed.
+func (f *traceForwardFilter) carryOver() {
+	f.mu.Lock()
+	hits := f.hits
+	f.hits = nil
+	f.mu.Unlock()
+	if len(hits) == 0 {
+		return
+	}
+	traceForwardCarried.mu.Lock()
+	defer traceForwardCarried.mu.Unlock()
+	if traceForwardCarried.hits == nil {
+		traceForwardCarried.hits = hits
+		return
+	}
+	for id, n := range hits {
+		traceForwardCarried.hits[id] += n
+	}
 }
 
 // handle applies a tracefilter.TraceForwardFilterCommandID message. Anything but
@@ -153,16 +183,29 @@ func (f *traceForwardFilter) drop(event []byte) (dropped bool) {
 }
 
 // report is the batch report: the digest the stream holds and the hits of
-// the events dropped since the last report (taken). nil for nil.
+// the events dropped since the last report (taken), with the hits an earlier
+// stream left unreported. nil for nil.
 func (f *traceForwardFilter) report() *tracefilter.TraceForwardReport {
 	if f == nil {
 		return nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r := &tracefilter.TraceForwardReport{Digest: f.digest, RuleHits: f.hits}
+	hits := f.hits
 	f.hits = nil
-	return r
+	traceForwardCarried.mu.Lock()
+	defer traceForwardCarried.mu.Unlock()
+	if carried := traceForwardCarried.hits; carried != nil {
+		traceForwardCarried.hits = nil
+		if hits == nil {
+			hits = carried
+		} else {
+			for id, n := range carried {
+				hits[id] += n
+			}
+		}
+	}
+	return &tracefilter.TraceForwardReport{Digest: f.digest, RuleHits: hits}
 }
 
 // fillTraceForwardStatus sets the forwarding filter fields of the trace

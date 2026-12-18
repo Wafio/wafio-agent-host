@@ -277,14 +277,17 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	// the control plane sends one.
 	forward := newTraceForwardFilter()
 	defer forward.close()
+	// Runs after the admit hook is removed (below): hits no batch carried
+	// wait for the next stream.
+	defer forward.carryOver()
 
 	pc, eMgr, tMgr := streamCollectors()
 	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
 	defer enrichmentCancel()
 	pc.startEnrichment(enrichmentCtx)
 	if tMgr != nil {
-		// Decide each trace event before it is queued; undone with the stream,
-		// so the events of a gap wait undecided for the next stream.
+		// Decide trace events before they are queued while the queue is long;
+		// undone with the stream, so the events of a gap wait undecided.
 		tMgr.SetTraceAdmit(pc.admitTrace(forward))
 		defer tMgr.SetTraceAdmit(nil)
 	}
