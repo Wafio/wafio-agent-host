@@ -444,13 +444,14 @@ burst keeps them full, about 8,000 events a second.
 
 When the control plane has sent the stream its forwarding filter, the agent also
 decides events before it queues them: it adds the container details, encodes the
-event and asks the filter, with the same code ingest runs. An event the control
-plane would discard takes no queue slot and no place in a batch. It stays in the
-recent and per-category events the local API reads, the trace status counts it
-(`forward_filtered_suppressed`, `forward_filtered_unstored`), and the next batch
-reports its rule hit. A report carries at most 65,536 hits of one rule, as many as
-ingest keeps; the rest goes in the next report. A stream that ends before it
-reports its hits hands them to the next stream's first report.
+event and asks the filter, with the same code ingest runs. Outside a pause (below),
+an event the control plane would discard takes no queue slot and no place in a
+batch. It stays in the recent and per-category events the local API reads, the
+trace status counts it (`forward_filtered_suppressed`,
+`forward_filtered_unstored`), and the next batch reports its rule hit. A report
+carries at most 65,536 hits of one rule, as many as ingest keeps; the rest goes in
+the next report. A stream that ends before it reports its hits hands them to the
+next stream's first report.
 
 The decision runs on the goroutine that reads the trace ring, so it runs only
 while the queue holds a batch of 500 events or more. With a shorter queue the
@@ -463,18 +464,25 @@ container, and the filter must see them with their container fields. The drain
 adds the fields once the agent knows the container. A host without a container
 runtime has nothing to wait for. An event the filter keeps but whose JSON is over
 2 KiB waits for the drain too, which decides it again and sends it: the JSON of an
-event grows with its arguments and paths, and the queue is bounded by events. An
-event the filter holds back is never queued, whatever its size.
+event grows with its arguments and paths, and the queue is bounded by events.
+Outside a pause, an event the filter holds back is never queued, whatever its size.
 
-The decision also stops while it holds nothing back. A long queue of events the
+The decision also stops while it holds back little. A long queue of events the
 filter keeps outruns the drain (about 8,000 events a second), so the queue drops
 most of them, and deciding each one on the reader only wastes its time. After 1,024
 decisions that held back fewer than one event in four, the next 16,384 events queue
-undecided and the agent then decides a window of 1,024 again. A filter that holds
-back a quarter or more is asked about every event. With a filter that keeps every
-event and 50,000 events a second against a drain of 8,000
-(`BenchmarkTraceReaderFlood`, "kept"), the reader takes 2.4 µs an event with the
-decision on every event and 0.4 µs with the pause, which asks about 6 % of them.
+undecided and the agent then decides a window of 1,024 again. The pause ends early
+when the queue falls below 500 events, because the drain then keeps up. A filter
+that holds back a quarter or more is asked about every event while the queue is
+long. Only a decision counts toward a window: an event the agent leaves to the drain
+(no filter yet, a container not yet known) does not. An event queued in a pause
+takes a queue slot and a place in a batch, and the drain decides it. If the queue
+overflows first, the event counts as a queue drop (`queue_dropped_*`) and its rule
+hit is lost; decided, it would count as `forward_filtered_*` and report its hit.
+With a filter that keeps every event and 50,000 events a second against a
+drain of 8,000 (`BenchmarkTraceReaderFlood`, "kept"), recording an event takes
+2.4 µs with the decision on every event and 0.4 µs with the pause, which asks about
+6 % of them.
 
 What the decision costs the reader, measured on the office build host with one CPU
 (`TestTraceRingBurstLoad`): the reader takes 3.3 µs an event without it and 4.8 µs

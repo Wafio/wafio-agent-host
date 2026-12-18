@@ -367,8 +367,8 @@ func TestTraceAdmitPausesWhenItHoldsLittleBack(t *testing.T) {
 	}
 }
 
-// A new hook is a new stream with a new filter: it is asked at once, whatever
-// the last one did.
+// A new hook starts a new window: it is asked at once, whatever the last one
+// did.
 func TestTraceAdmitNewHookEndsThePause(t *testing.T) {
 	s := newTraceEventStore(100, 100, 2*traceAdmitWindow)
 	var calls atomic.Int64
@@ -383,6 +383,96 @@ func TestTraceAdmitNewHookEndsThePause(t *testing.T) {
 	s.record(TraceEvent{TID: 1, Category: "process"}, "process")
 	if got := calls.Load(); got != traceAdmitWindow+1 {
 		t.Fatalf("a new hook was not asked: %d calls", got)
+	}
+}
+
+// An event the hook leaves to the drain, as it does before the filter arrives,
+// is no decision: it fills no window. The hook here answers nothing for two
+// windows of events and then holds back everything; every later event is asked.
+func TestTraceAdmitLeftToTheDrainDoesNotFillAWindow(t *testing.T) {
+	const undecided, later = 2 * traceAdmitWindow, traceAdmitWindow + traceAdmitPause
+	s := newTraceEventStore(100, 100, undecided+later)
+	var calls atomic.Int64
+	var filtering atomic.Bool
+	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+		calls.Add(1)
+		return nil, filtering.Load()
+	})
+	for i := range undecided {
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+	}
+	filtering.Store(true)
+	for i := range later {
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != undecided+later {
+		t.Fatalf("hook ran %d times for %d events, want every one", got, undecided+later)
+	}
+}
+
+// A pause that a flood of kept events started ends when the queue falls below
+// the backlog: the next burst is asked again, whatever it holds back.
+func TestTraceAdmitPauseEndsWhenTheQueueIsShort(t *testing.T) {
+	const backlog = 3
+	s := newTraceEventStore(100, 100, 1<<16)
+	s.admitBacklog = backlog
+	var calls atomic.Int64
+	s.setAdmit(admitByTID(0, &calls))
+	for i := range backlog + traceAdmitWindow {
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+	}
+	s.record(TraceEvent{Category: "process"}, "process")
+	if got := calls.Load(); got != traceAdmitWindow {
+		t.Fatalf("hook ran %d times, want a window of %d and then the pause", got, traceAdmitWindow)
+	}
+	s.push.drainQueued(0)
+	for range backlog + 1 {
+		s.record(TraceEvent{Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != traceAdmitWindow+1 {
+		t.Fatalf("hook ran %d times, want the event after the backlog asked again", got)
+	}
+}
+
+// Only the recorder whose count completes a window closes it. The count of a
+// recorder that comes in before the first one has reset the window must not
+// close it again: the second close finds no hold-backs and starts a pause.
+func TestTraceAdmitOnlyOneRecorderClosesAWindow(t *testing.T) {
+	s := newTraceEventStore(100, 100, 100)
+	s.admitDecided.Store(traceAdmitWindow) // the last decision of a window, not yet reset
+	s.noteDecision(true)
+	if got := s.admitPause.Load(); got != 0 {
+		t.Fatalf("a window closed twice and started a pause of %d events", got)
+	}
+}
+
+// Several recorders and a hook that holds back every event: no window ends in a
+// pause, so the hook is asked about every event. The race window is a few
+// instructions wide, so the test needs a few million events.
+func TestTraceAdmitRecordersAskEveryEvent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a few million events")
+	}
+	const recorders, perRecorder = 4, 500_000
+	s := newTraceEventStore(10, 10, 10)
+	var calls atomic.Int64
+	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+		calls.Add(1)
+		return nil, true
+	})
+	var wg sync.WaitGroup
+	for range recorders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perRecorder {
+				s.record(TraceEvent{Category: "process"}, "process")
+			}
+		}()
+	}
+	wg.Wait()
+	if got := calls.Load(); got != recorders*perRecorder {
+		t.Fatalf("hook ran %d times for %d events, want every one", got, recorders*perRecorder)
 	}
 }
 

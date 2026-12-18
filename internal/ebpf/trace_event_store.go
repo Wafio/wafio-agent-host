@@ -99,7 +99,7 @@ var traceCategories = [...]string{"process", "file", "network", "security"}
 // tell yet which container the event belongs to. The store treats JSON longer
 // than TraceAdmitMaxEncoded as nil. It runs on the goroutine that records the
 // event, outside the store's lock, and only while the queue holds
-// traceAdmitBacklog events or more.
+// traceAdmitBacklog events or more and no pause runs.
 type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
 
 // TraceAdmitMaxEncoded is the longest JSON the push queue keeps for an event
@@ -122,8 +122,9 @@ const traceAdmitBacklog = 500
 
 // The hook is worth its cost while it holds events back. A queue that stays long
 // with the filter keeping nearly everything overflows, and drops most of what the
-// hook encoded. After a window that held back under 1 event in traceAdmitMinHeld,
-// the next traceAdmitPause events queue undecided.
+// hook encoded. After a window of decisions that held back under 1 event in
+// traceAdmitMinHeld, the next traceAdmitPause events queue undecided, or fewer
+// when the queue falls below traceAdmitBacklog.
 const (
 	traceAdmitWindow  = 1024
 	traceAdmitMinHeld = 4
@@ -173,13 +174,20 @@ func (s *traceEventStore) setAdmit(fn TraceAdmit) {
 	s.admitMu.Unlock()
 }
 
-// decide asks the hook about evt; with no hook, while the queue is short, in a
-// pause after a window that held nothing back, or for JSON over
-// TraceAdmitMaxEncoded, it leaves the decision to the drain.
+// decide asks the hook about evt. It leaves the decision to the drain with no
+// hook, while the queue is short, in a pause after a window that held back
+// little, and for JSON over TraceAdmitMaxEncoded.
 func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 	s.admitMu.RLock()
 	defer s.admitMu.RUnlock()
-	if s.admit == nil || (s.admitBacklog > 0 && s.push.len() < s.admitBacklog) {
+	if s.admit == nil {
+		return nil, false
+	}
+	if s.admitBacklog > 0 && s.push.len() < s.admitBacklog {
+		// The drain keeps up, so the overflow that started a pause is over.
+		if s.admitPause.Load() != 0 {
+			s.admitPause.Store(0)
+		}
 		return nil, false
 	}
 	if s.admitPause.Load() > 0 {
@@ -187,7 +195,10 @@ func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 		return nil, false
 	}
 	encoded, hold = s.admit(evt)
-	s.noteDecision(hold)
+	// (nil, false) leaves the event to the drain: no decision to count.
+	if hold || encoded != nil {
+		s.noteDecision(hold)
+	}
 	if len(encoded) > TraceAdmitMaxEncoded {
 		return nil, hold
 	}
@@ -195,12 +206,13 @@ func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 }
 
 // noteDecision counts a decision of the hook and, at the end of a window that
-// held back too few events, starts the pause.
+// held back too few events, starts the pause. Only the recorder whose count
+// completes the window closes it.
 func (s *traceEventStore) noteDecision(hold bool) {
 	if hold {
 		s.admitHeld.Add(1)
 	}
-	if s.admitDecided.Add(1) < traceAdmitWindow {
+	if s.admitDecided.Add(1) != traceAdmitWindow {
 		return
 	}
 	s.admitDecided.Store(0)

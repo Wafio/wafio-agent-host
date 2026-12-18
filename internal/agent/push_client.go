@@ -474,8 +474,9 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 
 // admitTrace is the stream's TraceAdmit hook: with a filter in force it
 // enriches, encodes and decides a trace event before the event is queued, so
-// an event the filter keeps back takes no queue slot and no place in the 500
-// events of a batch. The trace manager asks it only while the queue is long.
+// outside a pause an event the filter keeps back takes no queue slot and no
+// place in the 500 events of a batch. The trace manager asks it while the
+// queue is long and no pause runs.
 // The hits and counts go through fwd.drop as they do at the drain. It leaves
 // the event to the drain when there is no filter, when the event does not
 // encode, and when the enricher cannot yet say whether a container owns the

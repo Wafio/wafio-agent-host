@@ -143,9 +143,9 @@ func loadAdmit(tb testing.TB) TraceAdmit {
 	}
 }
 
-// measureReaderCost runs the reader pipeline over n openat records; admit
-// (nil: none) is asked about every event, as it is while the queue is long.
-func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
+// openatRecord is the raw ring record of an openat of file; the file name sits
+// in raw[96:352].
+func openatRecord(file string) []byte {
 	raw := make([]byte, TraceEventSizeWithIdentity)
 	binary.LittleEndian.PutUint64(raw[0:8], 123456789)
 	binary.LittleEndian.PutUint32(raw[16:20], 4242)
@@ -153,7 +153,15 @@ func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
 	binary.LittleEndian.PutUint32(raw[36:40], TraceOpen)
 	binary.LittleEndian.PutUint32(raw[56:60], 0xffffff9c)
 	copy(raw[80:96], "packagekitd")
+	copy(raw[96:352], file)
 	copy(raw[1376:1392], "systemd")
+	return raw
+}
+
+// measureReaderCost runs the reader pipeline over n openat records; admit
+// (nil: none) is asked about every event, as it is while the queue is long.
+func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
+	raw := openatRecord("")
 	files := [2]string{"/usr/share/locale/en_US/LC_MESSAGES/libc.mo", "/tmp/upload/x.php"}
 	pe := NewPolicyEngine()
 	_, _ = pe.AddPolicy(EnforcementPolicy{Name: "shadow", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: "/etc/shadow"})
@@ -239,16 +247,7 @@ func TestTraceRingShedKeepsMediumUp(t *testing.T) {
 // forwarding filter keeps a MEDIUM one and holds back an INFO one.
 func openatEvent(tb testing.TB, file string, sev uint32) TraceEvent {
 	tb.Helper()
-	raw := make([]byte, TraceEventSizeWithIdentity)
-	binary.LittleEndian.PutUint64(raw[0:8], 123456789)
-	binary.LittleEndian.PutUint32(raw[16:20], 4242)
-	binary.LittleEndian.PutUint32(raw[20:24], 4242)
-	binary.LittleEndian.PutUint32(raw[36:40], TraceOpen)
-	binary.LittleEndian.PutUint32(raw[56:60], 0xffffff9c)
-	copy(raw[80:96], "packagekitd")
-	copy(raw[96:352], file)
-	copy(raw[1376:1392], "systemd")
-	evt, err := decodeTraceRecord(raw, time.Second, "agent")
+	evt, err := decodeTraceRecord(openatRecord(file), time.Second, "agent")
 	if err != nil {
 		tb.Fatal(err)
 	}
