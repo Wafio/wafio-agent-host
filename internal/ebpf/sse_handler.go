@@ -313,11 +313,11 @@ func (h *SSEHandler) sendStats(w *bufio.Writer, seq *uint64) {
 }
 
 func (h *SSEHandler) sendEnforcement(w *bufio.Writer, seq *uint64) {
-	log := h.Trace.GetEnforcementLog(500)
-	if len(log) == 0 {
+	entries := h.Trace.GetEnforcementLog(500)
+	if len(entries) == 0 {
 		return
 	}
-	writeSSE(w, "enforcement", seq, log)
+	writeSSE(w, "enforcement", seq, entries)
 }
 
 var jsonPool = sync.Pool{
