@@ -154,6 +154,7 @@ func TestOpenResultConstantsMatchHeader(t *testing.T) {
 		"TRACE_OPEN_NO_EXIT":    traceOpenNoExit,
 		"TRACE_OPEN_NO_RESTART": traceOpenNoRestart,
 		"TRACE_EVT_OPEN_RESULT": traceEvtOpenResult,
+		"TRACE_EVT_PATH_LATE":   traceEvtPathLate,
 	} {
 		if want := value(name); got != want {
 			t.Errorf("%s is %d in wafio_trace.h and %d in Go", name, want, got)

@@ -2,7 +2,8 @@
 # Boot distribution kernels with BPF-LSM on (lsm=lockdown,yama,bpf) in QEMU and
 # run the kernel tests of internal/ebpf inside: the verifier, the LSM object and
 # the denial tests, which skip on a kernel without bpf in its LSM list (every
-# little-vm-helper image of ebpf-vm.yml).
+# little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
+# object.
 #
 #   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
@@ -19,7 +20,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
 image=wafio-kernel-lab:1
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
