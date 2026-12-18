@@ -97,7 +97,7 @@ func finishEBPFStream(send func(*agentv1.AgentMessage) error, demand *telemetryD
 	deadline := time.Now().Add(ebpfFinalFlushTimeout)
 	if tMgr != nil {
 		tMgr.ReleaseOutcomeHold()
-		// No decision runs after this, so the last report holds every hit.
+		// No decision runs after this, so the last report holds every hit it can.
 		tMgr.SetTraceAdmit(nil)
 	}
 	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {

@@ -59,6 +59,12 @@ var (
 	traceForwardUnstored   atomic.Uint64
 )
 
+// traceForwardHitMax is the most hits of one rule a report carries: ingest
+// keeps no more of a rule's count in one report. Held-back events pile up
+// their hits between reports (while telemetry retention is full, or in a
+// stream gap), so a report can hold the hits of many batch intervals.
+const traceForwardHitMax = 1 << 16
+
 // traceForwardCarried holds the rule hits a stream ended without reporting,
 // for the first report of the next stream. An event held back before it was
 // queued leaves its hit in no batch, so a stream that breaks would lose them.
@@ -184,7 +190,8 @@ func (f *traceForwardFilter) drop(event []byte) (dropped bool) {
 
 // report is the batch report: the digest the stream holds and the hits of
 // the events dropped since the last report (taken), with the hits an earlier
-// stream left unreported. nil for nil.
+// stream left unreported. A rule goes in with at most traceForwardHitMax; the
+// rest waits for the next report. nil for nil.
 func (f *traceForwardFilter) report() *tracefilter.TraceForwardReport {
 	if f == nil {
 		return nil
@@ -203,6 +210,15 @@ func (f *traceForwardFilter) report() *tracefilter.TraceForwardReport {
 			for id, n := range carried {
 				hits[id] += n
 			}
+		}
+	}
+	for id, n := range hits {
+		if n > traceForwardHitMax {
+			if f.hits == nil {
+				f.hits = make(map[string]int)
+			}
+			f.hits[id] = n - traceForwardHitMax
+			hits[id] = traceForwardHitMax
 		}
 	}
 	return &tracefilter.TraceForwardReport{Digest: f.digest, RuleHits: hits}

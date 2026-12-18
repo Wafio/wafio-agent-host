@@ -155,6 +155,32 @@ func TestCarryOverLeavesHitsForTheNextStream(t *testing.T) {
 	}
 }
 
+// A report carries at most traceForwardHitMax hits of one rule, as many as
+// ingest keeps. The rest waits in the filter for the next report, so a stall
+// that piles up hits loses none of them; a stream that ends hands the rest on.
+func TestReportCapsEachRuleAndKeepsTheRest(t *testing.T) {
+	f := newTraceForwardFilter()
+	defer f.close()
+	f.mu.Lock()
+	f.hits = map[string]int{"big": 2*traceForwardHitMax + 7, "exact": traceForwardHitMax, "small": 3}
+	f.mu.Unlock()
+
+	r := f.report()
+	if want := map[string]int{"big": traceForwardHitMax, "exact": traceForwardHitMax, "small": 3}; !maps.Equal(r.RuleHits, want) {
+		t.Fatalf("first report %v, want %v", r.RuleHits, want)
+	}
+	r = f.report()
+	if want := map[string]int{"big": traceForwardHitMax}; !maps.Equal(r.RuleHits, want) {
+		t.Fatalf("second report %v, want %v", r.RuleHits, want)
+	}
+	f.carryOver() // the stream ends with the last 7 unreported
+	next := newTraceForwardFilter()
+	defer next.close()
+	if r, again := next.report(), next.report(); !maps.Equal(r.RuleHits, map[string]int{"big": 7}) || again.RuleHits != nil {
+		t.Fatalf("next stream reported %v then %v, want big=7 once", r.RuleHits, again.RuleHits)
+	}
+}
+
 // A drained batch takes an event the hook decided as it is, and decides the
 // others at the drain. Held-back events at the drain count as filtered and
 // still fill the drain for fullBatch; the others are by class.
