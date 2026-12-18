@@ -7,8 +7,10 @@ import (
 
 // Trace push queue
 //
-// Every traced event the agent keeps waits here until the telemetry loop
-// sends it to the control plane. The queue is bounded: when the control
+// Every traced event the agent sends waits here until the telemetry loop
+// sends it to the control plane. An agent that holds a forwarding filter
+// decides each event before it queues it (TraceAdmit), so an event the
+// filter keeps back never takes a slot. The queue is bounded: when the control
 // plane acknowledges slower than the host produces events (a burst of file
 // activity on a small control plane, or a control plane that is down), it
 // has to drop something. Events fall in three classes (TraceClass), dropped
@@ -32,7 +34,8 @@ import (
 // cannot push out an exec, a setuid or an enforced event.
 
 // tracePushQueueCap bounds the push queue (all classes together). A queued
-// event takes 496 bytes plus its strings; the buffers grow only while a
+// event takes 496 bytes plus its strings, or plus its JSON when TraceAdmit
+// encoded it (the strings are then not kept); the buffers grow only while a
 // burst outruns the telemetry loop (at most ±32 MiB of slots in a long
 // mixed burst) and are released once a class drains empty.
 const tracePushQueueCap = 32768
@@ -60,9 +63,23 @@ func traceDroppability(c TraceClass) int {
 }
 
 type queuedTraceEvent struct {
-	seq    uint64
-	evt    TraceEvent
-	urgent bool // traceEventUrgent at push
+	seq uint64
+	evt TraceEvent
+	// encoded: the event's JSON, when TraceAdmit decided it before the push;
+	// evt then holds only its class, so the queue keeps the bytes in place of
+	// the event's strings.
+	encoded []byte
+	urgent  bool // traceEventUrgent at push
+}
+
+// QueuedTraceEvent is one event drained for sending. Encoded, when set, is
+// the JSON the TraceAdmit hook made when it decided to send the event: Event
+// is then empty and Class says what the queue gave it. Without Encoded the
+// caller encodes Event and decides.
+type QueuedTraceEvent struct {
+	Class   TraceClass
+	Event   TraceEvent
+	Encoded []byte
 }
 
 // traceEventUrgent reports whether evt makes the telemetry loop send at its
@@ -164,9 +181,17 @@ func (q *tracePushQueue) total() int {
 // push queues evt. With the queue full it drops the oldest event of the most
 // droppable class queued when that class is at least as droppable as evt's,
 // else evt itself.
-func (q *tracePushQueue) push(evt TraceEvent) {
+func (q *tracePushQueue) push(evt TraceEvent) { q.pushEncoded(evt, nil) }
+
+// pushEncoded is push for an event whose JSON is already made (nil: not
+// yet). The queue keeps the bytes in place of evt.
+func (q *tracePushQueue) pushEncoded(evt TraceEvent, encoded []byte) {
 	class := q.classOf(&evt)
 	evt.QueuedClass = class
+	urgent := traceEventUrgent(&evt)
+	if encoded != nil {
+		evt = TraceEvent{QueuedClass: class}
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.total() >= q.max {
@@ -187,7 +212,7 @@ func (q *tracePushQueue) push(evt TraceEvent) {
 		q.lost[victim]++
 	}
 	q.seq++
-	item := queuedTraceEvent{seq: q.seq, evt: evt, urgent: traceEventUrgent(&evt)}
+	item := queuedTraceEvent{seq: q.seq, evt: evt, encoded: encoded, urgent: urgent}
 	if item.urgent {
 		q.urgent++
 	}
@@ -196,8 +221,22 @@ func (q *tracePushQueue) push(evt TraceEvent) {
 
 // drain removes and returns at most limit events (limit <= 0: all), oldest
 // first across all classes. A later drain never returns an event a previous
-// drain already returned.
+// drain already returned. An event TraceAdmit encoded comes back empty: the
+// telemetry loop reads the queue through drainQueued.
 func (q *tracePushQueue) drain(limit int) []TraceEvent {
+	items := q.drainQueued(limit)
+	if items == nil {
+		return nil
+	}
+	out := make([]TraceEvent, len(items))
+	for i := range items {
+		out[i] = items[i].Event
+	}
+	return out
+}
+
+// drainQueued is drain with the bytes TraceAdmit made.
+func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	total := q.total()
@@ -207,7 +246,7 @@ func (q *tracePushQueue) drain(limit int) []TraceEvent {
 	if limit <= 0 || limit > total {
 		limit = total
 	}
-	out := make([]TraceEvent, 0, limit)
+	out := make([]QueuedTraceEvent, 0, limit)
 	for len(out) < limit {
 		var from *tracePushRing
 		for i := range q.rings {
@@ -220,7 +259,7 @@ func (q *tracePushQueue) drain(limit int) []TraceEvent {
 		if item.urgent {
 			q.urgent--
 		}
-		out = append(out, item.evt)
+		out = append(out, QueuedTraceEvent{Class: item.evt.QueuedClass, Event: item.evt, Encoded: item.encoded})
 	}
 	return out
 }

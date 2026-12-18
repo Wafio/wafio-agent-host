@@ -630,18 +630,30 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		tm.correlate(&evt)
 
 		// Recent and per-category rings, and the at-most-once push queue
-		// (overflow and send failure can lose data).
+		// (overflow and send failure can lose data) unless the stream's
+		// filter holds the event back.
 		tm.events.record(evt, traceEventCategory(evt.EventType))
 	}
 }
 
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first, for the push loop. It is the only reader of the push queue:
-// every local API read uses the non-destructive ring (FilterRecentEvents,
+// oldest first. The push loop is the only reader of the push queue: every
+// local API read uses the non-destructive ring (FilterRecentEvents,
 // RecentTraceSince).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)
 }
+
+// DrainTraceBatch is DrainRecentTraceEvents with the JSON of the events the
+// TraceAdmit hook decided to send; the push loop reads the queue through it.
+func (tm *TraceManager) DrainTraceBatch(limit int) []QueuedTraceEvent {
+	return tm.events.push.drainQueued(limit)
+}
+
+// SetTraceAdmit sets the hook that decides each event before it is queued for
+// sending (nil: none, and every event is queued undecided). It returns when
+// no call of the previous hook is still running.
+func (tm *TraceManager) SetTraceAdmit(fn TraceAdmit) { tm.events.setAdmit(fn) }
 
 // RecentTraceEnd is the cursor that reads only events recorded from now on.
 func (tm *TraceManager) RecentTraceEnd() uint64 { return tm.events.end() }

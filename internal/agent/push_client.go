@@ -85,9 +85,10 @@ type PushPayload struct {
 	// traceUnencoded: drained trace events that failed to encode (already
 	// counted as delivery loss), so fullBatch still sees a full drain.
 	traceUnencoded int
-	// traceFiltered: drained trace events the forwarding filter kept back
-	// because ingest would discard them (not loss), so
-	// fullBatch still sees a full drain.
+	// traceFiltered: trace events the forwarding filter kept back at the
+	// drain because ingest would discard them (not loss), so fullBatch still
+	// sees a full drain. The events it holds back before they are queued
+	// (admitTrace) never reach a batch and are not counted here.
 	traceFiltered int
 
 	BatchID               string            `json:"batch_id,omitempty"`
@@ -248,6 +249,19 @@ func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilt
 	return true
 }
 
+// addQueuedTrace adds one drained trace event to the batch. An event that
+// carries its JSON was decided before it was queued (admitTrace) and goes as
+// it is; any other takes the drain-time path, addTraceEvent. false: as
+// addTraceEvent.
+func (p *PushPayload) addQueuedTrace(q *wafebpf.QueuedTraceEvent, fwd *traceForwardFilter) bool {
+	if q.Encoded == nil {
+		return p.addTraceEvent(&q.Event, fwd)
+	}
+	p.TraceEvents = append(p.TraceEvents, q.Encoded)
+	p.traceByClass[q.Class]++
+	return true
+}
+
 // collectFastBatch fills a fast batch. fwd is the gRPC stream's trace
 // forwarding filter; nil (HTTP push) sends every event and
 // no report.
@@ -273,16 +287,16 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	}
 
 	if pc.traceMgr != nil {
-		tevts := pc.traceMgr.DrainRecentTraceEvents(fastBatchLimit)
+		tevts := pc.traceMgr.DrainTraceBatch(fastBatchLimit)
 		if len(tevts) > 0 {
 			for i := range tevts {
-				if pc.containerEnricher != nil {
-					pc.enrichTraceEvent(&tevts[i])
+				if tevts[i].Encoded == nil && pc.containerEnricher != nil {
+					pc.enrichTraceEvent(&tevts[i].Event)
 				}
-				if !payload.addTraceEvent(&tevts[i], fwd) {
+				if !payload.addQueuedTrace(&tevts[i], fwd) {
 					// Drained but never sent: count it as delivery loss.
 					var lost [3]int
-					lost[wafebpf.QueuedTraceClass(&tevts[i])]++
+					lost[tevts[i].Class]++
 					pc.traceMgr.NoteDeliveryLoss(lost)
 				}
 			}
@@ -456,6 +470,29 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 		return
 	}
 	pc.httpAccepted.Add(1)
+}
+
+// admitTrace is the stream's TraceAdmit hook: with a filter in force it
+// enriches, encodes and decides each trace event before the event is queued,
+// so an event the filter keeps back takes no queue slot and no place in the
+// 500 events of a batch. The hits and counts go through fwd.drop as they do
+// at the drain. Without a filter, or when an event does not encode, it leaves
+// the event to the drain.
+func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
+	return func(evt wafebpf.TraceEvent) ([]byte, bool) {
+		if !fwd.filtering() {
+			return nil, false
+		}
+		pc.enrichTraceEvent(&evt)
+		b, err := json.Marshal(&evt)
+		if err != nil {
+			return nil, false
+		}
+		if fwd.drop(b) {
+			return nil, true
+		}
+		return b, false
+	}
 }
 
 // enrichTraceEvent adds container metadata to a trace event using the

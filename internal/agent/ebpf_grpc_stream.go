@@ -282,6 +282,12 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
 	defer enrichmentCancel()
 	pc.startEnrichment(enrichmentCtx)
+	if tMgr != nil {
+		// Decide each trace event before it is queued; undone with the stream,
+		// so the events of a gap wait undecided for the next stream.
+		tMgr.SetTraceAdmit(pc.admitTrace(forward))
+		defer tMgr.SetTraceAdmit(nil)
+	}
 
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()

@@ -17,7 +17,10 @@ import (
 // control plane's own code (tracefilter.TraceForwardFilter), which trace
 // events ingest would discard with no effect, does not send those, and
 // reports the rule hits they carried in the next batch so the rule hit
-// counts stay what they were.
+// counts stay what they were. It decides before the event is queued
+// (PushClient.admitTrace), so a held-back event takes no slot in the send
+// queue; an event queued while the stream holds no filter is decided when
+// the telemetry loop drains it.
 //
 // Fail open: the filter belongs to one stream. A new stream starts without
 // one (an older control plane never sends it), and a filter that does not
@@ -93,6 +96,16 @@ func (f *traceForwardFilter) handle(msg []byte) {
 	if changed {
 		log.Printf("[ebpf-grpc] trace forward filter %s digest=%q", state, digest)
 	}
+}
+
+// filtering reports whether the stream holds a filter that decides events.
+func (f *traceForwardFilter) filtering() bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.filter != nil
 }
 
 // drop reports whether the trace event encoded as event is one ingest

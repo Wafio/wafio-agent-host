@@ -19,7 +19,9 @@ var ebpfTelemetrySendFailures atomic.Uint64
 var ebpfTelemetryRetention = newTelemetryRetention(64, 16<<20, time.Minute)
 
 // ebpfTelemetryBatchesPerTick caps the batches one 250 ms tick sends while a
-// burst keeps them full: 4 × 500 trace events per tick, ±8,000 events/s.
+// burst keeps them full: 4 × 500 trace events per tick, ±8,000 events/s. Only
+// events that go on the wire count against it: with a forwarding filter in
+// force the events it holds back never enter the trace queue (admitTrace).
 const ebpfTelemetryBatchesPerTick = 4
 
 // ebpfTelemetryBatchInterval is how long the telemetry loop collects events
@@ -95,11 +97,13 @@ func finishEBPFStream(send func(*agentv1.AgentMessage) error, demand *telemetryD
 	deadline := time.Now().Add(ebpfFinalFlushTimeout)
 	if tMgr != nil {
 		tMgr.ReleaseOutcomeHold()
+		// No decision runs after this, so the last report holds every hit.
+		tMgr.SetTraceAdmit(nil)
 	}
 	for n := 0; n < ebpfTelemetryBatchesPerTick && ebpfTelemetryRetention.hasCapacity(); n++ {
 		payload := &PushPayload{}
 		pc.collectFastBatch(payload, false, forward)
-		if len(payload.Events) == 0 && len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 {
+		if len(payload.Events) == 0 && len(payload.TraceEvents) == 0 && len(payload.Enforcement) == 0 && !payload.hasTraceForwardHits() {
 			break
 		}
 		sendEBPFTelemetry(send, demand, payload)

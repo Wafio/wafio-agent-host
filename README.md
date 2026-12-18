@@ -433,6 +433,27 @@ each value the start time of that process in clock ticks (field 22 of
 `/proc/<pid>/stat`). The image map is the `hash` with `key 16B` and the budget map
 is the `array`.
 
+### Trace events on their way to the control plane
+
+Trace events the agent sends wait in a send queue of 32,768 events. When the
+control plane takes events more slowly than the host produces them, a full queue
+drops the oldest event of the most droppable class first: noise, then watched,
+then significant. The trace status counts the drops by class (`queue_dropped_*`).
+The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
+burst keeps them full, about 8,000 events a second.
+
+When the control plane has sent the stream its forwarding filter, the agent
+decides each event before it queues it: it adds the container details, encodes
+the event and asks the filter, with the same code ingest runs. An event the
+control plane would discard takes no queue slot and no place in a batch. It stays
+in the recent and per-category events the local API reads, the trace status counts
+it (`forward_filtered_suppressed`, `forward_filtered_unstored`), and the next
+batch reports its rule hit. Only the events that go on the wire count against the
+queue, the 500 events of a batch and the 8,000 events a second. An event queued
+while the stream holds no filter (the filter has not arrived, the stream is down,
+the filter was refused or failed) is decided when the telemetry loop drains it. A
+host agent that sends over HTTP sends every event.
+
 ### Memory use and map sizes
 
 The firewall keeps its state in BPF maps that the kernel preallocates when the

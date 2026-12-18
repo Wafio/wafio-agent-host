@@ -10,7 +10,8 @@ import (
 //
 // Every event the trace ring readers decode lands in three places: the
 // newest-N query ring, a per-category ring (so file events cannot drown out
-// process/network/security ones) and the destructive push queue. The reader
+// process/network/security ones) and the destructive push queue, unless the
+// agent's TraceAdmit hook holds the event back from the queue. The reader
 // goroutine is the bottleneck of the shared trace ring: when it falls
 // behind, the kernel drops events (trace_stats[0]). The rings are allocated
 // once, so a busy reader never copies events.
@@ -90,12 +91,24 @@ func (r *eventRing[T]) newestFirst(fn func(*T) bool) {
 // traceCategories are the per-category rings FilterRecentEvents serves.
 var traceCategories = [...]string{"process", "file", "network", "security"}
 
+// TraceAdmit decides an event before it takes a push queue slot. hold true:
+// the agent will not send the event (the query rings still get it). Otherwise
+// encoded is the JSON to send, or nil when the hook leaves the decision to
+// the drain, as it does when the agent holds no forwarding filter. It runs on
+// the goroutine that records the event, outside the store's lock.
+type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
+
 // traceEventStore holds the query rings and the push queue.
 type traceEventStore struct {
 	mu     sync.Mutex
 	recent *eventRing[TraceEvent]
 	cat    map[string]*eventRing[TraceEvent]
 	push   *tracePushQueue
+
+	// admit is the TraceAdmit hook; a decision holds admitMu for reading, so
+	// setAdmit returns only when no call of the old hook is still running.
+	admitMu sync.RWMutex
+	admit   TraceAdmit
 }
 
 func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
@@ -110,16 +123,38 @@ func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
 	return s
 }
 
-// record stores evt in the recent ring, the push queue and, when category
-// is one of traceCategories, that category's ring.
+// setAdmit sets the hook (nil: none) and waits for a decision in flight.
+func (s *traceEventStore) setAdmit(fn TraceAdmit) {
+	s.admitMu.Lock()
+	s.admit = fn
+	s.admitMu.Unlock()
+}
+
+// decide asks the hook about evt; with no hook it leaves the decision to the
+// drain.
+func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
+	s.admitMu.RLock()
+	defer s.admitMu.RUnlock()
+	if s.admit == nil {
+		return nil, false
+	}
+	return s.admit(evt)
+}
+
+// record stores evt in the recent ring, the push queue unless the admit hook
+// holds it back and, when category is one of traceCategories, that
+// category's ring.
 func (s *traceEventStore) record(evt TraceEvent, category string) {
+	encoded, hold := s.decide(evt)
 	s.mu.Lock()
 	s.recent.push(evt)
 	if r := s.cat[category]; r != nil {
 		r.push(evt)
 	}
 	s.mu.Unlock()
-	s.push.push(evt)
+	if !hold {
+		s.push.pushEncoded(evt, encoded)
+	}
 }
 
 // filter returns up to limit events (limit <= 0: all) of at least
