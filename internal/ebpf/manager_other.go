@@ -89,3 +89,9 @@ func (m *Manager) HostFirewallEnv() HostFirewallEnv {
 func (m *Manager) LiveBlocks() ([]BlocklistEntry, []EgressBlocklistEntry, error) {
 	return nil, nil, ErrNotSupported
 }
+
+// Recent event stream stubs
+func (m *Manager) RecentEventsEnd() uint64 { return 0 }
+func (m *Manager) RecentEventsSince(cursor uint64, _ int) ([]Event, uint64, uint64) {
+	return nil, cursor, 0
+}

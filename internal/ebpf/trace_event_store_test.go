@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,49 @@ func TestEventRing(t *testing.T) {
 	r.newestFirst(func(v *int) bool { got = append(got, *v); return true })
 	if len(got) != 3 || got[0] != 5 || got[2] != 3 || r.len() != 3 {
 		t.Fatalf("ring %v len %d", got, r.len())
+	}
+}
+
+func TestEventRingSince(t *testing.T) {
+	r := newEventRing[int](4)
+	if got, next, skipped := r.since(r.end(), 0); got != nil || next != 0 || skipped != 0 {
+		t.Fatalf("empty ring: %v %d %d", got, next, skipped)
+	}
+	for i := 1; i <= 3; i++ {
+		r.push(i)
+	}
+	if r.end() != 3 {
+		t.Fatalf("end %d, want 3", r.end())
+	}
+	// A cursor reads each element once, oldest first, whatever the limit.
+	got, next, skipped := r.since(0, 2)
+	if !slices.Equal(got, []int{1, 2}) || next != 2 || skipped != 0 {
+		t.Fatalf("first read: %v %d %d", got, next, skipped)
+	}
+	got, next, skipped = r.since(next, 2)
+	if !slices.Equal(got, []int{3}) || next != 3 || skipped != 0 {
+		t.Fatalf("second read: %v %d %d", got, next, skipped)
+	}
+	if got, next, _ = r.since(next, 2); got != nil || next != 3 {
+		t.Fatalf("read at the end: %v %d", got, next)
+	}
+	// Two cursors do not disturb each other, and limit <= 0 reads everything.
+	if got, _, _ = r.since(0, 0); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("second cursor: %v", got)
+	}
+	// Elements 1 to 3 are overwritten; the ring holds 4 to 7. A cursor
+	// that was at 3 lost nothing, one at 1 lost 2 and 3.
+	for i := 4; i <= 7; i++ {
+		r.push(i)
+	}
+	if got, next, skipped = r.since(3, 0); !slices.Equal(got, []int{4, 5, 6, 7}) || next != 7 || skipped != 0 {
+		t.Fatalf("cursor at the edge: %v %d %d", got, next, skipped)
+	}
+	if got, next, skipped = r.since(1, 3); !slices.Equal(got, []int{4, 5, 6}) || next != 6 || skipped != 2 {
+		t.Fatalf("cursor behind the ring: %v %d %d", got, next, skipped)
+	}
+	if got, next, skipped = r.since(0, 0); !slices.Equal(got, []int{4, 5, 6, 7}) || next != 7 || skipped != 3 {
+		t.Fatalf("new cursor at 0: %v %d %d", got, next, skipped)
 	}
 }
 

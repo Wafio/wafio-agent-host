@@ -57,15 +57,7 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 		// Convert bpf_ktime_get_ns (monotonic) to wall-clock time.
 		event.Timestamp = m.bpfTimeToWall(ev.TimestampNs)
 
-		// Store in ring buffer for API reads.
-		m.recentEventsMu.Lock()
-		m.recentEvents = append(m.recentEvents, event)
-		if len(m.recentEvents) > m.maxRecentEvents {
-			m.recentEvents = m.recentEvents[len(m.recentEvents)-m.maxRecentEvents:]
-		}
-		m.recentEventsMu.Unlock()
-		// Queue for the destructive push drain (exactly-once delivery).
-		m.pushQueue.push(event)
+		m.recordEvent(event)
 
 		// Non-blocking send to channel (for streaming consumers).
 		select {
@@ -75,12 +67,22 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 	}
 }
 
+// recordEvent stores event in the recent ring for API reads and in the push
+// queue for the telemetry loop.
+func (m *Manager) recordEvent(event Event) {
+	m.recentEventsMu.Lock()
+	m.recentEvents.push(event)
+	m.recentEventsMu.Unlock()
+	m.pushQueue.push(event)
+}
+
 // PendingEvents is the number of firewall events waiting for
 // DrainRecentEvents (the telemetry loop sends early once a batch is full).
 func (m *Manager) PendingEvents() int { return m.pushQueue.len() }
 
 // DrainRecentEvents removes and returns up to limit pending events, oldest
-// first, for exactly-once delivery to the push loop.
+// first, for the push loop. It is the only reader of the push queue: every
+// local API read uses the recent ring.
 func (m *Manager) DrainRecentEvents(limit int) []Event {
 	if limit <= 0 {
 		limit = 100
@@ -96,17 +98,27 @@ func (m *Manager) GetRecentEvents(limit int) []Event {
 	}
 	m.recentEventsMu.Lock()
 	defer m.recentEventsMu.Unlock()
-	n := len(m.recentEvents)
-	if n == 0 {
-		return nil
-	}
-	start := 0
-	if n > limit {
-		start = n - limit
-	}
-	out := make([]Event, 0, n-start)
-	for i := n - 1; i >= start; i-- {
-		out = append(out, m.recentEvents[i])
-	}
+	var out []Event
+	m.recentEvents.newestFirst(func(e *Event) bool {
+		out = append(out, *e)
+		return len(out) < limit
+	})
 	return out
+}
+
+// RecentEventsEnd is the cursor that reads only events recorded from now on.
+func (m *Manager) RecentEventsEnd() uint64 {
+	m.recentEventsMu.Lock()
+	defer m.recentEventsMu.Unlock()
+	return m.recentEvents.end()
+}
+
+// RecentEventsSince returns up to limit events recorded after cursor, oldest
+// first, without removing them, and the cursor for the next call. Every
+// stream client keeps its own cursor, so each sees each event once. skipped
+// counts the events the ring overwrote before the client read them.
+func (m *Manager) RecentEventsSince(cursor uint64, limit int) (events []Event, next, skipped uint64) {
+	m.recentEventsMu.Lock()
+	defer m.recentEventsMu.Unlock()
+	return m.recentEvents.since(cursor, limit)
 }

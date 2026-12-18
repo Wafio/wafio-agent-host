@@ -126,13 +126,12 @@ type Manager struct {
 
 	events chan Event
 
-	// recent events ring buffer (survives multiple reads)
-	recentEvents    []Event
-	recentEventsMu  sync.Mutex
-	maxRecentEvents int
+	// recentEvents is the non-destructive ring of the newest events: the
+	// snapshot API and every stream client read it, each with its own cursor.
+	recentEvents   *eventRing[Event]
+	recentEventsMu sync.Mutex
 
-	// pushQueue is the destructive FIFO for the telemetry push loop; the ring
-	// above stays non-destructive for snapshot APIs.
+	// pushQueue is the destructive FIFO only the telemetry push loop drains.
 	pushQueue *drainQueue[Event]
 
 	// boot-time offset for converting bpf_ktime_get_ns → wall clock
@@ -198,11 +197,11 @@ func NewManager(cfg ManagerConfig, logger *log.Logger) *Manager {
 		logger = log.New(os.Stderr, "[ebpf] ", log.LstdFlags|log.Lmsgprefix)
 	}
 	return &Manager{
-		cfg:             cfg,
-		log:             logger,
-		events:          make(chan Event, cfg.EventChanSize),
-		maxRecentEvents: 1000,
-		pushQueue:       newDrainQueue[Event](4096),
+		cfg:          cfg,
+		log:          logger,
+		events:       make(chan Event, cfg.EventChanSize),
+		recentEvents: newEventRing[Event](1000),
+		pushQueue:    newDrainQueue[Event](4096),
 	}
 }
 
