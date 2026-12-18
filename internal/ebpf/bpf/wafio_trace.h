@@ -147,8 +147,9 @@ struct trace_priority_ctl {
 #define TRACE_FNV64_PRIME   0x100000001b3ULL
 
 /* trace_open_ctl[0], written by the agent once every open exit probe is
- * attached: opens then wait for their result (trace_open_pending). Zero keeps
- * the open event leaving at entry, without a result. */
+ * attached: opens then wait for their result (trace_open_pending), and an open
+ * whose path was unreadable at entry for its path as well. Zero keeps the open
+ * event leaving at entry, without a result and with an empty path. */
 struct trace_open_ctl {
     __u32 defer;
     __u32 _pad;

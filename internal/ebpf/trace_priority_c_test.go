@@ -82,15 +82,29 @@ static long bpf_map_delete_elem(void *map, const void *key) {
   for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].used = 0; return 0; }
   return -2;
 }
-struct ring { int cap, n; __u32 sev[256]; __s64 ret[256]; __u32 flags[256]; __u32 aux[256]; };
+struct ring { int cap, n; __u32 sev[256]; __s64 ret[256]; __u32 flags[256]; __u32 aux[256]; __u32 act[256]; char name[256][64]; };
 static struct ring trace_events = { 3, 0, {0}, {0}, {0}, {0} }, trace_priority_events = { 2, 0, {0}, {0}, {0}, {0} };
 static long bpf_ringbuf_output(void *ringp, void *data, __u64 size, __u64 flags) {
   struct ring *r = ringp; const struct wafio_event *e = data; (void)size; (void)flags;
   if (r->n >= r->cap) return -28; /* full */
-  if (r->n < 256) { r->sev[r->n] = e->severity; r->ret[r->n] = e->ret_val; r->flags[r->n] = e->proc_flags; r->aux[r->n] = e->aux; }
+  if (r->n < 256) {
+    r->sev[r->n] = e->severity; r->ret[r->n] = e->ret_val; r->flags[r->n] = e->proc_flags; r->aux[r->n] = e->aux; r->act[r->n] = e->action;
+    strncpy(r->name[r->n], e->filename, 63); r->name[r->n][63] = 0;
+  }
   r->n++;
   return 0;
 }
+/* The user's memory: a path is readable once its page is mapped (page_mapped),
+ * as after the syscall has run. A failed read zeroes the buffer, like the helper. */
+static int page_mapped = 1, enforce_calls; static __u32 kernel_kill_min;
+static long bpf_probe_read_user_str(char *dst, unsigned long n, const char *src) {
+  if (!src || !page_mapped) { memset(dst, 0, n); return -14; }
+  strncpy(dst, src, n - 1); dst[n - 1] = 0;
+  return (long)strlen(dst) + 1;
+}
+static void bump_stat(__u32 type) { (void)type; }
+/* The kernel Kill rule: an event at or above kernel_kill_min is killed. */
+static void enforce_check(struct wafio_event *e) { enforce_calls++; if (kernel_kill_min && e->severity >= kernel_kill_min) e->action = TRACE_ACTION_KILL; }
 /* Fill level in records: 100 bytes per record, capacity cap records. */
 #define BPF_RB_AVAIL_DATA 0
 #define BPF_RB_RING_SIZE 1
@@ -114,7 +128,12 @@ static __u64 bpf_ringbuf_query(void *ringp, __u64 flags) {
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_leave") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_release") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_release_stale") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_hold") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_submit") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_hold_path") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_severity") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_enter") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_late_path") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_exit") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_flush") + `
 static int failures;
@@ -135,6 +154,7 @@ static __u64 name_hash(const char *name) {
 static void reset(void) {
   memset(stats, 0, sizeof stats); memset(prio, 0, sizeof prio); memset(shed, 0, sizeof shed);
   memset(open_stats, 0, sizeof open_stats); memset(pending, 0, sizeof pending);
+  page_mapped = 1; enforce_calls = 0; kernel_kill_min = 0;
   trace_events.n = 0; trace_priority_events.n = 0;
 }
 ` + body
