@@ -32,7 +32,8 @@ import (
 // per connection: a connection sees only events that arrive after it opens,
 // each once and oldest first, and takes nothing from the queues the push
 // client sends. A client that falls behind the ring misses what the ring
-// overwrote; the stream logs the count when the connection ends.
+// overwrote; the stream logs it when the connection first falls behind and
+// the count when the connection ends.
 
 // SSEHandler serves Server-Sent Events for real-time eBPF data streaming.
 type SSEHandler struct {
@@ -128,9 +129,25 @@ func setCORSHeaders(ctx *fasthttp.RequestCtx) {
 	ctx.Response.Header.Set("Access-Control-Allow-Headers", "Cache-Control, Last-Event-ID")
 }
 
-// sseCursor is a connection's read position in a recent ring and the number
-// of events the ring overwrote before the connection read them.
-type sseCursor struct{ pos, skipped uint64 }
+// sseCursor is a connection's read position in a recent ring, the number of
+// events the ring overwrote before the connection read them, and whether the
+// first overwrite is logged.
+type sseCursor struct {
+	pos, skipped uint64
+	warned       bool
+}
+
+// advance moves the cursor to next and counts the events the named ring
+// overwrote. The first overwrite of a connection is logged at once, so a tab
+// left open through a flood shows in the log while it runs; streamLoop logs
+// the total when the connection ends.
+func (c *sseCursor) advance(ring string, next, skipped uint64) {
+	c.pos, c.skipped = next, c.skipped+skipped
+	if skipped > 0 && !c.warned {
+		c.warned = true
+		log.Printf("[ebpf] stream client fell behind: the %s ring overwrote %d events before it read them", ring, skipped)
+	}
+}
 
 func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 	tick := time.NewTicker(1 * time.Second)
@@ -235,7 +252,7 @@ func (h *SSEHandler) sendMetrics(w *bufio.Writer, seq *uint64) {
 
 func (h *SSEHandler) sendEvents(w *bufio.Writer, seq *uint64, cur *sseCursor) {
 	evts, next, skipped := h.Manager.RecentEventsSince(cur.pos, 200)
-	cur.pos, cur.skipped = next, cur.skipped+skipped
+	cur.advance("firewall event", next, skipped)
 	if len(evts) == 0 {
 		return // skip empty frames
 	}
@@ -280,7 +297,7 @@ func (h *SSEHandler) sendStatus(w *bufio.Writer, seq *uint64) {
 
 func (h *SSEHandler) sendTrace(w *bufio.Writer, seq *uint64, cur *sseCursor) {
 	evts, next, skipped := h.Trace.RecentTraceSince(cur.pos, 500)
-	cur.pos, cur.skipped = next, cur.skipped+skipped
+	cur.advance("trace event", next, skipped)
 	if len(evts) == 0 {
 		return
 	}

@@ -208,6 +208,33 @@ func TestStreamCursorAfterOverwrite(t *testing.T) {
 	}
 }
 
+// A connection that falls behind a ring is logged at the first overwrite and
+// not again, so a client left open through a flood shows in the log while it
+// runs.
+func TestStreamLogsTheFirstOverwriteOnce(t *testing.T) {
+	for _, c := range readTestChannels() {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := log.Writer()
+			log.SetOutput(&buf)
+			t.Cleanup(func() { log.SetOutput(prev) })
+
+			cur := sseCursor{pos: c.end()}
+			c.record(0, c.ring+100)
+			c.read(t, &cur)
+			if n := strings.Count(buf.String(), "fell behind"); n != 1 || !strings.Contains(buf.String(), "overwrote 100 events") {
+				t.Fatalf("log after the first overwrite = %q, want one line naming 100 events", buf.String())
+			}
+			buf.Reset()
+			c.record(c.ring+100, 2*c.ring+200)
+			c.read(t, &cur)
+			if cur.skipped <= 100 || buf.Len() != 0 {
+				t.Fatalf("skipped %d, log %q: the second overwrite must count but not log", cur.skipped, buf.String())
+			}
+		})
+	}
+}
+
 // GET /api/ebpf/trace/events without min_severity returns the recent events
 // and leaves the push queue to the telemetry loop.
 func TestTraceEventsRouteDoesNotDrain(t *testing.T) {
