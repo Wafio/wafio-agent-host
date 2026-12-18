@@ -187,10 +187,12 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	if logger == nil {
 		logger = log.New(os.Stderr, "[trace] ", log.LstdFlags|log.Lmsgprefix)
 	}
+	events := newTraceEventStore(5000, 1000, tracePushQueueCap)
+	events.admitBacklog = traceAdmitBacklog
 	return &TraceManager{
 		cfg:          cfg,
 		log:          logger,
-		events:       newTraceEventStore(5000, 1000, tracePushQueueCap),
+		events:       events,
 		policyEngine: NewPolicyEngine(),
 		protected:    NewProtectedProcessSetFromConfig(cfg.ProtectedConfig()),
 	}
@@ -636,16 +638,25 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 	}
 }
 
+// RecordEvent stores evt as a trace ring reader does: in the query rings and,
+// unless the TraceAdmit hook holds it back, in the push queue. Tests of the
+// code around the manager use it to feed events without a kernel.
+func (tm *TraceManager) RecordEvent(evt TraceEvent) {
+	tm.events.record(evt, traceEventCategory(evt.EventType))
+}
+
 // DrainRecentTraceEvents removes and returns up to limit pending events,
-// oldest first. The push loop is the only reader of the push queue: every
-// local API read uses the non-destructive ring (FilterRecentEvents,
-// RecentTraceSince).
+// oldest first, for tests of a manager that holds no TraceAdmit hook: an event
+// the hook encoded comes back empty. The push loop reads the queue through
+// DrainTraceBatch, and every local API read uses the non-destructive ring
+// (FilterRecentEvents, RecentTraceSince).
 func (tm *TraceManager) DrainRecentTraceEvents(limit int) []TraceEvent {
 	return tm.events.push.drain(limit)
 }
 
-// DrainTraceBatch is DrainRecentTraceEvents with the JSON of the events the
-// TraceAdmit hook decided to send; the push loop reads the queue through it.
+// DrainTraceBatch removes and returns up to limit pending events, oldest
+// first, with the JSON of the events the TraceAdmit hook decided to send. The
+// push loop is the only reader of the push queue.
 func (tm *TraceManager) DrainTraceBatch(limit int) []QueuedTraceEvent {
 	return tm.events.push.drainQueued(limit)
 }

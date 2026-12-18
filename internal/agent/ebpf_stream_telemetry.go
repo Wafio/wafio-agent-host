@@ -19,9 +19,9 @@ var ebpfTelemetrySendFailures atomic.Uint64
 var ebpfTelemetryRetention = newTelemetryRetention(64, 16<<20, time.Minute)
 
 // ebpfTelemetryBatchesPerTick caps the batches one 250 ms tick sends while a
-// burst keeps them full: 4 × 500 trace events per tick, ±8,000 events/s. Only
-// events that go on the wire count against it: with a forwarding filter in
-// force the events it holds back never enter the trace queue (admitTrace).
+// burst keeps them full: 4 × 500 trace events per tick, ±8,000 events/s. With
+// a forwarding filter in force and a long queue, the events it holds back never
+// enter the trace queue (admitTrace), so only events that go on the wire count.
 const ebpfTelemetryBatchesPerTick = 4
 
 // ebpfTelemetryBatchInterval is how long the telemetry loop collects events

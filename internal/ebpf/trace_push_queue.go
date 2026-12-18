@@ -9,12 +9,12 @@ import (
 //
 // Every traced event the agent sends waits here until the telemetry loop
 // sends it to the control plane. An agent that holds a forwarding filter
-// decides each event before it queues it (TraceAdmit), so an event the
-// filter keeps back never takes a slot. The queue is bounded: when the control
-// plane acknowledges slower than the host produces events (a burst of file
-// activity on a small control plane, or a control plane that is down), it
-// has to drop something. Events fall in three classes (TraceClass), dropped
-// in this order:
+// decides events before it queues them while the queue is long (TraceAdmit),
+// so an event the filter keeps back never takes a slot. The queue is bounded:
+// when the control plane acknowledges slower than the host produces events (a
+// burst of file activity on a small control plane, or a control plane that is
+// down), it has to drop something. Events fall in three classes (TraceClass),
+// dropped in this order:
 //
 //   noise        observed file/network events below MEDIUM, the class the
 //                kernel sheds first for ring headroom (TRACE_NOISE_TYPES)
@@ -34,10 +34,12 @@ import (
 // cannot push out an exec, a setuid or an enforced event.
 
 // tracePushQueueCap bounds the push queue (all classes together). A queued
-// event takes 496 bytes plus its strings, or plus its JSON when TraceAdmit
-// encoded it (the strings are then not kept); the buffers grow only while a
-// burst outruns the telemetry loop (at most ±32 MiB of slots in a long
-// mixed burst) and are released once a class drains empty.
+// event takes a 528-byte slot plus its strings, or plus its JSON when TraceAdmit
+// encoded it (the strings are then not kept): 525 bytes for a plain file event,
+// 717 with container fields. A full queue of such events holds ±17 MiB of
+// slots and 16 to 22 MiB of JSON. The buffers grow only while a burst outruns
+// the telemetry loop (at most ±32 MiB of slots in a long mixed burst) and are
+// released once a class drains empty.
 const tracePushQueueCap = 32768
 
 // tracePushInitialCap is the first allocation of each class; a class grows

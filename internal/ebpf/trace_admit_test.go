@@ -234,21 +234,17 @@ func TestTraceAdmitEncodedEventsFollowTheDropRules(t *testing.T) {
 	}
 }
 
-// With the real traffic mix of a host where the filter holds back 70 % of
-// the events, a batch of 500 holds 500 events that go on the wire. Without
-// the decision before the queue the same 500 hold 150.
+// With a hook that holds back 7 events in 10, a batch of 500 holds 500 events
+// that go on the wire.
 func TestTraceAdmitBatchOfFiveHundredIsAllOnTheWire(t *testing.T) {
 	const produced, batch = 5000, 500
 	var calls atomic.Int64
-	deciding := newTraceEventStore(100, 100, tracePushQueueCap)
-	deciding.setAdmit(admitByTID(7, &calls))
-	plain := newTraceEventStore(100, 100, tracePushQueueCap)
+	s := newTraceEventStore(100, 100, tracePushQueueCap)
+	s.setAdmit(admitByTID(7, &calls))
 	for i := range produced {
-		evt := TraceEvent{TID: uint32(i), Category: "process"}
-		deciding.record(evt, "process")
-		plain.record(evt, "process")
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
 	}
-	items := deciding.push.drainQueued(batch)
+	items := s.push.drainQueued(batch)
 	wire := 0
 	for _, item := range items {
 		if item.Encoded != nil {
@@ -258,18 +254,120 @@ func TestTraceAdmitBatchOfFiveHundredIsAllOnTheWire(t *testing.T) {
 	if len(items) != batch || wire != batch {
 		t.Fatalf("batch holds %d events, %d on the wire, want %d of %d", len(items), wire, batch, batch)
 	}
-	if left := deciding.push.len(); left != produced*3/10-batch {
+	if left := s.push.len(); left != produced*3/10-batch {
 		t.Fatalf("%d events left queued, want %d", left, produced*3/10-batch)
 	}
-	// Plain queue: the same batch, decided at the drain with the same rule.
-	wire = 0
-	for _, item := range plain.push.drainQueued(batch) {
-		if item.Event.TID%10 >= 7 {
-			wire++
+}
+
+// The hook is asked only while the queue holds admitBacklog events or more:
+// below that the events wait undecided for the drain, which keeps the cost off
+// the ring reader. The queue holding that many makes the hook decide again.
+func TestTraceAdmitWaitsForTheBacklog(t *testing.T) {
+	var calls atomic.Int64
+	s := newTraceEventStore(100, 100, 100)
+	s.admitBacklog = 3
+	s.setAdmit(admitByTID(10, &calls)) // holds every event back
+	for i := range 6 {
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("hook ran %d times for 6 events, want 3 (the ones after the queue held 3)", got)
+	}
+	items := s.push.drainQueued(0)
+	if len(items) != 3 {
+		t.Fatalf("queue held %d events, want the first 3 undecided", len(items))
+	}
+	for i, item := range items {
+		if item.Encoded != nil || item.Event.TID != uint32(i) {
+			t.Fatalf("item %d = %+v, want event %d undecided", i, item, i)
 		}
 	}
-	if wire != 150 {
-		t.Fatalf("batch decided at the drain holds %d events on the wire, want 150", wire)
+	if got := len(s.filter("process", 0, 0)); got != 6 {
+		t.Fatalf("category ring holds %d events, want all 6", got)
+	}
+
+	// Drained: short again, so the next events wait.
+	calls.Store(0)
+	s.record(TraceEvent{TID: 7, Category: "process"}, "process")
+	if calls.Load() != 0 || s.push.len() != 1 {
+		t.Fatalf("after the drain: calls=%d queued=%d, want 0 and 1", calls.Load(), s.push.len())
+	}
+}
+
+// Two ring readers record while the telemetry goroutine drains and the stream
+// removes the hook: every event is held back once or queued once, and the
+// hook decides nothing after setAdmit(nil) returned (run with -race).
+func TestTraceAdmitConcurrentReadersAndDrain(t *testing.T) {
+	const readers, perReader = 2, 20000
+	s := newTraceEventStore(100, 100, 1<<20)
+	var calls, held, late atomic.Int64
+	var removed atomic.Bool
+	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+		if removed.Load() {
+			late.Add(1)
+		}
+		calls.Add(1)
+		if evt.TID%2 == 0 {
+			held.Add(1)
+			return nil, true
+		}
+		return []byte{1}, false
+	})
+
+	var wg sync.WaitGroup
+	for r := range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perReader {
+				s.record(TraceEvent{TID: uint32(r*perReader + i), Category: "process"}, "process")
+			}
+		}()
+	}
+	var encoded, undecided atomic.Int64
+	count := func(items []QueuedTraceEvent) {
+		for _, item := range items {
+			if item.Encoded != nil {
+				encoded.Add(1)
+			} else {
+				undecided.Add(1)
+			}
+		}
+	}
+	stop := make(chan struct{})
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for {
+			count(s.push.drainQueued(500))
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	}()
+	for calls.Load() < perReader/2 {
+		time.Sleep(time.Millisecond)
+	}
+	s.setAdmit(nil)
+	removed.Store(true)
+	wg.Wait()
+	close(stop)
+	<-drained
+	count(s.push.drainQueued(0))
+
+	if late.Load() != 0 {
+		t.Fatalf("the hook decided %d events after setAdmit(nil) returned", late.Load())
+	}
+	if undecided.Load() == 0 {
+		t.Fatal("no event was recorded after the hook was removed")
+	}
+	if got := calls.Load(); got != held.Load()+encoded.Load() {
+		t.Fatalf("hook ran %d times, held %d back and %d were queued with bytes", got, held.Load(), encoded.Load())
+	}
+	if got := held.Load() + encoded.Load() + undecided.Load(); got != readers*perReader {
+		t.Fatalf("%d events accounted for, want %d", got, readers*perReader)
 	}
 }
 

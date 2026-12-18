@@ -94,9 +94,19 @@ var traceCategories = [...]string{"process", "file", "network", "security"}
 // TraceAdmit decides an event before it takes a push queue slot. hold true:
 // the agent will not send the event (the query rings still get it). Otherwise
 // encoded is the JSON to send, or nil when the hook leaves the decision to
-// the drain, as it does when the agent holds no forwarding filter. It runs on
-// the goroutine that records the event, outside the store's lock.
+// the drain, as it does when the agent holds no forwarding filter or cannot
+// tell yet which container the event belongs to. It runs on the goroutine
+// that records the event, outside the store's lock, and only while the queue
+// holds traceAdmitBacklog events or more.
 type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
+
+// traceAdmitBacklog is the queue depth from which the store asks the
+// TraceAdmit hook: one telemetry batch, the fastBatchLimit of the agent
+// package. The hook costs the ring reader about 1.5 µs and 1.5 KB of garbage an
+// event (TestTraceRingBurstLoad), so below this depth the events wait for the
+// drain, which decides them on the telemetry goroutine, and the reader keeps
+// its time.
+const traceAdmitBacklog = 500
 
 // traceEventStore holds the query rings and the push queue.
 type traceEventStore struct {
@@ -107,8 +117,11 @@ type traceEventStore struct {
 
 	// admit is the TraceAdmit hook; a decision holds admitMu for reading, so
 	// setAdmit returns only when no call of the old hook is still running.
-	admitMu sync.RWMutex
-	admit   TraceAdmit
+	// The hook is asked only while the queue holds admitBacklog events or
+	// more (0: always).
+	admitMu      sync.RWMutex
+	admit        TraceAdmit
+	admitBacklog int
 }
 
 func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
@@ -130,12 +143,12 @@ func (s *traceEventStore) setAdmit(fn TraceAdmit) {
 	s.admitMu.Unlock()
 }
 
-// decide asks the hook about evt; with no hook it leaves the decision to the
-// drain.
+// decide asks the hook about evt; with no hook, or while the queue is short,
+// it leaves the decision to the drain.
 func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 	s.admitMu.RLock()
 	defer s.admitMu.RUnlock()
-	if s.admit == nil {
+	if s.admit == nil || (s.admitBacklog > 0 && s.push.len() < s.admitBacklog) {
 		return nil, false
 	}
 	return s.admit(evt)

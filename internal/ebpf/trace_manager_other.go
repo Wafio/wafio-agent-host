@@ -26,6 +26,7 @@ func (tm *TraceManager) Status() TraceStatus                                    
 func (tm *TraceManager) DrainRecentTraceEvents(_ int) []TraceEvent                 { return nil }
 func (tm *TraceManager) DrainTraceBatch(_ int) []QueuedTraceEvent                  { return nil }
 func (tm *TraceManager) SetTraceAdmit(_ TraceAdmit)                                {}
+func (tm *TraceManager) RecordEvent(_ TraceEvent)                                  {}
 func (tm *TraceManager) NoteDeliveryLoss(_ [3]int)                                 {}
 func (tm *TraceManager) TelemetryUrgent() bool                                     { return false }
 func (tm *TraceManager) QueuedEvents() int                                         { return 0 }
