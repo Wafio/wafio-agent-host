@@ -442,17 +442,45 @@ then significant. The trace status counts the drops by class (`queue_dropped_*`)
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.
 
-When the control plane has sent the stream its forwarding filter, the agent
-decides each event before it queues it: it adds the container details, encodes
-the event and asks the filter, with the same code ingest runs. An event the
-control plane would discard takes no queue slot and no place in a batch. It stays
-in the recent and per-category events the local API reads, the trace status counts
-it (`forward_filtered_suppressed`, `forward_filtered_unstored`), and the next
-batch reports its rule hit. Only the events that go on the wire count against the
-queue, the 500 events of a batch and the 8,000 events a second. An event queued
-while the stream holds no filter (the filter has not arrived, the stream is down,
-the filter was refused or failed) is decided when the telemetry loop drains it. A
-host agent that sends over HTTP sends every event.
+When the control plane has sent the stream its forwarding filter, the agent also
+decides events before it queues them: it adds the container details, encodes the
+event and asks the filter, with the same code ingest runs. An event the control
+plane would discard takes no queue slot and no place in a batch. It stays in the
+recent and per-category events the local API reads, the trace status counts it
+(`forward_filtered_suppressed`, `forward_filtered_unstored`), and the next batch
+reports its rule hit. A stream that ends before it reports its hits hands them to
+the next stream's first report.
+
+The decision runs on the goroutine that reads the trace ring, so it runs only
+while the queue holds a batch of 500 events or more. With a shorter queue the
+telemetry loop keeps up, and the events wait undecided for the drain, which
+decides them on its own goroutine. An event also waits for the drain when the
+agent cannot yet say whether a container owns its cgroup: a new cgroup while
+containers run, or any cgroup while the runtime is reachable and no container
+runs. A container's first events are recorded before the runtime reports the
+container, and the filter must see them with their container fields. The drain
+adds the fields once the agent knows the container. A host without a container
+runtime has nothing to wait for.
+
+What the decision costs the reader, measured on the office build host with one CPU
+(`TestTraceRingBurstLoad`): the reader takes 3.3 µs an event without it and 4.8 µs
+with it, and the decision allocates about 1.5 KB an event. At the unit's 40 % CPU
+share the reader follows about 120,000 events a second without it and about 83,000
+while it runs on every event. In the model, a burst of 8,000, 11,000 or 30,000
+events a second loses and sheds nothing either way. At 100,000 events a second the
+reader with the decision sheds 18 % of the events (the kernel sheds only events
+below MEDIUM) and the reader without it sheds none.
+
+An event queued while the stream holds no filter (the filter has not arrived, the
+stream is down, the filter was refused or failed) is decided when the telemetry
+loop drains it. A host agent that sends over HTTP sends every event.
+
+Memory: a queued event takes a 528-byte slot. An event decided before the queue
+keeps its JSON in place of its strings: 525 bytes for a plain file event, 717 with
+container fields, more with long arguments. A full queue of 32,768 such events
+holds about 17 MiB of slots and 16 to 22 MiB of JSON. The slot buffers grow only
+while a burst outruns the telemetry loop and are released once a class drains
+empty.
 
 ### Memory use and map sizes
 
