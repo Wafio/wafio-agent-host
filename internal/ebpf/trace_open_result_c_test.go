@@ -219,7 +219,8 @@ int main(void) {
 
 // An open whose path the entry could not read (the page is not mapped yet, and
 // bpf_probe_read_user_str cannot fault one in) waits for its exit probe, which
-// reads the path again, then sets severity, enforcement and route from it. It
+// reads the path again, then sets severity, enforcement and route from it. Every
+// such open carries TRACE_EVT_PATH_LATE, whether the path came back or not. It
 // is trace_open_enter, trace_open_exit and trace_open_late_path of
 // wafio_trace.c, compiled natively like TestTraceOpenResultPending.
 func TestTraceOpenPathReadAtExit(t *testing.T) {
@@ -244,8 +245,10 @@ int main(void) {
   setup(1);
   enter("/etc/shadow", 0, 1, TRACE_OPEN_KIND_OPENAT);
   EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "a readable path was held for a reread");
+  EXPECT(!(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE), "a readable path was marked late");
   trace_open_exit(TRACE_OPEN_KIND_OPENAT, 4);
   EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/shadow") == 0 && trace_events.sev[0] == SEV_HIGH, "readable open lost its path");
+  EXPECT(!(trace_events.flags[0] & TRACE_EVT_PATH_LATE), "a path read at entry was marked late");
 
   /* An unreadable path: the open waits, nothing is decided at entry, and the
    * exit reads the path where the page is mapped. */
@@ -259,6 +262,7 @@ int main(void) {
   EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/hostname") == 0, "path not read at exit");
   EXPECT(trace_events.ret[0] == 9 && (trace_events.flags[0] & TRACE_EVT_OPEN_RESULT), "late path lost the result");
   EXPECT(trace_events.aux[0] == 0, "the kind leaked into the late event");
+  EXPECT(trace_events.flags[0] & TRACE_EVT_PATH_LATE, "a path read at exit was not marked");
   EXPECT(pending_count() == 0 && open_stats[TRACE_OPEN_RESULT] == 1, "late open not released");
 
   /* The path sets the severity, which sets the route: a sensitive path the
@@ -311,37 +315,78 @@ int main(void) {
   enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
   trace_open_exit(TRACE_OPEN_KIND_OPENAT, -14);
   EXPECT(trace_events.n == 1 && trace_events.name[0][0] == 0 && trace_events.ret[0] == -14, "unreadable path at exit not exported empty");
+  EXPECT(trace_events.flags[0] & TRACE_EVT_PATH_LATE, "an empty path at exit was not marked as lost");
 
-  /* An open that cannot wait leaves at entry with an empty path and no pointer. */
+  /* An open that cannot wait leaves at entry with an empty path and no
+   * pointer, marked: nothing else on the event says the path was lost. */
   setup(0);
   enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
   EXPECT(trace_events.n == 1 && pending_count() == 0 && trace_events.name[0][0] == 0 && trace_events.ret[0] == 0, "unarmed open with an unreadable path");
+  EXPECT(trace_events.flags[0] & TRACE_EVT_PATH_LATE, "unarmed open lost its path unmarked");
   setup(1);
   enter("/etc/shadow", 0, 0, 0);
   EXPECT(trace_events.n == 1 && pending_count() == 0 && trace_events.ret[0] == 0, "open without an exit probe was held for its path");
+  EXPECT(trace_events.flags[0] & TRACE_EVT_PATH_LATE, "open without an exit probe lost its path unmarked");
   setup(1);
   for (current_tid = 1; current_tid <= 3; current_tid++) enter("/tmp/a", 0, 0, TRACE_OPEN_KIND_OPENAT);
   current_tid = 4;
   enter("/tmp/b", 0, 0, TRACE_OPEN_KIND_OPENAT);
   EXPECT(trace_events.n == 1 && trace_events.ret[0] == 0 && trace_events.aux[0] == 0 && open_stats[TRACE_OPEN_NO_FULL] == 1, "refused open leaked its pointer or kind");
+  EXPECT(trace_events.name[0][0] == 0 && (trace_events.flags[0] & TRACE_EVT_PATH_LATE), "open refused by a full map lost its path unmarked");
   setup(1);
   enter(NULL, 0, 1, TRACE_OPEN_KIND_OPENAT);
   EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "a NULL path was held for a reread");
+  EXPECT(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE, "a NULL path was not marked");
   setup(1);
   enter("", 0, 1, TRACE_OPEN_KIND_OPENAT);
   EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "an empty path was held for a reread");
+  EXPECT(!(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE), "an empty path that read fine was marked");
 
-  /* An open that leaves without a result (the thread went on, exited, or the
-   * kernel restarts it) never exports the user pointer. */
-  for (int how = 0; how < 3; how++) {
+  /* An open that waited for its path and loses its exit (the thread went on or
+   * exited) leaves with an empty path and no result, marked, and never
+   * exports the user pointer. */
+  for (int how = 0; how < 2; how++) {
     setup(1);
     enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
     page_mapped = 1;
     if (how == 0) trace_open_release_stale();
     if (how == 1) trace_open_flush();
-    if (how == 2) trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
     EXPECT(trace_events.n == 1 && trace_events.ret[0] == 0 && !(trace_events.flags[0] & TRACE_EVT_OPEN_RESULT), "open that lost its exit leaked a pointer or a result");
+    EXPECT(trace_events.name[0][0] == 0 && (trace_events.flags[0] & TRACE_EVT_PATH_LATE), "open that lost its exit and its path was not marked");
+    EXPECT(open_stats[how == 0 ? TRACE_OPEN_NO_NEXT : TRACE_OPEN_NO_EXIT] == 1, "open that lost its exit not counted");
     EXPECT(pending_count() == 0, "open that lost its exit stayed pending");
+  }
+
+  /* A restart enters again and reports the path: the waiting open is counted
+   * and dropped, not exported as a pathless twin of the one that follows. */
+  setup(1);
+  enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
+  page_mapped = 1;
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
+  EXPECT(exported() == 0 && pending_count() == 0 && open_stats[TRACE_OPEN_NO_RESTART] == 1, "restarted open that waited for its path was exported or not counted");
+  enter("/etc/shadow", 0, 1, TRACE_OPEN_KIND_OPENAT);
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+  EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/shadow") == 0 && trace_events.ret[0] == 5, "restarted open lost its path");
+  EXPECT(!(trace_events.flags[0] & TRACE_EVT_PATH_LATE), "the open that entered again was marked late");
+
+  /* An open that waited for its path was never routed, so every way it leaves
+   * answers to the trace config: a minimum severity above INFO and a mask
+   * without open events each keep it off the ring. */
+  for (int config = 0; config < 2; config++) {
+    for (int how = 0; how < 3; how++) {
+      setup(1);
+      if (config == 0) cfg0.min_severity = SEV_MEDIUM;
+      if (config == 1) cfg0.event_mask_lo = ~(1u << (TRACE_EVENT_OPEN - 1));
+      enter("/etc/hostname", 0, 0, TRACE_OPEN_KIND_OPENAT);
+      EXPECT(pending_count() == 1, "open with an unreadable path was not held");
+      page_mapped = 1;
+      if (how == 0) trace_open_release_stale();
+      if (how == 1) trace_open_flush();
+      if (how == 2) trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
+      EXPECT(exported() == 0, "open that left without its path bypassed the trace config");
+      EXPECT(pending_count() == 0, "open dropped by the trace config stayed pending");
+      EXPECT(open_stats[how == 0 ? TRACE_OPEN_NO_NEXT : how == 1 ? TRACE_OPEN_NO_EXIT : TRACE_OPEN_NO_RESTART] == 1, "open dropped by the trace config not counted");
+    }
   }
   printf("ok\n");
   return failures != 0;

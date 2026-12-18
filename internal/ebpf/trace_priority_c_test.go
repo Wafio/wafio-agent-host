@@ -120,6 +120,7 @@ static __u64 bpf_ringbuf_query(void *ringp, __u64 flags) {
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_keep") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_shed_wanted") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_shed_count") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_config_drops") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_route") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_export") +
 		bpfSourceHelper(t, "wafio_trace.c", "submit_event_routed") +

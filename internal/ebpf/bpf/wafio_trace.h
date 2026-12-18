@@ -148,8 +148,9 @@ struct trace_priority_ctl {
 
 /* trace_open_ctl[0], written by the agent once every open exit probe is
  * attached: opens then wait for their result (trace_open_pending), and an open
- * whose path was unreadable at entry for its path as well. Zero keeps the open
- * event leaving at entry, without a result and with an empty path. */
+ * whose path was unreadable at entry waits for its path as well. Zero keeps
+ * every open event leaving at entry, without a result and, when its path was
+ * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
     __u32 defer;
     __u32 _pad;
@@ -287,6 +288,11 @@ struct wafio_event {
 /* open events: ret_val is the result of the open, a descriptor or a negative
  * errno. Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
+/* open events: the path could not be read when the entry probe ran. An empty
+ * filename means it was lost; with a filename it was read at exit, after the
+ * syscall mapped the page, from user memory another thread may have rewritten
+ * since the kernel copied the path. */
+#define TRACE_EVT_PATH_LATE       (1u << 11)
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  GENERIC SYSCALL ENTER CONTEXT

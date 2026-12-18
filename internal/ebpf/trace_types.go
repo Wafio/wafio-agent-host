@@ -65,13 +65,21 @@ const traceProcProtected uint32 = 1
 //   - traceEvtOpenResult (TRACE_EVT_OPEN_RESULT): an open event whose RetVal
 //     is the result of the open (a descriptor or a negative errno). Without
 //     it the result was not recorded: an older object, an exit probe that is
-//     not attached, a kill candidate or an event with a kernel Kill (both
-//     leave at entry), a restarted open, or the open left the kernel before
-//     it returned.
+//     not attached, a kill candidate or an event with a kernel Kill that was
+//     judged at entry (both leave at entry), a restarted open, or the open
+//     left the kernel before it returned. An open held for its path is
+//     judged, enforced and routed at exit, so it may carry the result as a
+//     kill candidate or after a kernel Kill.
+//   - traceEvtPathLate (TRACE_EVT_PATH_LATE): an open whose path the entry
+//     probe could not read. With an empty Filename the path was lost (the
+//     open could not wait for its exit probe, or left before it ran); with
+//     one it was read at exit, from memory another thread may have rewritten
+//     since the kernel copied the path.
 const (
 	traceEvtArgsUnreadable uint32 = 1 << 8
 	traceEvtDirfds         uint32 = 1 << 9
 	traceEvtOpenResult     uint32 = 1 << 10
+	traceEvtPathLate       uint32 = 1 << 11
 )
 
 type RawTraceEvent struct {
@@ -311,6 +319,13 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	if r.EventType == TraceOpen && r.ProcFlags&traceEvtArgsUnreadable != 0 {
 		te.ArgsUnreadable = true
 		te.Description += " [open_how unreadable: treated as read-write]"
+	}
+	if r.EventType == TraceOpen && r.ProcFlags&traceEvtPathLate != 0 {
+		if te.Filename == "" {
+			te.Description += " [path unreadable]"
+		} else {
+			te.Description += " [path read at exit]"
+		}
 	}
 
 	// Clean absolute paths, materialize relative file paths
@@ -722,8 +737,16 @@ type TraceStatus struct {
 	// events exported with their result since load; OpenResultUnknown those
 	// that waited for one and left without it (the open was restarted, the
 	// thread went on or exited before the exit probe ran, or the pending map
-	// was full). Kill candidates and events with a kernel Kill leave at entry,
-	// without waiting, and count in neither.
+	// was full). Kill candidates and events with a kernel Kill whose path was
+	// read at entry leave at entry, without waiting, and count in neither. An
+	// open whose path could not be read at entry waits for its exit probe,
+	// which reads the path again and judges, enforces and routes it: it may
+	// leave there as a kill candidate or after a kernel Kill, with its result
+	// (OpenResultKnown), so a Kill policy that does not match the file name
+	// acts when such an open returns, not at entry. If it leaves without a
+	// result it is exported only when the trace config wants an INFO open, and
+	// not at all when the kernel restarts it (the restart reports it); both
+	// still count in OpenResultUnknown.
 	OpenResult        bool   `json:"open_result"`
 	OpenResultKnown   uint64 `json:"open_result_known"`
 	OpenResultUnknown uint64 `json:"open_result_unknown"`

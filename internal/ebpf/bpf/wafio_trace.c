@@ -507,13 +507,14 @@ struct {
 } trace_keep_names SEC(".maps");
 
 /* Open events wait here for the result of their syscall: key = pid_tgid of the
- * thread inside the open (one open at a time), value = the finished event, with
+ * thread inside the open (one open at a time), value = the open's event, with
  * the open's kind (TRACE_OPEN_KIND_*) in aux. The exit probes export it with
  * ret_val set. A full map is not an error: the open then leaves at entry
  * without a result (trace_open_submit). Sized for the threads inside an open at
  * once, a few per CPU plus the blocked ones. Any user can hold entries by
  * blocking in the open of a FIFO: that costs the other opens their result
- * (TRACE_OPEN_NO_FULL) and nothing else. */
+ * (TRACE_OPEN_NO_FULL) and, for an open whose path sits on a page the thread
+ * never touched, its path: it leaves empty, marked TRACE_EVT_PATH_LATE. */
 #define TRACE_OPEN_PENDING_MAX 2048
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -902,21 +903,28 @@ static __always_inline void trace_shed_count(__u32 type)
 #define TRACE_ROUTE_SHARED   1
 #define TRACE_ROUTE_PRIORITY 2
 
+/* A monitor event the trace config does not want: tracing off, a severity
+ * below the minimum, or its type masked out. */
+static __always_inline int trace_config_drops(struct wafio_event *evt)
+{
+    __u32 zero = 0;
+    struct trace_config *cfg = bpf_map_lookup_elem(&trace_config_map, &zero);
+    return evt->action == TRACE_ACTION_MONITOR &&
+           (!cfg || !cfg->enabled || evt->severity < cfg->min_severity ||
+            !(cfg->event_mask_lo & (1u << (evt->event_type - 1))));
+}
+
 /* Where an event goes after enforcement: not exported (the config does not
  * want it, or the shared ring is nearly full: counted in trace_shed_stats), the
  * shared ring, or the kill-candidate ring. A kill candidate goes to
  * trace_priority_events first and falls back to the shared ring when that is
  * full (trace_export); any other event may be shed when the shared ring is
  * nearly full (trace_shed_wanted), unless trace_open_keep keeps it. open_name:
- * the event is an openat (only trace_open_path passes 1): check the
- * final-component route and the openat shed exemptions. */
+ * the event is an open (only trace_open_submit and trace_open_late_path pass
+ * 1): check the final-component route and the openat shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
-    __u32 zero = 0;
-    struct trace_config *cfg = bpf_map_lookup_elem(&trace_config_map, &zero);
-    if (evt->action == TRACE_ACTION_MONITOR &&
-        (!cfg || !cfg->enabled || evt->severity < cfg->min_severity ||
-         !(cfg->event_mask_lo & (1u << (evt->event_type - 1)))))
+    if (trace_config_drops(evt))
         return TRACE_ROUTE_DROP;
     if (trace_is_kill_candidate(evt) ||
         (open_name && trace_open_name_candidate(evt)))
@@ -976,8 +984,12 @@ static __always_inline void submit_event(struct wafio_event *evt)
  *  - the kernel restarts the open, which then enters again: TRACE_OPEN_NO_RESTART;
  *  - the thread went on before the exit probe ran: TRACE_OPEN_NO_NEXT;
  *  - the thread exited inside the open: TRACE_OPEN_NO_EXIT.
- * An open whose path could not be read at entry waits for its exit probe too,
- * armed like the rest, and is judged and routed there (trace_open_hold_path). */
+ * An open whose path could not be read at entry (TRACE_EVT_PATH_LATE) waits for
+ * its exit probe too, armed like the rest, and is judged, enforced and routed
+ * there (trace_open_hold_path). It may leave as a kill candidate or after a
+ * kernel Kill, with its result. A Kill policy that does not match the file name
+ * then acts only when such an open returns; at entry the open has no path for
+ * the policies that do. */
 static __always_inline void trace_open_count(__u32 idx)
 {
     __u64 *cnt = bpf_map_lookup_elem(&trace_open_stats, &idx);
@@ -995,15 +1007,21 @@ trace_open_leave(struct wafio_event *pend, __u32 counter, int priority)
 }
 
 /* The waiting open of this thread leaves without a result and its slot is
- * released. */
+ * released. An open still waiting for its path was never routed: a restart
+ * enters again and reports the path, so it is only counted; any other leaves
+ * if the trace config wants an INFO open. */
 static __always_inline void trace_open_release(__u32 counter)
 {
     __u64 key = bpf_get_current_pid_tgid();
     struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
     if (!pend)
         return;
+    int path_held = pend->ret_val != 0;
     pend->ret_val = 0; /* a path still waiting leaves without it, not as a result */
-    trace_open_leave(pend, counter, 0);
+    if (path_held && (counter == TRACE_OPEN_NO_RESTART || trace_config_drops(pend)))
+        trace_open_count(counter);
+    else
+        trace_open_leave(pend, counter, 0);
     bpf_map_delete_elem(&trace_open_pending, &key);
 }
 
@@ -1015,8 +1033,8 @@ static __always_inline void trace_open_release_stale(void)
     trace_open_release(TRACE_OPEN_NO_NEXT);
 }
 
-/* Put a finished open in trace_open_pending, for the exit probe: 1 held, 0 the
- * agent did not arm it, -1 the map is full. */
+/* Put an open in trace_open_pending, for the exit probe: 1 held, 0 the agent
+ * did not arm it, -1 the map is full. */
 static __always_inline int trace_open_hold(struct wafio_event *evt, __u32 kind)
 {
     __u32 zero = 0;
@@ -1112,23 +1130,29 @@ static __always_inline void trace_open_severity(struct wafio_event *evt)
 }
 
 /* An open after its event is built: the path, then what depends on it. When
- * the path cannot be read the open is held with nothing decided (the path sets
- * severity, enforcement and route) and trace_open_late_path finishes it at exit. */
+ * the path cannot be read the open is marked TRACE_EVT_PATH_LATE and held with
+ * nothing decided (the path sets severity, enforcement and route), and
+ * trace_open_late_path finishes it at exit. An open that cannot be held goes on
+ * with an empty path, marked. */
 static __always_inline void
 trace_open_enter(struct wafio_event *evt, const char *fn, __u32 kind)
 {
     bump_stat(TRACE_EVENT_OPEN);
-    if (bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn) <= 0 &&
-        trace_open_hold_path(evt, fn, kind))
-        return;
+    if (bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn) <= 0) {
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+        if (trace_open_hold_path(evt, fn, kind))
+            return;
+    }
     trace_open_severity(evt);
     enforce_check(evt);
     trace_open_submit(evt, kind); /* routed here, exported with the result */
 }
 
 /* The exit side of trace_open_hold_path: the syscall has mapped the page, so the
- * path reads now. Returns the route. A path that stays unreadable (the address
- * was bad for the syscall too) leaves empty, as before. */
+ * path reads now. Returns the route. The buffer is read after the syscall, so
+ * another thread may have rewritten it since the kernel copied the path; the
+ * event stays marked TRACE_EVT_PATH_LATE. A path that stays unreadable (the
+ * address was bad for the syscall too) leaves empty, still marked. */
 static __always_inline int trace_open_late_path(struct wafio_event *pend, const char *fn)
 {
     bpf_probe_read_user_str(pend->filename, sizeof(pend->filename), fn);

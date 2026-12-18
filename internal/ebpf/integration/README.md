@@ -52,9 +52,11 @@ the number of opens).
 `BenchmarkTraceOpenCost` times an open and close of an existing file without
 tracing and with the trace manager, at about 200k opens a second. Run it with
 the object of this build and with one from before open results to see what
-waiting for the result costs. Kill candidates and events with a kernel Kill are
-not held for a result, so a Kill policy needs no lab test here: the pending
-logic is in the native C harness (`TestTraceOpenResultPending`).
+waiting for the result costs. Kill candidates and events with a kernel Kill
+whose path was read at entry are not held for a result, so a Kill policy needs
+no lab test here: the pending logic is in the native C harness
+(`TestTraceOpenResultPending`, and `TestTraceOpenPathReadAtExit` for an open
+held for its path).
 
 ### Deferred process termination fixture
 
