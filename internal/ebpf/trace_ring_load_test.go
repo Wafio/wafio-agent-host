@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,5 +231,66 @@ func TestTraceRingShedKeepsMediumUp(t *testing.T) {
 	}
 	if r.shed == 0 {
 		t.Fatalf("nothing shed under a flood: %+v", r)
+	}
+}
+
+// openatEvent decodes one openat record of file, as the ring reader does, and
+// gives it severity sev. Ingest stores a file event from MEDIUM up, so the
+// forwarding filter keeps a MEDIUM one and holds back an INFO one.
+func openatEvent(tb testing.TB, file string, sev uint32) TraceEvent {
+	tb.Helper()
+	raw := make([]byte, TraceEventSizeWithIdentity)
+	binary.LittleEndian.PutUint64(raw[0:8], 123456789)
+	binary.LittleEndian.PutUint32(raw[16:20], 4242)
+	binary.LittleEndian.PutUint32(raw[20:24], 4242)
+	binary.LittleEndian.PutUint32(raw[36:40], TraceOpen)
+	binary.LittleEndian.PutUint32(raw[56:60], 0xffffff9c)
+	copy(raw[80:96], "packagekitd")
+	copy(raw[96:352], file)
+	copy(raw[1376:1392], "systemd")
+	evt, err := decodeTraceRecord(raw, time.Second, "agent")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	evt.Severity = sev
+	return evt
+}
+
+// BenchmarkTraceReaderFlood records 50,000 events a second against a drain
+// that takes 8,000 (500 events for every 3,125 recorded), so the queue stays
+// long and overflows. With "kept" the filter keeps every event, as it does the
+// sendto events of a packet generator; with "held" it holds back 7 of 10.
+// hook-calls/event is the share of events the store asked the hook about.
+func BenchmarkTraceReaderFlood(b *testing.B) {
+	evts := [2]TraceEvent{
+		openatEvent(b, "/usr/share/locale/en_US/LC_MESSAGES/libc.mo", SevInfo),
+		openatEvent(b, "/tmp/upload/x.php", SevMedium),
+	}
+	for _, c := range []struct {
+		name string
+		held int // of every 10 events
+	}{{"kept", 0}, {"held", 7}} {
+		b.Run(c.name, func(b *testing.B) {
+			hook := loadAdmit(b)
+			var calls atomic.Int64
+			st := newTraceEventStore(5000, 1000, tracePushQueueCap)
+			st.admitBacklog = traceAdmitBacklog
+			st.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+				calls.Add(1)
+				return hook(evt)
+			})
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				evt := evts[1]
+				if i%10 < c.held {
+					evt = evts[0]
+				}
+				st.record(evt, "file")
+				if i%3125 == 3124 {
+					st.push.drainQueued(500)
+				}
+			}
+			b.ReportMetric(float64(calls.Load())/float64(b.N), "hook-calls/event")
+		})
 	}
 }

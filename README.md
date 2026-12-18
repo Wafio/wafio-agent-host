@@ -466,6 +466,16 @@ runtime has nothing to wait for. An event the filter keeps but whose JSON is ove
 event grows with its arguments and paths, and the queue is bounded by events. An
 event the filter holds back is never queued, whatever its size.
 
+The decision also stops while it holds nothing back. A long queue of events the
+filter keeps outruns the drain (about 8,000 events a second), so the queue drops
+most of them, and deciding each one on the reader only wastes its time. After 1,024
+decisions that held back fewer than one event in four, the next 16,384 events queue
+undecided and the agent then decides a window of 1,024 again. A filter that holds
+back a quarter or more is asked about every event. With a filter that keeps every
+event and 50,000 events a second against a drain of 8,000
+(`BenchmarkTraceReaderFlood`, "kept"), the reader takes 2.4 µs an event with the
+decision on every event and 0.4 µs with the pause, which asks about 6 % of them.
+
 What the decision costs the reader, measured on the office build host with one CPU
 (`TestTraceRingBurstLoad`): the reader takes 3.3 µs an event without it and 4.8 µs
 with it, and the decision allocates about 1.5 KB an event. At the unit's 40 % CPU
@@ -474,7 +484,8 @@ while it runs on every event. In the model, a burst of 8,000, 11,000 or 30,000
 events a second loses and sheds nothing either way. At 100,000 events a second the
 reader with the decision sheds 18 % of the events (the kernel sheds only events
 below MEDIUM) and the reader without it sheds none. The test asks the hook for
-every event, so its figures leave out the queue depth check, one atomic read.
+every event, so its figures leave out the queue depth check, one atomic read, and
+the pause.
 
 An event queued while the stream holds no filter (the filter has not arrived, the
 stream is down, the filter was refused or failed) is decided when the telemetry

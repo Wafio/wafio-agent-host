@@ -3,6 +3,7 @@ package ebpf
 import (
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -119,6 +120,16 @@ const TraceAdmitMaxEncoded = 2 << 10
 // its time.
 const traceAdmitBacklog = 500
 
+// The hook is worth its cost while it holds events back. A queue that stays long
+// with the filter keeping nearly everything overflows, and drops most of what the
+// hook encoded. After a window that held back under 1 event in traceAdmitMinHeld,
+// the next traceAdmitPause events queue undecided.
+const (
+	traceAdmitWindow  = 1024
+	traceAdmitMinHeld = 4
+	traceAdmitPause   = 16 * traceAdmitWindow
+)
+
 // traceEventStore holds the query rings and the push queue.
 type traceEventStore struct {
 	mu     sync.Mutex
@@ -133,6 +144,10 @@ type traceEventStore struct {
 	admitMu      sync.RWMutex
 	admit        TraceAdmit
 	admitBacklog int
+
+	// Decisions and hold-backs of the window in progress, and the events left
+	// to queue undecided. With several readers the counts are approximate.
+	admitDecided, admitHeld, admitPause atomic.Int64
 }
 
 func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
@@ -147,26 +162,51 @@ func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
 	return s
 }
 
-// setAdmit sets the hook (nil: none) and waits for a decision in flight.
+// setAdmit sets the hook (nil: none) and waits for a decision in flight. A new
+// hook starts a new window.
 func (s *traceEventStore) setAdmit(fn TraceAdmit) {
 	s.admitMu.Lock()
 	s.admit = fn
+	s.admitDecided.Store(0)
+	s.admitHeld.Store(0)
+	s.admitPause.Store(0)
 	s.admitMu.Unlock()
 }
 
-// decide asks the hook about evt; with no hook, while the queue is short, or
-// for JSON over TraceAdmitMaxEncoded, it leaves the decision to the drain.
+// decide asks the hook about evt; with no hook, while the queue is short, in a
+// pause after a window that held nothing back, or for JSON over
+// TraceAdmitMaxEncoded, it leaves the decision to the drain.
 func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 	s.admitMu.RLock()
 	defer s.admitMu.RUnlock()
 	if s.admit == nil || (s.admitBacklog > 0 && s.push.len() < s.admitBacklog) {
 		return nil, false
 	}
+	if s.admitPause.Load() > 0 {
+		s.admitPause.Add(-1)
+		return nil, false
+	}
 	encoded, hold = s.admit(evt)
+	s.noteDecision(hold)
 	if len(encoded) > TraceAdmitMaxEncoded {
 		return nil, hold
 	}
 	return encoded, hold
+}
+
+// noteDecision counts a decision of the hook and, at the end of a window that
+// held back too few events, starts the pause.
+func (s *traceEventStore) noteDecision(hold bool) {
+	if hold {
+		s.admitHeld.Add(1)
+	}
+	if s.admitDecided.Add(1) < traceAdmitWindow {
+		return
+	}
+	s.admitDecided.Store(0)
+	if s.admitHeld.Swap(0)*traceAdmitMinHeld < traceAdmitWindow {
+		s.admitPause.Store(traceAdmitPause)
+	}
 }
 
 // record stores evt in the recent ring, the push queue unless the admit hook

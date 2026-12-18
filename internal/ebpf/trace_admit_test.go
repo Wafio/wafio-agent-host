@@ -324,6 +324,68 @@ func TestTraceAdmitWaitsForTheBacklog(t *testing.T) {
 	}
 }
 
+// A queue that stays long with a hook that keeps most events holds more to send
+// than the drain takes, so the encoding is lost with the events the queue drops.
+// After a window that held back under a quarter, the store stops asking for
+// traceAdmitPause events and then asks for another window; a hook that holds back
+// a quarter or more keeps being asked.
+func TestTraceAdmitPausesWhenItHoldsLittleBack(t *testing.T) {
+	const n = 2*traceAdmitWindow + traceAdmitPause
+	for _, c := range []struct {
+		name      string
+		heldBelow uint32 // of every 10 TIDs
+		calls     int
+	}{
+		{"keeps all", 0, 2 * traceAdmitWindow},
+		{"holds 2 of 10", 2, 2 * traceAdmitWindow},
+		{"holds 3 of 10", 3, n},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newTraceEventStore(100, 100, n)
+			var calls atomic.Int64
+			s.setAdmit(admitByTID(c.heldBelow, &calls))
+			for i := range n {
+				s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+			}
+			if got := calls.Load(); got != int64(c.calls) {
+				t.Fatalf("hook ran %d times for %d events, want %d", got, n, c.calls)
+			}
+			if c.heldBelow > 0 {
+				return
+			}
+			var withBytes int
+			items := s.push.drainQueued(0)
+			for _, item := range items {
+				if item.Encoded != nil {
+					withBytes++
+				}
+			}
+			if len(items) != n || withBytes != c.calls {
+				t.Fatalf("%d events queued, %d of them with bytes, want %d and %d", len(items), withBytes, n, c.calls)
+			}
+		})
+	}
+}
+
+// A new hook is a new stream with a new filter: it is asked at once, whatever
+// the last one did.
+func TestTraceAdmitNewHookEndsThePause(t *testing.T) {
+	s := newTraceEventStore(100, 100, 2*traceAdmitWindow)
+	var calls atomic.Int64
+	s.setAdmit(admitByTID(0, &calls))
+	for i := range traceAdmitWindow + 1 {
+		s.record(TraceEvent{TID: uint32(i), Category: "process"}, "process")
+	}
+	if got := calls.Load(); got != traceAdmitWindow {
+		t.Fatalf("hook ran %d times, want the window of %d before the pause", got, traceAdmitWindow)
+	}
+	s.setAdmit(admitByTID(0, &calls))
+	s.record(TraceEvent{TID: 1, Category: "process"}, "process")
+	if got := calls.Load(); got != traceAdmitWindow+1 {
+		t.Fatalf("a new hook was not asked: %d calls", got)
+	}
+}
+
 // Two ring readers record while the telemetry goroutine drains and the stream
 // removes the hook: every event is held back once or queued once, and the
 // hook decides nothing after setAdmit(nil) returned (run with -race).
