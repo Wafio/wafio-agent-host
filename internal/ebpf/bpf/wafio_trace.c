@@ -981,7 +981,8 @@ static __always_inline void submit_event(struct wafio_event *evt)
  *    as the syscall ends);
  *  - its exit probe will not run (kind 0: an x32 task through a kprobe twin);
  *  - the map is full: TRACE_OPEN_NO_FULL;
- *  - the kernel restarts the open, which then enters again: TRACE_OPEN_NO_RESTART;
+ *  - the kernel restarts the open, or a signal handler turns the restart into
+ *    EINTR: TRACE_OPEN_NO_RESTART;
  *  - the thread went on before the exit probe ran: TRACE_OPEN_NO_NEXT;
  *  - the thread exited inside the open: TRACE_OPEN_NO_EXIT.
  * An open whose path could not be read at entry (TRACE_EVT_PATH_LATE) waits for
@@ -1007,9 +1008,8 @@ trace_open_leave(struct wafio_event *pend, __u32 counter, int priority)
 }
 
 /* The waiting open of this thread leaves without a result and its slot is
- * released. An open still waiting for its path was never routed: a restart
- * enters again and reports the path, so it is only counted; any other leaves
- * if the trace config wants an INFO open. */
+ * released. An open still waiting for its path was never routed, so it leaves
+ * only if the trace config wants an INFO open. Only an exported open counts. */
 static __always_inline void trace_open_release(__u32 counter)
 {
     __u64 key = bpf_get_current_pid_tgid();
@@ -1018,9 +1018,7 @@ static __always_inline void trace_open_release(__u32 counter)
         return;
     int path_held = pend->ret_val != 0;
     pend->ret_val = 0; /* a path still waiting leaves without it, not as a result */
-    if (path_held && (counter == TRACE_OPEN_NO_RESTART || trace_config_drops(pend)))
-        trace_open_count(counter);
-    else
+    if (!path_held || !trace_config_drops(pend))
         trace_open_leave(pend, counter, 0);
     bpf_map_delete_elem(&trace_open_pending, &key);
 }
@@ -1162,7 +1160,10 @@ static __always_inline int trace_open_late_path(struct wafio_event *pend, const 
 }
 
 /* sys_exit of an open syscall of the given kind: the waiting open of this
- * thread leaves with the result. */
+ * thread leaves with the result. A restart code is not a result: the kernel runs
+ * the open again, or a signal handler turns it into EINTR and nothing enters
+ * again. The open leaves without a result; one held for its path reads it now,
+ * since the syscall has mapped the page. */
 static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
 {
     __u64 key = bpf_get_current_pid_tgid();
@@ -1174,15 +1175,16 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
         trace_open_release(TRACE_OPEN_NO_NEXT);
         return 0;
     }
-    if (ret <= -TRACE_ERESTART_FIRST && ret >= -TRACE_ERESTART_LAST) {
-        /* Not a result: the kernel runs the open again, as a new entry. */
+    int restart = ret <= -TRACE_ERESTART_FIRST && ret >= -TRACE_ERESTART_LAST;
+    const char *later = (const char *)pend->ret_val; /* set by trace_open_hold_path */
+    if (restart && !later) {
         trace_open_release(TRACE_OPEN_NO_RESTART);
         return 0;
     }
-    const char *later = (const char *)pend->ret_val; /* set by trace_open_hold_path */
     int priority = 0;
-    pend->ret_val = ret;
-    pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
+    pend->ret_val = restart ? 0 : ret;
+    if (!restart)
+        pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
     if (later) {
         int route = trace_open_late_path(pend, later);
         if (route == TRACE_ROUTE_DROP) {
@@ -1191,7 +1193,7 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
         }
         priority = route == TRACE_ROUTE_PRIORITY;
     }
-    trace_open_leave(pend, TRACE_OPEN_RESULT, priority);
+    trace_open_leave(pend, restart ? TRACE_OPEN_NO_RESTART : TRACE_OPEN_RESULT, priority);
     bpf_map_delete_elem(&trace_open_pending, &key);
     return 0;
 }

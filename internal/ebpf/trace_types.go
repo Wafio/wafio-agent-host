@@ -735,18 +735,18 @@ type TraceStatus struct {
 	// and armed), so a failed open reads as failure and a successful one as
 	// success. False: every open is an attempt. OpenResultKnown counts open
 	// events exported with their result since load; OpenResultUnknown those
-	// that waited for one and left without it (the open was restarted, the
-	// thread went on or exited before the exit probe ran, or the pending map
-	// was full). Kill candidates and events with a kernel Kill whose path was
-	// read at entry leave at entry, without waiting, and count in neither. An
-	// open whose path could not be read at entry waits for its exit probe,
-	// which reads the path again and judges, enforces and routes it: it may
-	// leave there as a kill candidate or after a kernel Kill, with its result
-	// (OpenResultKnown), so a Kill policy that does not match the file name
-	// acts when such an open returns, not at entry. If it leaves without a
-	// result it is exported only when the trace config wants an INFO open, and
-	// not at all when the kernel restarts it (the restart reports it); both
-	// still count in OpenResultUnknown.
+	// that waited for one and were exported without it (the open was
+	// restarted or ended by a signal, the thread went on or exited before the
+	// exit probe ran, or the pending map was full). Kill candidates and events
+	// with a kernel Kill whose path was read at entry leave at entry, without
+	// waiting, and count in neither. An open whose path could not be read at
+	// entry waits for its exit probe, which reads the path again and judges,
+	// enforces and routes it: it may leave there as a kill candidate or after
+	// a kernel Kill, with its result (OpenResultKnown), so a Kill policy that
+	// does not match the file name acts when such an open returns, not at
+	// entry. If it leaves without a result (a restart code, the thread went on
+	// or exited) it counts in OpenResultUnknown. An open the trace config does
+	// not want is neither exported nor counted.
 	OpenResult        bool   `json:"open_result"`
 	OpenResultKnown   uint64 `json:"open_result_known"`
 	OpenResultUnknown uint64 `json:"open_result_unknown"`

@@ -157,12 +157,12 @@ struct trace_open_ctl {
 };
 
 /* trace_open_stats indexes (per-CPU counters read by the agent): how open
- * events left the kernel. */
+ * events left the kernel. An open the trace config drops is counted nowhere. */
 #define TRACE_OPEN_RESULT     0   /* with the result of the open                */
 #define TRACE_OPEN_NO_FULL    1   /* at entry, without result: map refused it   */
 #define TRACE_OPEN_NO_NEXT    2   /* without result: the thread went on         */
 #define TRACE_OPEN_NO_EXIT    3   /* without result: the thread exited          */
-#define TRACE_OPEN_NO_RESTART 4   /* without result: the kernel restarts it     */
+#define TRACE_OPEN_NO_RESTART 4   /* without result: a restart code at exit     */
 #define TRACE_OPEN_STATS      5
 
 /* The open syscall an event belongs to, kept in aux while it waits for its

@@ -357,21 +357,51 @@ int main(void) {
     EXPECT(pending_count() == 0, "open that lost its exit stayed pending");
   }
 
-  /* A restart enters again and reports the path: the waiting open is counted
-   * and dropped, not exported as a pathless twin of the one that follows. */
+  /* A restart code at the exit of an open that waited for its path: the syscall
+   * has mapped the page, so the open leaves with its path and no result, as one
+   * whose path was read at entry does. A signal handler may turn the restart
+   * into EINTR, and then nothing enters again to report the path. */
+  for (__s64 code = -TRACE_ERESTART_FIRST; code >= -TRACE_ERESTART_LAST; code--) {
+    setup(1);
+    enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
+    page_mapped = 1;
+    trace_open_exit(TRACE_OPEN_KIND_OPENAT, code);
+    EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/shadow") == 0 && trace_events.sev[0] == SEV_HIGH, "restarted open lost its path");
+    EXPECT(trace_events.ret[0] == 0 && !(trace_events.flags[0] & TRACE_EVT_OPEN_RESULT), "restart code reported as a result");
+    EXPECT(trace_events.flags[0] & TRACE_EVT_PATH_LATE, "a path read at a restart exit was not marked");
+    EXPECT(trace_events.aux[0] == 0 && pending_count() == 0, "restarted open leaked its kind or stayed pending");
+    EXPECT(open_stats[TRACE_OPEN_NO_RESTART] == 1 && open_stats[TRACE_OPEN_RESULT] == 0, "restarted open not counted");
+    enter("/etc/shadow", 0, 1, TRACE_OPEN_KIND_OPENAT);
+    trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+    EXPECT(trace_events.n == 2 && trace_events.ret[1] == 5 && (trace_events.flags[1] & TRACE_EVT_OPEN_RESULT), "restarted open lost its real result");
+    EXPECT(!(trace_events.flags[1] & TRACE_EVT_PATH_LATE), "the open that entered again was marked late");
+  }
+  /* The path decides the route at a restart exit too. */
   setup(1);
+  ctl0.attached = 1; ctl0.open_names = 1;
+  names[0] = name_hash("shadow"); nnames = 1;
   enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
   page_mapped = 1;
   trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
-  EXPECT(exported() == 0 && pending_count() == 0 && open_stats[TRACE_OPEN_NO_RESTART] == 1, "restarted open that waited for its path was exported or not counted");
-  enter("/etc/shadow", 0, 1, TRACE_OPEN_KIND_OPENAT);
-  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
-  EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/shadow") == 0 && trace_events.ret[0] == 5, "restarted open lost its path");
-  EXPECT(!(trace_events.flags[0] & TRACE_EVT_PATH_LATE), "the open that entered again was marked late");
+  EXPECT(trace_priority_events.n == 1 && trace_events.n == 0 && strcmp(trace_priority_events.name[0], "/etc/shadow") == 0, "restarted candidate not on the priority ring");
+  EXPECT(!(trace_priority_events.flags[0] & TRACE_EVT_OPEN_RESULT) && open_stats[TRACE_OPEN_NO_RESTART] == 1, "restarted candidate claims a result or is not counted");
+  setup(1);
+  kernel_kill_min = SEV_HIGH;
+  enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
+  page_mapped = 1;
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
+  EXPECT(enforce_calls == 1 && trace_events.n == 1 && trace_events.act[0] == TRACE_ACTION_KILL, "kernel Kill missed the path at a restart exit");
+  EXPECT(!(trace_events.flags[0] & TRACE_EVT_OPEN_RESULT), "restarted Kill open claims a result");
+  /* A path that stays unreadable leaves empty and marked. */
+  setup(1);
+  enter("/etc/shadow", 0, 0, TRACE_OPEN_KIND_OPENAT);
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
+  EXPECT(trace_events.n == 1 && trace_events.name[0][0] == 0 && (trace_events.flags[0] & TRACE_EVT_PATH_LATE), "unreadable path at a restart exit not exported empty and marked");
 
   /* An open that waited for its path was never routed, so every way it leaves
    * answers to the trace config: a minimum severity above INFO and a mask
-   * without open events each keep it off the ring. */
+   * without open events each keep it off the ring. What is not exported is not
+   * counted either, so the counters hold only opens that left. */
   for (int config = 0; config < 2; config++) {
     for (int how = 0; how < 3; how++) {
       setup(1);
@@ -385,7 +415,7 @@ int main(void) {
       if (how == 2) trace_open_exit(TRACE_OPEN_KIND_OPENAT, -TRACE_ERESTART_FIRST);
       EXPECT(exported() == 0, "open that left without its path bypassed the trace config");
       EXPECT(pending_count() == 0, "open dropped by the trace config stayed pending");
-      EXPECT(open_stats[how == 0 ? TRACE_OPEN_NO_NEXT : how == 1 ? TRACE_OPEN_NO_EXIT : TRACE_OPEN_NO_RESTART] == 1, "open dropped by the trace config not counted");
+      EXPECT(open_stats[TRACE_OPEN_NO_NEXT] + open_stats[TRACE_OPEN_NO_EXIT] + open_stats[TRACE_OPEN_NO_RESTART] + open_stats[TRACE_OPEN_RESULT] == 0, "open dropped by the trace config was counted");
     }
   }
   printf("ok\n");
