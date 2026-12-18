@@ -198,7 +198,7 @@ func (e *ContainerEnricher) rescanFor(cgroupID uint64) *ContainerInfo {
 		if len(e.unmatched) >= maxUnmatchedCgroups {
 			clear(e.unmatched)
 		}
-		e.unmatched[cgroupID] = struct{}{}
+		e.unmatched[cgroupID] = time.Now()
 	}
 	return info
 }

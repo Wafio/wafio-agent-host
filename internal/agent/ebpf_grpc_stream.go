@@ -279,9 +279,22 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	defer forward.close()
 
 	pc, eMgr, tMgr := streamCollectors()
+	// The hook comes off before carryOver: a decision after it would leave
+	// hits that no stream reports.
+	defer func() {
+		if tMgr != nil {
+			tMgr.SetTraceAdmit(nil)
+		}
+		forward.carryOver()
+	}()
 	enrichmentCtx, enrichmentCancel := context.WithCancel(ctx)
 	defer enrichmentCancel()
 	pc.startEnrichment(enrichmentCtx)
+	if tMgr != nil {
+		// Decide trace events before they are queued while the queue is long;
+		// undone with the stream, so the events of a gap wait undecided.
+		tMgr.SetTraceAdmit(pc.admitTrace(forward))
+	}
 
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()

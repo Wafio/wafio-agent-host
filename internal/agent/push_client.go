@@ -85,9 +85,10 @@ type PushPayload struct {
 	// traceUnencoded: drained trace events that failed to encode (already
 	// counted as delivery loss), so fullBatch still sees a full drain.
 	traceUnencoded int
-	// traceFiltered: drained trace events the forwarding filter kept back
-	// because ingest would discard them (not loss), so
-	// fullBatch still sees a full drain.
+	// traceFiltered: trace events the forwarding filter kept back at the
+	// drain because ingest would discard them (not loss), so fullBatch still
+	// sees a full drain. The events it holds back before they are queued
+	// (admitTrace) never reach a batch and are not counted here.
 	traceFiltered int
 
 	BatchID               string            `json:"batch_id,omitempty"`
@@ -248,6 +249,19 @@ func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilt
 	return true
 }
 
+// addQueuedTrace adds one drained trace event to the batch. An event that
+// carries its JSON was decided before it was queued (admitTrace) and goes as
+// it is; any other takes the drain-time path, addTraceEvent. false: as
+// addTraceEvent.
+func (p *PushPayload) addQueuedTrace(q *wafebpf.QueuedTraceEvent, fwd *traceForwardFilter) bool {
+	if q.Encoded == nil {
+		return p.addTraceEvent(&q.Event, fwd)
+	}
+	p.TraceEvents = append(p.TraceEvents, q.Encoded)
+	p.traceByClass[q.Class]++
+	return true
+}
+
 // collectFastBatch fills a fast batch. fwd is the gRPC stream's trace
 // forwarding filter; nil (HTTP push) sends every event and
 // no report.
@@ -273,16 +287,16 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	}
 
 	if pc.traceMgr != nil {
-		tevts := pc.traceMgr.DrainRecentTraceEvents(fastBatchLimit)
+		tevts := pc.traceMgr.DrainTraceBatch(fastBatchLimit)
 		if len(tevts) > 0 {
 			for i := range tevts {
-				if pc.containerEnricher != nil {
-					pc.enrichTraceEvent(&tevts[i])
+				if tevts[i].Encoded == nil && pc.containerEnricher != nil {
+					pc.enrichTraceEvent(&tevts[i].Event)
 				}
-				if !payload.addTraceEvent(&tevts[i], fwd) {
+				if !payload.addQueuedTrace(&tevts[i], fwd) {
 					// Drained but never sent: count it as delivery loss.
 					var lost [3]int
-					lost[wafebpf.QueuedTraceClass(&tevts[i])]++
+					lost[tevts[i].Class]++
 					pc.traceMgr.NoteDeliveryLoss(lost)
 				}
 			}
@@ -458,6 +472,33 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 	pc.httpAccepted.Add(1)
 }
 
+// admitTrace is the stream's TraceAdmit hook: with a filter in force it
+// enriches, encodes and decides a trace event before the event is queued, so
+// outside a pause an event the filter keeps back takes no queue slot and no
+// place in the 500 events of a batch. The trace manager asks it while the
+// queue is long and no pause runs.
+// The hits and counts go through fwd.drop as they do at the drain. It leaves
+// the event to the drain when there is no filter, when the event does not
+// encode, and when the enricher cannot yet say whether a container owns the
+// event's cgroup: a container's first events are recorded before the runtime
+// reports the container, and the filter must see them with their container
+// fields.
+func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
+	return func(evt wafebpf.TraceEvent) ([]byte, bool) {
+		if !fwd.filtering() || !pc.enrichTraceCached(&evt) {
+			return nil, false
+		}
+		b, err := json.Marshal(&evt)
+		if err != nil {
+			return nil, false
+		}
+		if fwd.drop(b) {
+			return nil, true
+		}
+		return b, false
+	}
+}
+
 // enrichTraceEvent adds container metadata to a trace event using the
 // ContainerEnricher's cgroup_id → container lookup. If the event doesn't
 // match a running container, the event is left unchanged.
@@ -465,7 +506,26 @@ func (pc *PushClient) enrichTraceEvent(e *wafebpf.TraceEvent) {
 	if pc.containerEnricher == nil || e.CgroupID == 0 {
 		return
 	}
-	info := pc.containerEnricher.Enrich(e.CgroupID)
+	pc.addContainerInfo(e, pc.containerEnricher.Enrich(e.CgroupID))
+}
+
+// enrichTraceCached is enrichTraceEvent from the enricher's maps alone, with
+// no cgroup walk. false: the enricher cannot yet say whether a container owns
+// the event's cgroup, and the event is left unchanged.
+func (pc *PushClient) enrichTraceCached(e *wafebpf.TraceEvent) bool {
+	if pc.containerEnricher == nil || e.CgroupID == 0 {
+		return true
+	}
+	info, known := pc.containerEnricher.EnrichCached(e.CgroupID)
+	if known {
+		pc.addContainerInfo(e, info)
+	}
+	return known
+}
+
+// addContainerInfo copies a container's metadata, and the pod context the k8s
+// watcher holds for it, into e; nil info leaves e unchanged.
+func (pc *PushClient) addContainerInfo(e *wafebpf.TraceEvent, info *ContainerInfo) {
 	if info == nil {
 		return
 	}

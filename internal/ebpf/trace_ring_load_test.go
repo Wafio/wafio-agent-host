@@ -2,10 +2,15 @@ package ebpf
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // Shared trace ring load model (report-only; asserts only the shed
@@ -16,8 +21,9 @@ import (
 //
 // TestTraceRingBurstLoad measures the reader's per-event cost on this machine
 // (the same pipeline as ringbufLoop: decodeTraceRecord, PolicyEngine.Evaluate,
-// traceEventStore.record), then replays a burst against the ring model with
-// and without shedding. Environment:
+// traceEventStore.record), with and without the TraceAdmit hook the agent sets
+// while a forwarding filter is in force, then replays a burst against the ring
+// model with and without shedding. Environment:
 //
 //	WAFIO_TRACE_LOAD_COST_NS  per-event reader cost to model instead of the
 //	                          measured one (e.g. 75000: a slow reader on a
@@ -107,8 +113,39 @@ func simulateTraceRing(rate float64, burst time.Duration, cost time.Duration, sh
 	return r
 }
 
-// measureReaderCost runs the reader pipeline over n openat records.
-func measureReaderCost(n int) time.Duration {
+// loadAdmit is a TraceAdmit hook with the work of the agent's: a container
+// lookup, JSON encoding and the control plane's forwarding filter, which holds
+// back the events that read under /usr/share/ (7 of 10 in measureReaderCost).
+func loadAdmit(tb testing.TB) TraceAdmit {
+	tb.Helper()
+	msg, _ := tracefilter.BuildTraceForwardFilter([]tracefilter.DetectionRule{{
+		ID: "tag-share", Enabled: true, Action: tracefilter.RuleActionTag,
+		Conditions: []tracefilter.RuleCondition{{Field: "filename", Op: "starts_with", Value: "/usr/share/"}},
+	}}, nil)
+	filter, _, err := tracefilter.ParseTraceForwardFilter(msg)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	var mu sync.RWMutex
+	containers := map[uint64]string{1: "web", 2: "db"}
+	return func(evt TraceEvent) ([]byte, bool) {
+		mu.RLock()
+		_ = containers[evt.CgroupID]
+		mu.RUnlock()
+		b, err := json.Marshal(&evt)
+		if err != nil {
+			return nil, false
+		}
+		if v, _ := filter.Decide(b); v != tracefilter.TraceForwardSend {
+			return nil, true
+		}
+		return b, false
+	}
+}
+
+// openatRecord is the raw ring record of an openat of file; the file name sits
+// in raw[96:352].
+func openatRecord(file string) []byte {
 	raw := make([]byte, TraceEventSizeWithIdentity)
 	binary.LittleEndian.PutUint64(raw[0:8], 123456789)
 	binary.LittleEndian.PutUint32(raw[16:20], 4242)
@@ -116,15 +153,28 @@ func measureReaderCost(n int) time.Duration {
 	binary.LittleEndian.PutUint32(raw[36:40], TraceOpen)
 	binary.LittleEndian.PutUint32(raw[56:60], 0xffffff9c)
 	copy(raw[80:96], "packagekitd")
-	copy(raw[96:352], "/usr/share/locale/en_US/LC_MESSAGES/libc.mo")
+	copy(raw[96:352], file)
 	copy(raw[1376:1392], "systemd")
+	return raw
+}
+
+// measureReaderCost runs the reader pipeline over n openat records; admit
+// (nil: none) is asked about every event, as it is while the queue is long.
+func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
+	raw := openatRecord("")
+	files := [2]string{"/usr/share/locale/en_US/LC_MESSAGES/libc.mo", "/tmp/upload/x.php"}
 	pe := NewPolicyEngine()
 	_, _ = pe.AddPolicy(EnforcementPolicy{Name: "shadow", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: "/etc/shadow"})
 	st := newTraceEventStore(5000, 1000, 8192)
+	st.setAdmit(admit)
 	start := time.Now()
 	for i := 0; i < n; i++ {
 		if i%2000 == 0 {
 			st.push.drain(1000)
+		}
+		if i%10 == 0 || i%10 == 7 {
+			clear(raw[96:352])
+			copy(raw[96:352], files[i%10/7])
 		}
 		evt, err := decodeTraceRecord(raw, time.Second, "agent")
 		if err != nil {
@@ -148,8 +198,10 @@ func TestTraceRingBurstLoad(t *testing.T) {
 	if testing.Short() {
 		n = 2000
 	}
-	cost := measureReaderCost(n)
+	cost := measureReaderCost(t, n, nil)
+	hookCost := measureReaderCost(t, n, loadAdmit(t))
 	if v := envFloat("WAFIO_TRACE_LOAD_COST_NS", 0); v > 0 {
+		hookCost = time.Duration(float64(hookCost) * v / float64(cost))
 		cost = time.Duration(v)
 	}
 	share := envFloat("WAFIO_TRACE_LOAD_SHARE", 0.4)
@@ -157,20 +209,23 @@ func TestTraceRingBurstLoad(t *testing.T) {
 	burst := 10 * time.Second
 	t.Logf("reader cost %v/event, share %.2f → %.0f events/s; burst %.0f events/s for %v; ring %d records",
 		cost, share, share/cost.Seconds(), rate, burst, traceRingRecords)
+	t.Logf("with the admit hook asked about every event (queue at %d or more): %v/event → %.0f events/s",
+		traceAdmitBacklog, hookCost, share/hookCost.Seconds())
 	off := simulateTraceRing(rate, burst, cost, share, false)
 	on := simulateTraceRing(rate, burst, cost, share, true)
+	hooked := simulateTraceRing(rate, burst, hookCost, share, true)
 	for _, c := range []struct {
 		name string
 		r    loadResult
-	}{{"no shed", off}, {"shed", on}} {
-		t.Logf("%-8s produced=%d delivered=%d dropped=%d dropped_medium_up=%d shed=%d",
+	}{{"no shed", off}, {"shed", on}, {"hook+shed", hooked}} {
+		t.Logf("%-9s produced=%d delivered=%d dropped=%d dropped_medium_up=%d shed=%d",
 			c.name, c.r.produced, c.r.delivered, c.r.dropped, c.r.droppedMediumUp, c.r.shed)
 	}
 	if on.droppedMediumUp > off.droppedMediumUp {
 		t.Fatalf("shedding lost more MEDIUM+ events (%d) than none (%d)", on.droppedMediumUp, off.droppedMediumUp)
 	}
-	if on.produced != on.delivered+on.dropped+on.shed || off.produced != off.delivered+off.dropped {
-		t.Fatalf("model does not account for every event: %+v %+v", on, off)
+	if on.produced != on.delivered+on.dropped+on.shed || off.produced != off.delivered+off.dropped || hooked.produced != hooked.delivered+hooked.dropped+hooked.shed {
+		t.Fatalf("model does not account for every event: %+v %+v %+v", on, off, hooked)
 	}
 }
 
@@ -184,5 +239,57 @@ func TestTraceRingShedKeepsMediumUp(t *testing.T) {
 	}
 	if r.shed == 0 {
 		t.Fatalf("nothing shed under a flood: %+v", r)
+	}
+}
+
+// openatEvent decodes one openat record of file, as the ring reader does, and
+// gives it severity sev. Ingest stores a file event from MEDIUM up, so the
+// forwarding filter keeps a MEDIUM one and holds back an INFO one.
+func openatEvent(tb testing.TB, file string, sev uint32) TraceEvent {
+	tb.Helper()
+	evt, err := decodeTraceRecord(openatRecord(file), time.Second, "agent")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	evt.Severity = sev
+	return evt
+}
+
+// BenchmarkTraceReaderFlood records 50,000 events a second against a drain
+// that takes 8,000 (500 events for every 3,125 recorded), so the queue stays
+// long and overflows. With "kept" the filter keeps every event, as it does the
+// sendto events of a packet generator; with "held" it holds back 7 of 10.
+// hook-calls/event is the share of events the store asked the hook about.
+func BenchmarkTraceReaderFlood(b *testing.B) {
+	evts := [2]TraceEvent{
+		openatEvent(b, "/usr/share/locale/en_US/LC_MESSAGES/libc.mo", SevInfo),
+		openatEvent(b, "/tmp/upload/x.php", SevMedium),
+	}
+	for _, c := range []struct {
+		name string
+		held int // of every 10 events
+	}{{"kept", 0}, {"held", 7}} {
+		b.Run(c.name, func(b *testing.B) {
+			hook := loadAdmit(b)
+			var calls atomic.Int64
+			st := newTraceEventStore(5000, 1000, tracePushQueueCap)
+			st.admitBacklog = traceAdmitBacklog
+			st.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+				calls.Add(1)
+				return hook(evt)
+			})
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				evt := evts[1]
+				if i%10 < c.held {
+					evt = evts[0]
+				}
+				st.record(evt, "file")
+				if i%3125 == 3124 {
+					st.push.drainQueued(500)
+				}
+			}
+			b.ReportMetric(float64(calls.Load())/float64(b.N), "hook-calls/event")
+		})
 	}
 }

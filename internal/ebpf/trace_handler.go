@@ -86,13 +86,7 @@ func (h *TraceFastHTTPHandler) getEvents(ctx *fasthttp.RequestCtx) {
 	limit := traceQueryInt(ctx, "limit", 200)
 	minSev := traceQuerySeverity(ctx, "min_severity")
 
-	var events []TraceEvent
-	if minSev > 0 {
-		events = h.Trace.FilterRecentEvents("", minSev, limit)
-	} else {
-		events = h.Trace.DrainRecentTraceEvents(limit)
-	}
-
+	events := h.Trace.FilterRecentEvents("", minSev, limit)
 	if events == nil {
 		events = []TraceEvent{}
 	}
