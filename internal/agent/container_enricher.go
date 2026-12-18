@@ -49,11 +49,11 @@ type ContainerEnricher struct {
 	refreshInterval time.Duration
 	available       bool
 
-	// Cgroup ancestry. byRoot: CgroupRoot → container; unmatched:
-	// IDs a rescan found outside every container. cgroupFS is the cgroup2
-	// mount; walkHook (tests) observes rescans.
+	// Cgroup ancestry. byRoot: CgroupRoot → container; unmatched: IDs a
+	// rescan found outside every container, with the time it did. cgroupFS
+	// is the cgroup2 mount; walkHook (tests) observes rescans.
 	byRoot            map[string]*ContainerInfo
-	unmatched         map[uint64]struct{}
+	unmatched         map[uint64]time.Time
 	cgroupFS          string
 	rescanMu          sync.Mutex // serializes rescans; owns lastRescan
 	lastRescan        time.Time
@@ -90,7 +90,7 @@ func NewContainerEnricher() *ContainerEnricher {
 		byCgroupID:        make(map[uint64]*ContainerInfo),
 		byShortID:         make(map[string]*ContainerInfo),
 		byRoot:            make(map[string]*ContainerInfo),
-		unmatched:         make(map[uint64]struct{}),
+		unmatched:         make(map[uint64]time.Time),
 		cgroupFS:          cgroup2FS(),
 		minRescanInterval: defaultMinRescanInterval,
 		refreshInterval:   containerReconcileTTL,
@@ -357,7 +357,10 @@ func (e *ContainerEnricher) Enrich(cgroupID uint64) *ContainerInfo {
 // cgroup tree, so it is cheap enough for the ring readers. known is false when
 // the enricher cannot say yet whether a container owns cgroupID: the ID is new
 // to it, or no container is known to run and one may start any moment. Only
-// Enrich settles that, and info is nil then.
+// Enrich settles that, and info is nil then. A rescan can run before the
+// runtime reports a container that has just started, and upsertContainer
+// clears its mark: until the mark is older than minRescanInterval it does not
+// count as an answer.
 func (e *ContainerEnricher) EnrichCached(cgroupID uint64) (info *ContainerInfo, known bool) {
 	if cgroupID == 0 {
 		return nil, true
@@ -368,8 +371,8 @@ func (e *ContainerEnricher) EnrichCached(cgroupID uint64) (info *ContainerInfo, 
 		return nil, true
 	}
 	info = e.byCgroupID[cgroupID]
-	_, unmatched := e.unmatched[cgroupID]
-	return info, info != nil || unmatched
+	at, unmatched := e.unmatched[cgroupID]
+	return info, info != nil || (unmatched && time.Since(at) >= e.minRescanInterval)
 }
 
 // Available reports whether Docker/containerd was detected on this host.
@@ -428,7 +431,7 @@ func (e *ContainerEnricher) applySnapshot(containers []*ContainerInfo) {
 	e.byCgroupID = newByCgroup
 	e.byShortID = newByShortID
 	e.byRoot = newByRoot
-	e.unmatched = make(map[uint64]struct{})
+	e.unmatched = make(map[uint64]time.Time)
 	e.available = true
 	e.mu.Unlock()
 }

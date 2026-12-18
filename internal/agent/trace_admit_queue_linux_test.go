@@ -57,7 +57,7 @@ func admitEnricher(t *testing.T) *ContainerEnricher {
 	e.cgroupFS = t.TempDir()
 	e.applySnapshot([]*ContainerInfo{admitContainer(admitContainerCgroup, testContainerID)})
 	e.mu.Lock()
-	e.unmatched[admitHostCgroup] = struct{}{}
+	e.unmatched[admitHostCgroup] = time.Now().Add(-time.Minute)
 	e.mu.Unlock()
 	return e
 }
@@ -126,35 +126,45 @@ func TestAdmitTraceLeavesUnplacedCgroupsToTheDrain(t *testing.T) {
 // A container's first events are recorded before the runtime reports the
 // container. The hook leaves them to the drain, which enriches them once the
 // enricher knows the container: they go out with their container fields and
-// the filter sees them.
+// the filter sees them. A rescan can have marked the cgroup as outside every
+// container just before: a mark that new is no answer yet.
 func TestFirstEventsOfANewContainerKeepTheirContainerFields(t *testing.T) {
-	f := newTraceForwardFilter()
-	defer f.close()
-	f.handle(admitContainerFilter(t))
-	tm := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
-	pc := NewPushClient("", "", nil, tm)
-	pc.containerEnricher = admitEnricher(t)
-	tm.SetTraceAdmit(pc.admitTrace(f))
+	for name, marked := range map[string]bool{"cgroup not seen yet": false, "cgroup just marked as no container's": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newTraceForwardFilter()
+			defer f.close()
+			f.handle(admitContainerFilter(t))
+			tm := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+			pc := NewPushClient("", "", nil, tm)
+			pc.containerEnricher = admitEnricher(t)
+			tm.SetTraceAdmit(pc.admitTrace(f))
 
-	for i := range admitTestBacklog {
-		tm.RecordEvent(wafebpf.TraceEvent{TID: uint32(i), EventName: "openat", Category: "file", CgroupID: admitHostCgroup})
-	}
-	tm.RecordEvent(wafebpf.TraceEvent{TID: 9000, EventName: "openat", Category: "file", Comm: "sh", Filename: "/etc/hosts", CgroupID: admitLateCgroup})
-	if n := tm.QueuedEvents(); n != admitTestBacklog+1 {
-		t.Fatalf("queue holds %d events, want all %d: the new cgroup is not placed yet", n, admitTestBacklog+1)
-	}
+			for i := range admitTestBacklog {
+				tm.RecordEvent(wafebpf.TraceEvent{TID: uint32(i), EventName: "openat", Category: "file", CgroupID: admitHostCgroup})
+			}
+			if marked {
+				pc.containerEnricher.mu.Lock()
+				pc.containerEnricher.unmatched[admitLateCgroup] = time.Now()
+				pc.containerEnricher.mu.Unlock()
+			}
+			tm.RecordEvent(wafebpf.TraceEvent{TID: 9000, EventName: "openat", Category: "file", Comm: "sh", Filename: "/etc/hosts", CgroupID: admitLateCgroup})
+			if n := tm.QueuedEvents(); n != admitTestBacklog+1 {
+				t.Fatalf("queue holds %d events, want all %d: the new cgroup is not placed yet", n, admitTestBacklog+1)
+			}
 
-	// The runtime reports the container after its first event.
-	pc.containerEnricher.upsertContainer(admitContainer(admitLateCgroup, "aaaaaaaaaaaabbbbbbbbbbbbccccccccccccddddddddddddeeeeeeeeeeeeffff"))
+			// The runtime reports the container after its first event.
+			pc.containerEnricher.upsertContainer(admitContainer(admitLateCgroup, "aaaaaaaaaaaabbbbbbbbbbbbccccccccccccddddddddddddeeeeeeeeeeeeffff"))
 
-	var sent []json.RawMessage
-	for range 2 {
-		p := &PushPayload{}
-		pc.collectFastBatch(p, false, f)
-		sent = append(sent, p.TraceEvents...)
-	}
-	if len(sent) != 1 || !bytes.Contains(sent[0], []byte(`"tid":9000`)) || !bytes.Contains(sent[0], []byte(`"container_image":"evil:latest"`)) {
-		t.Fatalf("sent %s, want the first event of the new container with its container fields", sent)
+			var sent []json.RawMessage
+			for range 2 {
+				p := &PushPayload{}
+				pc.collectFastBatch(p, false, f)
+				sent = append(sent, p.TraceEvents...)
+			}
+			if len(sent) != 1 || !bytes.Contains(sent[0], []byte(`"tid":9000`)) || !bytes.Contains(sent[0], []byte(`"container_image":"evil:latest"`)) {
+				t.Fatalf("sent %s, want the first event of the new container with its container fields", sent)
+			}
+		})
 	}
 }
 
