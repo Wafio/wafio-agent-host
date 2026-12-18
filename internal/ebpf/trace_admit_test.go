@@ -83,6 +83,36 @@ func TestTraceAdmitUndecidedEventsKeepTheDrainPath(t *testing.T) {
 	}
 }
 
+// The queue is bounded by events, so it keeps no more than TraceAdmitMaxEncoded
+// bytes of JSON for an event: a longer one queues undecided and the drain
+// decides it. An event of exactly that length, and an event the hook holds
+// back, are not affected.
+func TestTraceAdmitLongJSONQueuesUndecided(t *testing.T) {
+	s := newTraceEventStore(10, 10, 10)
+	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+		switch evt.TID {
+		case 1:
+			return bytes.Repeat([]byte("x"), TraceAdmitMaxEncoded), false
+		case 2:
+			return bytes.Repeat([]byte("x"), TraceAdmitMaxEncoded+1), false
+		}
+		return nil, true
+	})
+	for tid := uint32(1); tid <= 3; tid++ {
+		s.record(TraceEvent{TID: tid, Category: "file", Filename: "/etc/hosts"}, "file")
+	}
+	items := s.push.drainQueued(0)
+	if len(items) != 2 {
+		t.Fatalf("queue holds %d events, want 2: the held one is not queued", len(items))
+	}
+	if len(items[0].Encoded) != TraceAdmitMaxEncoded || items[0].Event.TID != 0 {
+		t.Fatalf("event at the limit: %d bytes, tid %d, want its bytes and an empty event", len(items[0].Encoded), items[0].Event.TID)
+	}
+	if items[1].Encoded != nil || items[1].Event.TID != 2 || items[1].Event.Filename != "/etc/hosts" {
+		t.Fatalf("event over the limit: %+v, want the event itself with no bytes", items[1])
+	}
+}
+
 // The hook runs outside the store's lock: it can read the query rings the
 // local API reads, and a slow hook does not block a reader.
 func TestTraceAdmitRunsOutsideTheStoreLock(t *testing.T) {

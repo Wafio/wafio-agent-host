@@ -33,13 +33,16 @@ import (
 // of reads of commonly read sensitive files (/etc/passwd, nsswitch.conf)
 // cannot push out an exec, a setuid or an enforced event.
 
-// tracePushQueueCap bounds the push queue (all classes together). A queued
-// event takes a 528-byte slot plus its strings, or plus its JSON when TraceAdmit
-// encoded it (the strings are then not kept): 525 bytes for a plain file event,
-// 717 with container fields. A full queue of such events holds ±17 MiB of
-// slots and 16 to 22 MiB of JSON. The buffers grow only while a burst outruns
-// the telemetry loop (at most ±32 MiB of slots in a long mixed burst) and are
-// released once a class drains empty.
+// tracePushQueueCap bounds the push queue (all classes together) by event
+// count, not bytes. A queued event takes a 528-byte slot plus its strings, or
+// plus its JSON when TraceAdmit decided it (the strings are then not kept):
+// 525 bytes for a plain file event, 717 with container fields, at most
+// TraceAdmitMaxEncoded (2 KiB). A full queue of decided events holds at most
+// 32,768 x (528 B + 2 KiB), about 80 MiB. An event queued undecided keeps its
+// strings: a file event with a long working directory path takes about 9 KiB,
+// so the count alone lets a full queue of them hold about 290 MiB. The slot
+// buffers grow only while a burst outruns the telemetry loop and are released
+// once a class drains empty.
 const tracePushQueueCap = 32768
 
 // tracePushInitialCap is the first allocation of each class; a class grows
@@ -146,6 +149,9 @@ type tracePushQueue struct {
 	lost  [traceClassCount]uint64
 	// urgent counts the queued events traceEventUrgent marks.
 	urgent int
+	// depth is total() for readers that must not take mu: the ring reader
+	// asks the queue's depth for every event it records. Written under mu.
+	depth atomic.Int64
 	// keep: the shed-exemption names in force (shedKeepNames of the
 	// current policies; traceKeepBuiltin until the first policy sync).
 	keep atomic.Pointer[map[string]uint8]
@@ -219,6 +225,7 @@ func (q *tracePushQueue) pushEncoded(evt TraceEvent, encoded []byte) {
 		q.urgent++
 	}
 	q.rings[class].push(item, q.max)
+	q.depth.Store(int64(q.total()))
 }
 
 // drain removes and returns at most limit events (limit <= 0: all), oldest
@@ -263,6 +270,7 @@ func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 		}
 		out = append(out, QueuedTraceEvent{Class: item.evt.QueuedClass, Event: item.evt, Encoded: item.encoded})
 	}
+	q.depth.Store(int64(q.total()))
 	return out
 }
 
@@ -273,12 +281,8 @@ func (q *tracePushQueue) hasUrgent() bool {
 	return q.urgent > 0
 }
 
-// len returns the current queue depth.
-func (q *tracePushQueue) len() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.total()
-}
+// len returns the current queue depth, without taking the queue's lock.
+func (q *tracePushQueue) len() int { return int(q.depth.Load()) }
 
 // dropped returns the events dropped since start, by class.
 func (q *tracePushQueue) dropped() [traceClassCount]uint64 {

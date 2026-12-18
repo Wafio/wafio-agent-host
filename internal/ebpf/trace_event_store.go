@@ -95,10 +95,21 @@ var traceCategories = [...]string{"process", "file", "network", "security"}
 // the agent will not send the event (the query rings still get it). Otherwise
 // encoded is the JSON to send, or nil when the hook leaves the decision to
 // the drain, as it does when the agent holds no forwarding filter or cannot
-// tell yet which container the event belongs to. It runs on the goroutine
-// that records the event, outside the store's lock, and only while the queue
-// holds traceAdmitBacklog events or more.
+// tell yet which container the event belongs to. The store treats JSON longer
+// than TraceAdmitMaxEncoded as nil. It runs on the goroutine that records the
+// event, outside the store's lock, and only while the queue holds
+// traceAdmitBacklog events or more.
 type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
+
+// TraceAdmitMaxEncoded is the longest JSON the push queue keeps for an event
+// the hook decided to send. The queue is bounded by events, not bytes, and
+// the JSON of an event grows with strings its user controls: encoding/json
+// writes each <, > and & as 6 bytes, and so a control byte or an invalid
+// UTF-8 byte. A longer event queues undecided, as with no hook: the drain
+// encodes it for a moment and decides it again, which for an event the hook
+// kept is a send. 2 KiB holds a plain exec event with its full 1 KiB of
+// arguments.
+const TraceAdmitMaxEncoded = 2 << 10
 
 // traceAdmitBacklog is the queue depth from which the store asks the
 // TraceAdmit hook: one telemetry batch, the fastBatchLimit of the agent
@@ -143,15 +154,19 @@ func (s *traceEventStore) setAdmit(fn TraceAdmit) {
 	s.admitMu.Unlock()
 }
 
-// decide asks the hook about evt; with no hook, or while the queue is short,
-// it leaves the decision to the drain.
+// decide asks the hook about evt; with no hook, while the queue is short, or
+// for JSON over TraceAdmitMaxEncoded, it leaves the decision to the drain.
 func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 	s.admitMu.RLock()
 	defer s.admitMu.RUnlock()
 	if s.admit == nil || (s.admitBacklog > 0 && s.push.len() < s.admitBacklog) {
 		return nil, false
 	}
-	return s.admit(evt)
+	encoded, hold = s.admit(evt)
+	if len(encoded) > TraceAdmitMaxEncoded {
+		return nil, hold
+	}
+	return encoded, hold
 }
 
 // record stores evt in the recent ring, the push queue unless the admit hook
