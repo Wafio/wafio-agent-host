@@ -4,7 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SizingError {
-    #[error("map scale {0:?} is not \"auto\" or a number above 0 and at most 1")]
+    /// Holds the refused setting; the caller names it in its message.
+    #[error("want auto or a number above 0 and at most 1")]
     Scale(String),
 }
 
