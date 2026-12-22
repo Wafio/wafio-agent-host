@@ -1,0 +1,52 @@
+[
+ {
+  "name": "waits inside the interval",
+  "input": {
+   "since_last_ms": 999,
+   "backlog": false,
+   "urgent": false,
+   "full": false
+  },
+  "expected": false
+ },
+ {
+  "name": "due after the interval",
+  "input": {
+   "since_last_ms": 1000,
+   "backlog": false,
+   "urgent": false,
+   "full": false
+  },
+  "expected": true
+ },
+ {
+  "name": "backlog goes at once",
+  "input": {
+   "since_last_ms": 0,
+   "backlog": true,
+   "urgent": false,
+   "full": false
+  },
+  "expected": true
+ },
+ {
+  "name": "urgent event goes at once",
+  "input": {
+   "since_last_ms": 0,
+   "backlog": false,
+   "urgent": true,
+   "full": false
+  },
+  "expected": true
+ },
+ {
+  "name": "full batch goes at once",
+  "input": {
+   "since_last_ms": 0,
+   "backlog": false,
+   "urgent": false,
+   "full": true
+  },
+  "expected": true
+ }
+]

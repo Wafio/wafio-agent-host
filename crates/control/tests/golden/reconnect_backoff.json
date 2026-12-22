@@ -1,0 +1,92 @@
+[
+ {
+  "name": "doubles to the cap",
+  "input": {
+   "lived_ms": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "expected": {
+   "wait_ms": [
+    1000,
+    2000,
+    4000,
+    8000,
+    16000,
+    30000,
+    30000,
+    30000
+   ]
+  }
+ },
+ {
+  "name": "a stream up for a minute starts again",
+  "input": {
+   "lived_ms": [
+    0,
+    0,
+    0,
+    60000,
+    0
+   ]
+  },
+  "expected": {
+   "wait_ms": [
+    1000,
+    2000,
+    4000,
+    1000,
+    2000
+   ]
+  }
+ },
+ {
+  "name": "just under a minute keeps doubling",
+  "input": {
+   "lived_ms": [
+    0,
+    0,
+    59999
+   ]
+  },
+  "expected": {
+   "wait_ms": [
+    1000,
+    2000,
+    4000
+   ]
+  }
+ },
+ {
+  "name": "a healthy first stream",
+  "input": {
+   "lived_ms": [
+    600000,
+    0
+   ]
+  },
+  "expected": {
+   "wait_ms": [
+    1000,
+    2000
+   ]
+  }
+ },
+ {
+  "name": "jitter bounds",
+  "input": {
+   "wait_ms": 10000
+  },
+  "expected": {
+   "high_factor": 1.2,
+   "low_factor": 0.8
+  }
+ }
+]

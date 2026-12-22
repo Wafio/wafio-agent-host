@@ -1,0 +1,993 @@
+[
+ {
+  "name": "empty state",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {}
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "ingress deny without an SSH rule",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny",
+     "default_egress": "allow"
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "SSH_ALLOW_REQUIRED",
+   "refused": "ingress Deny All requires a non-expiring ingress ALLOW rule for the SSH port over TCP: add a permanent ingress ALLOW rule for 22/tcp that no other rule overrides",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "ingress deny with SSH allowed",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny",
+     "default_egress": "allow"
+    },
+    "port_policies": [
+     {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "ingress deny guards the detected SSH port",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     2222
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny",
+     "default_egress": "allow"
+    },
+    "port_policies": [
+     {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "SSH_ALLOW_REQUIRED",
+   "refused": "ingress Deny All requires a non-expiring ingress ALLOW rule for the SSH port over TCP: add a permanent ingress ALLOW rule for 2222/tcp that no other rule overrides",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "no detected SSH port assumes 22",
+  "input": {
+   "env": {
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny",
+     "default_egress": "allow"
+    },
+    "port_policies": [
+     {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": [
+    {
+     "code": "SSH_PORT_ASSUMED",
+     "message": "No sshd listener was detected on the host (socket-activated sshd, dropbear or a separate PID namespace), so the lockout check guards 22/tcp. Make sure your management port is allowed."
+    }
+   ]
+  }
+ },
+ {
+  "name": "ingress deny needs connection tracking",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny"
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "CONNTRACK_REQUIRED",
+   "refused": "connection tracking must be enabled before ingress Deny All; replies to connections this host opens would otherwise be dropped",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "egress deny warns about missing rules",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": [
+    {
+     "code": "EGRESS_CONTROL_PLANE_RULE_MISSING",
+     "message": "Egress Deny All has no permanent egress ALLOW rule for the control-plane port 9090/tcp. Current agents keep their own control-plane connection open; agents with older eBPF objects refuse this policy."
+    },
+    {
+     "code": "EGRESS_DNS_RULE_MISSING",
+     "message": "Egress Deny All has no permanent egress ALLOW rule for DNS (53/udp): name resolution, package updates and most outbound clients stop."
+    }
+   ]
+  }
+ },
+ {
+  "name": "egress deny needs DNS while the control plane is unpinned",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "control_plane_port": 8443,
+    "exemptions": true,
+    "control_plane_unpinned": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "CONTROL_PLANE_UNPINNED",
+   "refused": "egress Deny All without a DNS (53/udp) ALLOW rule needs the control-plane address pinned in the dataplane first; it is not yet",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "egress deny on an object without exemptions",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": false
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "FIREWALL_DATAPLANE_OUTDATED",
+   "refused": "the attached eBPF objects predate the reply and control-plane exemptions; egress Deny All and 0.0.0.0/0 or ::/0 blocklist entries need the current objects",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "a rule with port zero",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "port_policies": [
+     {
+      "port": 0,
+      "action": "allow"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "PORT_POLICY_INVALID",
+   "refused": "invalid port rule: port rule 0//: port must be 1-65535",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "a rule with an unknown action",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "port_policies": [
+     {
+      "port": 80,
+      "action": "reject"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "PORT_POLICY_INVALID",
+   "refused": "invalid port rule: port rule 80//: action \"reject\" is not allow, drop or log",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "an unknown geo mode",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "geo_mode": "deny"
+   }
+  },
+  "expected": {
+   "refused_code": "GEO_MODE_INVALID",
+   "refused": "geo mode must be \"block\" or \"allow\" (got \"deny\")",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "an invalid address",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "allowlist": [
+     {
+      "ip": "example.com"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "INVALID_IP",
+   "refused": "invalid IP list entry: invalid address \"example.com\"",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": [
+    {
+     "ip": "example.com",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "warnings": null
+  }
+ },
+ {
+  "name": "wildcard block without an allowlist",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "blocklist": [
+     {
+      "ip": "0.0.0.0/0"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "WILDCARD_BLOCK_NEEDS_ALLOWLIST",
+   "refused": "blocking every address of a family (0.0.0.0/0 or ::/0), or half of it or more, requires a non-expiring allowlist entry of the same family for management access: add a permanent IPv4 allowlist entry for your management network (every port, or scoped to SSH: 22/tcp)",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "egress block of everything needs connection tracking",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "egress_blocklist": [
+     {
+      "ip": "0.0.0.0/0"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "CONNTRACK_REQUIRED",
+   "refused": "connection tracking must be enabled before blocking 0.0.0.0/0 or ::/0; replies to connections this host opens would otherwise be dropped",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "warnings": null
+  }
+ },
+ {
+  "name": "egress block of everything on an object without exemptions",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": false
+   },
+   "state": {
+    "config": {
+     "global": {
+      "enable_conntrack": true
+     }
+    },
+    "egress_blocklist": [
+     {
+      "ip": "0.0.0.0/0"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "FIREWALL_DATAPLANE_OUTDATED",
+   "refused": "the attached eBPF objects predate the reply and control-plane exemptions; egress Deny All and 0.0.0.0/0 or ::/0 blocklist entries need the current objects",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": true,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": false,
+     "window_ms": 0,
+     "max_unique_ports": 0,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ },
+ {
+  "name": "port scopes are left out without support",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "allowlist": [
+     {
+      "ip": "192.0.2.1"
+     },
+     {
+      "ip": "192.0.2.2",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22
+       }
+      ]
+     }
+    ],
+    "allowlist_scoped": [
+     {
+      "ip": "192.0.2.3",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 8000,
+        "to": 8100
+       }
+      ]
+     },
+     {
+      "ip": "192.0.2.4"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 3,
+   "allowlist": [
+    {
+     "ip": "192.0.2.1",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "warnings": null
+  }
+ },
+ {
+  "name": "port scopes join the allowlist with support",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true,
+    "allowlist_ports_supported": true
+   },
+   "state": {
+    "allowlist": [
+     {
+      "ip": "192.0.2.1"
+     },
+     {
+      "ip": "192.0.2.2",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22
+       }
+      ]
+     }
+    ],
+    "allowlist_scoped": [
+     {
+      "ip": "192.0.2.3",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 8000,
+        "to": 8100
+       }
+      ]
+     },
+     {
+      "ip": "192.0.2.4"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 1,
+   "allowlist": [
+    {
+     "ip": "192.0.2.1",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    },
+    {
+     "ip": "192.0.2.2",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "192.0.2.3",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 8000,
+       "to": 8100
+      }
+     ]
+    }
+   ],
+   "warnings": null
+  }
+ },
+ {
+  "name": "a port-scan threshold above the limit is lowered",
+  "input": {
+   "env": {
+    "ssh_ports": [
+     22
+    ],
+    "exemptions": true
+   },
+   "state": {
+    "config": {
+     "port_scan": {
+      "enabled": true,
+      "window_ms": 60000,
+      "max_unique_ports": 1000,
+      "drop_on_detect": true
+     }
+    }
+   }
+  },
+  "expected": {
+   "refused_code": "",
+   "refused": "",
+   "allowlist_scoped_skipped": 0,
+   "allowlist": null,
+   "config": {
+    "global": {
+     "enabled": false,
+     "monitor_only": false,
+     "log_allowed": false,
+     "log_blocked": false,
+     "enable_conntrack": false,
+     "enable_synflood": false,
+     "enable_ratelimit": false,
+     "enable_geoblock": false,
+     "max_payload_bytes": 0
+    },
+    "rate": {
+     "window_ms": 0,
+     "max_pps": 0,
+     "max_bps": 0,
+     "max_syn_pps": 0,
+     "burst_pps": 0,
+     "burst_syn": 0,
+     "drop_on_limit": false,
+     "syn_pressure_pps": 0
+    },
+    "anomaly": {
+     "detect_xmas": false,
+     "detect_null": false,
+     "detect_fin_only": false,
+     "drop_on_detect": false
+    },
+    "port_scan": {
+     "enabled": true,
+     "window_ms": 60000,
+     "max_unique_ports": 32,
+     "drop_on_detect": false
+    }
+   },
+   "warnings": null
+  }
+ }
+]

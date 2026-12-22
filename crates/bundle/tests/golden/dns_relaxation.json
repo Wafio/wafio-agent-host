@@ -1,0 +1,131 @@
+[
+ {
+  "name": "egress deny gains DNS rules",
+  "input": {
+   "ebpf_state": "{\"port_policy_config\":{\"enabled\":true,\"default_ingress\":\"allow\",\"default_egress\":\"deny\"}}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "port_policies": [
+     {
+      "port": 53,
+      "proto": "udp",
+      "direction": "egress",
+      "action": "allow"
+     },
+     {
+      "port": 53,
+      "proto": "tcp",
+      "direction": "egress",
+      "action": "allow"
+     }
+    ],
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    }
+   },
+   "relaxed": true
+  }
+ },
+ {
+  "name": "the rules go after the saved ones and other keys stay",
+  "input": {
+   "ebpf_state": "{\"port_policy_config\":{\"enabled\":true,\"default_ingress\":\"allow\",\"default_egress\":\"deny\"},\"port_policies\":[{\"port\":53,\"proto\":\"udp\",\"direction\":\"egress\",\"action\":\"drop\"}],\"future_key\":{\"a\":1}}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "future_key": {
+     "a": 1
+    },
+    "port_policies": [
+     {
+      "port": 53,
+      "proto": "udp",
+      "direction": "egress",
+      "action": "drop"
+     },
+     {
+      "port": 53,
+      "proto": "udp",
+      "direction": "egress",
+      "action": "allow"
+     },
+     {
+      "port": 53,
+      "proto": "tcp",
+      "direction": "egress",
+      "action": "allow"
+     }
+    ],
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    }
+   },
+   "relaxed": true
+  }
+ },
+ {
+  "name": "port policy switched off",
+  "input": {
+   "ebpf_state": "{\"port_policy_config\":{\"enabled\":false,\"default_egress\":\"deny\"}}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "port_policy_config": {
+     "enabled": false,
+     "default_egress": "deny"
+    }
+   },
+   "relaxed": false
+  }
+ },
+ {
+  "name": "egress allowed",
+  "input": {
+   "ebpf_state": "{\"port_policy_config\":{\"enabled\":true,\"default_ingress\":\"deny\",\"default_egress\":\"allow\"}}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "deny",
+     "default_egress": "allow"
+    }
+   },
+   "relaxed": false
+  }
+ },
+ {
+  "name": "no port policy config",
+  "input": {
+   "ebpf_state": "{\"blocklist\":[]}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "blocklist": []
+   },
+   "relaxed": false
+  }
+ },
+ {
+  "name": "a state that does not decode",
+  "input": {
+   "ebpf_state": "{\"port_policy_config\":{\"enabled\":true,\"default_ingress\":\"allow\",\"default_egress\":\"deny\"},\"port_policies\":{}}"
+  },
+  "expected": {
+   "ebpf_state": {
+    "port_policy_config": {
+     "enabled": true,
+     "default_ingress": "allow",
+     "default_egress": "deny"
+    },
+    "port_policies": {}
+   },
+   "relaxed": false
+  }
+ }
+]

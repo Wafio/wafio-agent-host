@@ -1,0 +1,84 @@
+[
+ {
+  "name": "running containers",
+  "input": {
+   "/containers/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/json": {
+    "status": 200,
+    "body": "{\"Name\":\"/web\",\"Config\":{\"Image\":\"nginx:1.27\",\"Labels\":{\"io.kubernetes.pod.name\":\"web-1\",\"io.kubernetes.pod.namespace\":\"shop\"}},\"HostConfig\":{\"Privileged\":true},\"State\":{\"Pid\":0}}"
+   },
+   "/containers/b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2/json": {
+    "status": 500,
+    "body": "gone"
+   },
+   "/containers/json": {
+    "status": 200,
+    "body": "[{\"Id\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"Names\":[\"/web\",\"/alias\"],\"Image\":\"nginx:1.27\",\"Labels\":{\"io.kubernetes.pod.name\":\"web-1\",\"io.kubernetes.pod.namespace\":\"shop\"}},{\"Id\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",\"Names\":[],\"Image\":\"busybox\",\"Labels\":null}]"
+   }
+  },
+  "expected": {
+   "containers": [
+    {
+     "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "image": "nginx:1.27",
+     "name": "web",
+     "privileged": true,
+     "k8s_pod": "web-1",
+     "k8s_namespace": "shop",
+     "labels": {
+      "io.kubernetes.pod.name": "web-1",
+      "io.kubernetes.pod.namespace": "shop"
+     }
+    },
+    {
+     "id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "image": "busybox",
+     "name": "",
+     "privileged": false,
+     "k8s_pod": "",
+     "k8s_namespace": "",
+     "labels": null
+    }
+   ],
+   "failed": false
+  }
+ },
+ {
+  "name": "no containers",
+  "input": {
+   "/containers/json": {
+    "status": 200,
+    "body": "[]"
+   }
+  },
+  "expected": {
+   "containers": [],
+   "failed": false
+  }
+ },
+ {
+  "name": "the runtime answers with an error",
+  "input": {
+   "/containers/json": {
+    "status": 403,
+    "body": "[]"
+   }
+  },
+  "expected": {
+   "containers": [],
+   "failed": true
+  }
+ },
+ {
+  "name": "an answer that is not a list",
+  "input": {
+   "/containers/json": {
+    "status": 200,
+    "body": "{}"
+   }
+  },
+  "expected": {
+   "containers": [],
+   "failed": true
+  }
+ }
+]

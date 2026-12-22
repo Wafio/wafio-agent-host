@@ -1,0 +1,310 @@
+[
+ {
+  "name": "pod list",
+  "input": {
+   "first": {
+    "status": 200,
+    "body": "{\"items\":[{\"metadata\":{\"name\":\"web-1\",\"namespace\":\"shop\",\"uid\":\"u-1\"},\"spec\":{\"serviceAccountName\":\"web\",\"containers\":[{\"name\":\"app\"}]},\"status\":{\"containerStatuses\":[{\"containerID\":\"containerd://a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\"},{\"containerID\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"},{\"containerID\":\"docker://short\"}],\"initContainerStatuses\":[{\"containerID\":\"containerd://c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}]}}]}"
+   },
+   "lookups": [
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "a1a1a1a1a1a1",
+    "a1a1a1a1a1a",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "a1a1a1a1a1a1-other",
+    "short"
+   ],
+   "then": null
+  },
+  "expected": {
+   "failed": [
+    false
+   ],
+   "pods": [
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    }
+   ]
+  }
+ },
+ {
+  "name": "a failed list keeps the last one",
+  "input": {
+   "first": {
+    "status": 200,
+    "body": "{\"items\":[{\"metadata\":{\"name\":\"web-1\",\"namespace\":\"shop\",\"uid\":\"u-1\"},\"spec\":{\"serviceAccountName\":\"web\",\"containers\":[{\"name\":\"app\"}]},\"status\":{\"containerStatuses\":[{\"containerID\":\"containerd://a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\"},{\"containerID\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"},{\"containerID\":\"docker://short\"}],\"initContainerStatuses\":[{\"containerID\":\"containerd://c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}]}}]}"
+   },
+   "lookups": [
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "a1a1a1a1a1a1",
+    "a1a1a1a1a1a",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "a1a1a1a1a1a1-other",
+    "short"
+   ],
+   "then": {
+    "status": 403,
+    "body": "{}"
+   }
+  },
+  "expected": {
+   "failed": [
+    false,
+    true
+   ],
+   "pods": [
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": true,
+     "pod": "web-1",
+     "namespace": "shop",
+     "service_account": "web",
+     "uid": "u-1"
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    }
+   ]
+  }
+ },
+ {
+  "name": "an empty list forgets the pods",
+  "input": {
+   "first": {
+    "status": 200,
+    "body": "{\"items\":[{\"metadata\":{\"name\":\"web-1\",\"namespace\":\"shop\",\"uid\":\"u-1\"},\"spec\":{\"serviceAccountName\":\"web\",\"containers\":[{\"name\":\"app\"}]},\"status\":{\"containerStatuses\":[{\"containerID\":\"containerd://a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\"},{\"containerID\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"},{\"containerID\":\"docker://short\"}],\"initContainerStatuses\":[{\"containerID\":\"containerd://c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}]}}]}"
+   },
+   "lookups": [
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "a1a1a1a1a1a1",
+    "a1a1a1a1a1a",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "a1a1a1a1a1a1-other",
+    "short"
+   ],
+   "then": {
+    "status": 200,
+    "body": "{\"items\":[]}"
+   }
+  },
+  "expected": {
+   "failed": [
+    false,
+    false
+   ],
+   "pods": [
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    }
+   ]
+  }
+ },
+ {
+  "name": "an answer that does not decode",
+  "input": {
+   "first": {
+    "status": 200,
+    "body": "{\"items\":{}}"
+   },
+   "lookups": [
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "a1a1a1a1a1a1",
+    "a1a1a1a1a1a",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "a1a1a1a1a1a1-other",
+    "short"
+   ],
+   "then": null
+  },
+  "expected": {
+   "failed": [
+    true
+   ],
+   "pods": [
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    },
+    {
+     "found": false,
+     "pod": "",
+     "namespace": "",
+     "service_account": "",
+     "uid": ""
+    }
+   ]
+  }
+ }
+]

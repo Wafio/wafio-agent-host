@@ -1,0 +1,36 @@
+[
+ {
+  "name": "default order",
+  "input": {
+   "WAFIO_CONTAINER_SOCKET": "",
+   "XDG_RUNTIME_DIR": "/run/user/1000"
+  },
+  "expected": [
+   "/var/run/docker.sock",
+   "/run/podman/podman.sock",
+   "/run/user/1000/docker.sock"
+  ]
+ },
+ {
+  "name": "override replaces the list",
+  "input": {
+   "WAFIO_CONTAINER_SOCKET": " /run/custom.sock ",
+   "XDG_RUNTIME_DIR": "/run/user/1000"
+  },
+  "expected": [
+   "/run/custom.sock"
+  ]
+ },
+ {
+  "name": "a blank override is ignored",
+  "input": {
+   "WAFIO_CONTAINER_SOCKET": "  ",
+   "XDG_RUNTIME_DIR": "/run/user/1000"
+  },
+  "expected": [
+   "/var/run/docker.sock",
+   "/run/podman/podman.sock",
+   "/run/user/1000/docker.sock"
+  ]
+ }
+]

@@ -1,0 +1,40 @@
+[
+ {
+  "name": "retention",
+  "input": "telemetry batches kept for a receipt",
+  "expected": {
+   "max_batches": 64,
+   "max_bytes": 16777216,
+   "ttl_ms": 60000
+  }
+ },
+ {
+  "name": "batches",
+  "input": "fast telemetry",
+  "expected": {
+   "entries_per_kind": 500,
+   "final_flush_ms": 3000,
+   "interval_ms": 1000,
+   "per_tick": 4
+  }
+ },
+ {
+  "name": "cadence",
+  "input": "telemetry demand",
+  "expected": {
+   "idle_ms": 60000,
+   "live_max_ms": 600000,
+   "live_ms": 3000,
+   "metrics_live_ms": 1000,
+   "rule_stats_full_ms": 300000,
+   "status_idle_ms": 30000
+  }
+ },
+ {
+  "name": "forward filter",
+  "input": "rule hits reported per batch",
+  "expected": {
+   "max_hits_per_rule": 65536
+  }
+ }
+]

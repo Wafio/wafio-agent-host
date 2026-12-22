@@ -1,0 +1,169 @@
+[
+ {
+  "name": "no record",
+  "input": {
+   "record": null
+  },
+  "expected": {
+   "policy_source": {
+    "source": "default"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "an unreadable record",
+  "input": {
+   "record": "{"
+  },
+  "expected": {
+   "policy_source": {
+    "source": "default"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "the saved state is applied",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "policy_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "a saved state the checks refuse",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{\"geo_mode\":\"deny\"}}"
+  },
+  "expected": {
+   "policy_source": {
+    "source": "default"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "a saved state the host cannot apply",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{\"blocklist\":[]}}"
+  },
+  "expected": {
+   "policy_source": {
+    "source": "default"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "a null state",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":null}"
+  },
+  "expected": {
+   "policy_source": {
+    "source": "default"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "re-apply drops the DNS flag",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}",
+   "relaxed_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z",
+    "dns_relaxed": true
+   },
+   "reapply": true
+  },
+  "expected": {
+   "policy_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "a failed re-apply stays relaxed",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{\"blocklist\":[]}}",
+   "relaxed_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z",
+    "dns_relaxed": true
+   },
+   "reapply": true
+  },
+  "expected": {
+   "policy_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z",
+    "dns_relaxed": true
+   },
+   "still_relaxed": true,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "a later push keeps its source",
+  "input": {
+   "record": "{\"version\":1,\"generation\":5,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}",
+   "relaxed_source": {
+    "source": "live",
+    "generation": "6"
+   },
+   "reapply": true
+  },
+  "expected": {
+   "policy_source": {
+    "source": "live",
+    "generation": "6"
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ },
+ {
+  "name": "re-apply without a record",
+  "input": {
+   "record": null,
+   "relaxed_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z",
+    "dns_relaxed": true
+   },
+   "reapply": true
+  },
+  "expected": {
+   "policy_source": {
+    "source": "saved",
+    "generation": "5",
+    "saved_at": "2025-01-02T03:04:05Z",
+    "dns_relaxed": true
+   },
+   "still_relaxed": false,
+   "record_unchanged": true
+  }
+ }
+]
