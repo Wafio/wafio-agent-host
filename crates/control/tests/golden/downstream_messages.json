@@ -1,0 +1,240 @@
+[
+ {
+  "name": "receipts retire batches and are not acked",
+  "input": {
+   "messages": [
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"batch-2\",\"process_accepted\":true}"
+    },
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"batch-1\",\"process_accepted\":false}"
+    },
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"batch-1\"}"
+    },
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"other\",\"process_accepted\":true}"
+    },
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"batch-1\",\"process_accepted\":\"yes\"}"
+    },
+    {
+     "command_id": "ebpf:telemetry:receipt",
+     "bundle_json": "{\"batch_id\":\"batch-1\",\"process_accepted\":true}"
+    }
+   ],
+   "retained": [
+    "batch-1",
+    "batch-2"
+   ]
+  },
+  "expected": [
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 1,
+    "process_accepted_batches": 1
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 1,
+    "process_accepted_batches": 1
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 1,
+    "process_accepted_batches": 1
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 1,
+    "process_accepted_batches": 1
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 1,
+    "process_accepted_batches": 1
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 0,
+    "process_accepted_batches": 2
+   }
+  ]
+ },
+ {
+  "name": "stream commands are not acked",
+  "input": {
+   "messages": [
+    {
+     "command_id": "telemetry:demand",
+     "bundle_json": "{\"status_on_demand\":true}"
+    },
+    {
+     "command_id": "trace:forward_filter",
+     "bundle_json": "{}"
+    },
+    {
+     "command_id": "trace:correlation",
+     "bundle_json": "{}"
+    }
+   ],
+   "retained": [
+    "batch-1",
+    "batch-2"
+   ]
+  },
+  "expected": [
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   },
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   }
+  ]
+ },
+ {
+  "name": "a bundle is applied and acked",
+  "input": {
+   "messages": [
+    {
+     "command_id": "bundle-7",
+     "bundle_json": "{\"ebpf_state\":{}}"
+    },
+    {
+     "command_id": "bundle-8",
+     "bundle_json": "{\"ebpf_state\":{}}",
+     "apply_error": "apply refused"
+    }
+   ],
+   "retained": [
+    "batch-1",
+    "batch-2"
+   ]
+  },
+  "expected": [
+   {
+    "ack": {
+     "command_id": "bundle-7",
+     "ok": true
+    },
+    "applied": true,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   },
+   {
+    "ack": {
+     "command_id": "bundle-8",
+     "ok": false,
+     "error": "apply refused"
+    },
+    "applied": true,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   }
+  ]
+ },
+ {
+  "name": "an applied bundle kicks under status on demand",
+  "input": {
+   "messages": [
+    {
+     "command_id": "telemetry:demand",
+     "bundle_json": "{\"status_on_demand\":true}"
+    },
+    {
+     "command_id": "bundle-9",
+     "bundle_json": "{\"ebpf_state\":{}}"
+    }
+   ],
+   "retained": [
+    "batch-1",
+    "batch-2"
+   ]
+  },
+  "expected": [
+   {
+    "applied": false,
+    "ends_stream": false,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   },
+   {
+    "ack": {
+     "command_id": "bundle-9",
+     "ok": true
+    },
+    "applied": true,
+    "ends_stream": false,
+    "kick": true,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   }
+  ]
+ },
+ {
+  "name": "a lost ack ends the stream",
+  "input": {
+   "messages": [
+    {
+     "command_id": "bundle-10",
+     "bundle_json": "{\"ebpf_state\":{}}",
+     "ack_send_fails": true
+    }
+   ],
+   "retained": [
+    "batch-1",
+    "batch-2"
+   ]
+  },
+  "expected": [
+   {
+    "ack": {
+     "command_id": "bundle-10",
+     "ok": true
+    },
+    "applied": true,
+    "ends_stream": true,
+    "kick": false,
+    "pending_batches": 2,
+    "process_accepted_batches": 0
+   }
+  ]
+ }
+]

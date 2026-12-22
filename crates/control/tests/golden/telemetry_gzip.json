@@ -1,0 +1,35 @@
+[
+ {
+  "name": "ordinary batch is not padded",
+  "input": {
+   "copies": 3,
+   "args_bytes": 0
+  },
+  "expected": {
+   "events": 3,
+   "padded_batches_after": 0
+  }
+ },
+ {
+  "name": "identical events are padded to the ratio cap",
+  "input": {
+   "copies": 400,
+   "args_bytes": 0
+  },
+  "expected": {
+   "events": 400,
+   "padded_batches_after": 1
+  }
+ },
+ {
+  "name": "a long repeated argument is padded",
+  "input": {
+   "copies": 1,
+   "args_bytes": 60000
+  },
+  "expected": {
+   "events": 1,
+   "padded_batches_after": 1
+  }
+ }
+]

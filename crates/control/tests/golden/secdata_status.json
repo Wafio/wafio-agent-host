@@ -1,0 +1,110 @@
+[
+ {
+  "name": "country dataset missing",
+  "input": {},
+  "expected": {
+   "command_id": "secdata:status",
+   "ok": true,
+   "status": {
+    "geoip-country": {
+     "exists": false,
+     "size_bytes": 0,
+     "modified_at": "",
+     "path": "$DIR/geoip/country.mmdb"
+    }
+   }
+  }
+ },
+ {
+  "name": "country dataset installed",
+  "input": {
+   "files": {
+    "geoip/country.mmdb": "0123456789"
+   }
+  },
+  "expected": {
+   "command_id": "secdata:status",
+   "ok": true,
+   "status": {
+    "geoip-country": {
+     "exists": true,
+     "size_bytes": 10,
+     "modified_at": "2025-01-02T03:04:05Z",
+     "path": "$DIR/geoip/country.mmdb"
+    }
+   }
+  }
+ },
+ {
+  "name": "a configured path replaces the default",
+  "input": {
+   "files": {
+    "geoip/country.mmdb": "0123456789"
+   },
+   "component_paths": {
+    "geoip-country": "$DIR/elsewhere.mmdb"
+   }
+  },
+  "expected": {
+   "command_id": "secdata:status",
+   "ok": true,
+   "status": {
+    "geoip-country": {
+     "exists": false,
+     "size_bytes": 0,
+     "modified_at": "",
+     "path": "$DIR/elsewhere.mmdb"
+    }
+   }
+  }
+ },
+ {
+  "name": "an empty configured path keeps the default",
+  "input": {
+   "files": {
+    "geoip/country.mmdb": "0123456789"
+   },
+   "component_paths": {
+    "geoip-country": ""
+   }
+  },
+  "expected": {
+   "command_id": "secdata:status",
+   "ok": true,
+   "status": {
+    "geoip-country": {
+     "exists": true,
+     "size_bytes": 10,
+     "modified_at": "2025-01-02T03:04:05Z",
+     "path": "$DIR/geoip/country.mmdb"
+    }
+   }
+  }
+ },
+ {
+  "name": "another configured component is reported too",
+  "input": {
+   "component_paths": {
+    "geoip-asn": "$DIR/asn.mmdb"
+   }
+  },
+  "expected": {
+   "command_id": "secdata:status",
+   "ok": true,
+   "status": {
+    "geoip-asn": {
+     "exists": false,
+     "size_bytes": 0,
+     "modified_at": "",
+     "path": "$DIR/asn.mmdb"
+    },
+    "geoip-country": {
+     "exists": false,
+     "size_bytes": 0,
+     "modified_at": "",
+     "path": "$DIR/geoip/country.mmdb"
+    }
+   }
+  }
+ }
+]
