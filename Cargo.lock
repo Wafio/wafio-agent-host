@@ -1995,6 +1995,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "wafio-host-bpf",
+ "wafio-host-brand",
  "wafio-host-golden",
 ]
 

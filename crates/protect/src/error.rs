@@ -4,10 +4,9 @@ use wafio_host_bpf::MapError;
 /// Every bad entry stops the agent: a protection that silently does not apply is worse.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum SettingsError {
-    #[error("invalid protected process name {name:?}: {reason}")]
-    Name { name: String, reason: &'static str },
-    #[error("invalid protected executable path {path:?}: {reason}")]
-    ExePath { path: String, reason: &'static str },
+    /// One line for each refused entry.
+    #[error("{}", .0.join("\n"))]
+    Refused(Vec<String>),
     #[error("{variable}: invalid boolean {value:?}")]
     Boolean {
         variable: &'static str,
