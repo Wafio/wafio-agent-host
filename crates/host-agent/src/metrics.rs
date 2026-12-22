@@ -1,0 +1,1 @@
+//! The optional OpenMetrics listener.

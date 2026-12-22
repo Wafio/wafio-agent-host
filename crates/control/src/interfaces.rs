@@ -1,0 +1,41 @@
+//! The rest of the agent as the stream sees it. The binary implements these over the running parts.
+
+use std::net::SocketAddr;
+
+use wafio_host_model::Refusal;
+use wafio_host_trace_rules::StreamFilter;
+
+use crate::{BatchCounts, FastBatch, SlowBatch};
+
+pub trait TelemetrySource: Send + Sync {
+    /// Takes at most `limit` events of each kind from the send queues, with the forward report.
+    fn fill_fast(&self, batch: &mut FastBatch, limit: usize);
+    /// `snapshots` adds the connections, the bandwidth and the trace counters, which only a watched dashboard needs.
+    fn fill_slow(&self, batch: &mut SlowBatch, snapshots: bool);
+    /// Something waits that should not wait for the next tick.
+    fn urgent(&self) -> bool;
+    fn full_batch_waiting(&self) -> bool;
+    /// These events were taken and will never arrive.
+    fn note_lost(&self, counts: &BatchCounts);
+    /// Before the last batch: send enforcement rows whose kill has no result yet.
+    fn release_outcome_hold(&self);
+}
+
+/// The calls block: the stream makes them off its own tasks.
+pub trait BundleSink: Send + Sync {
+    fn apply(&self, command_id: &str, generation: i64, body: &[u8]) -> Result<(), Refusal>;
+    fn kill_chains(&self, body: &[u8]);
+    /// Called with [`StreamFilter::Off`] when a stream opens, then for each filter it carries.
+    fn forward_filter(&self, filter: StreamFilter);
+    /// The report about the policy in force, as JSON.
+    fn policy_source(&self) -> Vec<u8>;
+    /// Returns the endpoints pinned, the only ones the stream may dial.
+    fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr>;
+}
+
+/// JSON the control plane shows about the host.
+pub trait HostReport: Send + Sync {
+    fn host_info(&self) -> Vec<u8>;
+    /// The data files installed, such as the country database.
+    fn security_data(&self) -> Vec<u8>;
+}

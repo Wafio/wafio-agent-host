@@ -1,0 +1,43 @@
+[package]
+name = "wafio-host-agent"
+description = "WAFio host agent: host firewall and runtime security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wafio-host-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wafio-host-bpf.workspace = true
+wafio-host-brand.workspace = true
+wafio-host-bundle.workspace = true
+wafio-host-control.workspace = true
+wafio-host-enforce.workspace = true
+wafio-host-enrich.workspace = true
+wafio-host-firewall.workspace = true
+wafio-host-geo.workspace = true
+wafio-host-local-api.workspace = true
+wafio-host-model.workspace = true
+wafio-host-protect.workspace = true
+wafio-host-trace.workspace = true
+wafio-host-trace-rules.workspace = true
+
+[lints]
+workspace = true
