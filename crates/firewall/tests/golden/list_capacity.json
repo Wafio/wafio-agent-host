@@ -1,0 +1,119 @@
+[
+ {
+  "name": "fits beside the stale keys",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": false,
+   "capacity": 4,
+   "live": {
+    "10.0.0.1": null,
+    "10.0.0.2": null
+   },
+   "desired": {
+    "10.0.1.1": null,
+    "10.0.1.2": null
+   }
+  },
+  "expected": {
+   "stale_first": false,
+   "lapsed_first": false
+  }
+ },
+ {
+  "name": "block list sheds stale keys first",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": false,
+   "capacity": 3,
+   "live": {
+    "10.0.0.1": null,
+    "10.0.0.2": null
+   },
+   "desired": {
+    "10.0.1.1": null,
+    "10.0.1.2": null
+   }
+  },
+  "expected": {
+   "stale_first": true,
+   "lapsed_first": false
+  }
+ },
+ {
+  "name": "block list too small even then",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": false,
+   "capacity": 1,
+   "live": {
+    "10.0.0.1": null
+   },
+   "desired": {
+    "10.0.1.1": null,
+    "10.0.1.2": null
+   }
+  },
+  "expected": {
+   "error": "IP list update not applied: the blocklist (IPv4) holds 1 entries (1 stale, 0 lapsed) and needs room for 2 new ones (capacity 1)"
+  }
+ },
+ {
+  "name": "allowlist sheds lapsed keys first",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": true,
+   "capacity": 3,
+   "live": {
+    "10.0.0.1": "2000-01-01T00:00:00Z",
+    "10.0.0.2": "2000-01-01T00:00:00Z"
+   },
+   "desired": {
+    "10.0.1.1": null,
+    "10.0.1.2": null
+   }
+  },
+  "expected": {
+   "stale_first": false,
+   "lapsed_first": true
+  }
+ },
+ {
+  "name": "allowlist refuses to shed live stale keys",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": true,
+   "capacity": 3,
+   "live": {
+    "10.0.0.1": null,
+    "10.0.0.2": null
+   },
+   "desired": {
+    "10.0.1.1": null,
+    "10.0.1.2": null
+   }
+  },
+  "expected": {
+   "error": "IP list update not applied: the allowlist (IPv4) holds 2 entries (2 stale, 0 lapsed) and needs room for 2 new ones (capacity 3)"
+  }
+ },
+ {
+  "name": "a full map with the same keys",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": true,
+   "capacity": 2,
+   "live": {
+    "10.0.0.1": null,
+    "10.0.0.2": null
+   },
+   "desired": {
+    "10.0.0.1": null,
+    "10.0.0.2": null
+   }
+  },
+  "expected": {
+   "stale_first": false,
+   "lapsed_first": false
+  }
+ }
+]

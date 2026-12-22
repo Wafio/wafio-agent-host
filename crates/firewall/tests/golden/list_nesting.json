@@ -1,0 +1,260 @@
+[
+ {
+  "name": "four expiring levels",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    }
+   ]
+  },
+  "expected": {
+   "error": ""
+  }
+ },
+ {
+  "name": "five expiring levels",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.0.0.0/8",
+     "expires_at": "2100-01-01T00:00:00Z"
+    }
+   ]
+  },
+  "expected": {
+   "error": "blocklist entries nest too deep"
+  }
+ },
+ {
+  "name": "five expiring levels on the allowlist",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.0.0.0/8",
+     "expires_at": "2100-01-01T00:00:00Z"
+    }
+   ],
+   "block": []
+  },
+  "expected": {
+   "error": "allowlist entries nest too deep"
+  }
+ },
+ {
+  "name": "five port-scoped levels",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [
+    {
+     "ip": "10.1.1.1",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.0/8",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    }
+   ],
+   "block": []
+  },
+  "expected": {
+   "error": "allowlist entries nest too deep"
+  }
+ },
+ {
+  "name": "permanent entry among the first four",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.0.0.0/8",
+     "expires_at": "2100-01-01T00:00:00Z"
+    }
+   ]
+  },
+  "expected": {
+   "error": ""
+  }
+ },
+ {
+  "name": "permanent entry after four",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.0.0.0/8"
+    }
+   ]
+  },
+  "expected": {
+   "error": "blocklist entries nest too deep"
+  }
+ },
+ {
+  "name": "a lapsed level does not count",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "10.1.1.1",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/28",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.1.0/24",
+     "expires_at": "2000-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.1.0.0/16",
+     "expires_at": "2100-01-01T00:00:00Z"
+    },
+    {
+     "ip": "10.0.0.0/8",
+     "expires_at": "2100-01-01T00:00:00Z"
+    }
+   ]
+  },
+  "expected": {
+   "error": ""
+  }
+ },
+ {
+  "name": "unparsable entry",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "allow": [],
+   "block": [
+    {
+     "ip": "nope"
+    }
+   ]
+  },
+  "expected": {
+   "error": "invalid IP list entry"
+  }
+ }
+]

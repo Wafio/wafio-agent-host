@@ -1,0 +1,409 @@
+[
+ {
+  "name": "first block list",
+  "input": {
+   "ranges": [],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "block",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    },
+    {
+     "op": "put",
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 1
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "changed block list",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 1
+    }
+   ],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "block",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    },
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 1
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "block list merged before writing",
+  "input": {
+   "ranges": [],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "block",
+   "prefixes": [
+    "10.0.1.0/24",
+    "10.0.0.0/24",
+    "2001:db8::/48",
+    "::ffff:11.0.0.0/104"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    },
+    {
+     "op": "put",
+     "prefix": "10.0.0.0/23",
+     "value": 1
+    },
+    {
+     "op": "put",
+     "prefix": "11.0.0.0/8",
+     "value": 1
+    },
+    {
+     "op": "put",
+     "prefix": "2001:db8::/48",
+     "value": 1
+    }
+   ],
+   "v4": 2,
+   "v6": 1
+  }
+ },
+ {
+  "name": "block list cleared",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 1
+    }
+   ],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "block",
+   "prefixes": []
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    },
+    {
+     "op": "del",
+     "prefix": "10.0.0.0/8"
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 0,
+   "v6": 0
+  }
+ },
+ {
+  "name": "same block list",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 1
+    }
+   ],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "block",
+   "prefixes": [
+    "10.0.0.0/8",
+    "192.0.2.0/24"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "block to allow writes ranges first",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 1
+    }
+   ],
+   "mode_record": {
+    "mode": "block",
+    "allow_since_ns": 0
+   },
+   "mode": "allow",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "put",
+     "prefix": "10.0.0.0/8",
+     "value": 2
+    },
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 2
+    },
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "allow",
+      "allow_since_ns": 1000
+     }
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "allow to allow keeps the start time",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 2
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 2
+    }
+   ],
+   "mode_record": {
+    "mode": "allow",
+    "allow_since_ns": 77
+   },
+   "mode": "allow",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 2
+    },
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "allow",
+      "allow_since_ns": 77
+     }
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "allow to block switches the mode first",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 2
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 2
+    }
+   ],
+   "mode_record": {
+    "mode": "allow",
+    "allow_since_ns": 77
+   },
+   "mode": "block",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "mode",
+     "mode_record": {
+      "mode": "block",
+      "allow_since_ns": 0
+     }
+    },
+    {
+     "op": "put",
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 1
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ },
+ {
+  "name": "allow without the mode record",
+  "input": {
+   "ranges": [],
+   "mode_record": null,
+   "mode": "allow",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "error": "the attached eBPF objects predate geo allow mode; update the host agent and its eBPF objects together"
+  }
+ },
+ {
+  "name": "block without the mode record",
+  "input": {
+   "ranges": [
+    {
+     "prefix": "10.0.0.0/8",
+     "value": 1
+    },
+    {
+     "prefix": "192.0.2.0/24",
+     "value": 1
+    }
+   ],
+   "mode_record": null,
+   "mode": "block",
+   "prefixes": [
+    "198.51.100.0/24",
+    "10.0.0.0/8"
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "put",
+     "prefix": "198.51.100.0/24",
+     "value": 1
+    },
+    {
+     "op": "del",
+     "prefix": "192.0.2.0/24"
+    }
+   ],
+   "v4": 2,
+   "v6": 0
+  }
+ }
+]

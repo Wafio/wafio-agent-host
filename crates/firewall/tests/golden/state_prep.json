@@ -1,0 +1,306 @@
+[
+ {
+  "name": "nothing carried",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": null,
+   "port_scan": null,
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": null,
+   "skipped": 0,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "scoped entries follow the others",
+  "input": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.2",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.1",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "allowlist_scoped": [
+    {
+     "ip": "10.0.0.3",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.4",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "port_scan": null,
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.1"
+    },
+    {
+     "ip": "10.0.0.2",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.3",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    }
+   ],
+   "skipped": 1,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "scoped entries dropped on old objects",
+  "input": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.2",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.1",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "allowlist_scoped": [
+    {
+     "ip": "10.0.0.3",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.4",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "port_scan": null,
+   "scopes_supported": false
+  },
+  "expected": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.1"
+    }
+   ],
+   "skipped": 3,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "only the scoped key",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": [
+    {
+     "ip": "10.0.0.3",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.4",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "port_scan": null,
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.3",
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    }
+   ],
+   "skipped": 1,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "only the scoped key on old objects empties the list",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": [
+    {
+     "ip": "10.0.0.3",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0,
+     "ports": [
+      {
+       "proto": "tcp",
+       "from": 22
+      }
+     ]
+    },
+    {
+     "ip": "10.0.0.4",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "port_scan": null,
+   "scopes_supported": false
+  },
+  "expected": {
+   "allowlist": [],
+   "skipped": 2,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "plain list",
+  "input": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.1",
+     "added_at": "0001-01-01T00:00:00Z",
+     "hit_count": 0
+    }
+   ],
+   "allowlist_scoped": null,
+   "port_scan": null,
+   "scopes_supported": false
+  },
+  "expected": {
+   "allowlist": [
+    {
+     "ip": "10.0.0.1"
+    }
+   ],
+   "skipped": 0,
+   "port_scan": null
+  }
+ },
+ {
+  "name": "port scan threshold within the limit",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": null,
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 1000,
+    "max_unique_ports": 32,
+    "drop_on_detect": true
+   },
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": null,
+   "skipped": 0,
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 1000,
+    "max_unique_ports": 32,
+    "drop_on_detect": true
+   }
+  }
+ },
+ {
+  "name": "port scan threshold above the limit",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": null,
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 1000,
+    "max_unique_ports": 128,
+    "drop_on_detect": true
+   },
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": null,
+   "skipped": 0,
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 1000,
+    "max_unique_ports": 32,
+    "drop_on_detect": false
+   }
+  }
+ },
+ {
+  "name": "disabled port scan is left alone",
+  "input": {
+   "allowlist": null,
+   "allowlist_scoped": null,
+   "port_scan": {
+    "enabled": false,
+    "window_ms": 1000,
+    "max_unique_ports": 128,
+    "drop_on_detect": true
+   },
+   "scopes_supported": true
+  },
+  "expected": {
+   "allowlist": null,
+   "skipped": 0,
+   "port_scan": {
+    "enabled": false,
+    "window_ms": 1000,
+    "max_unique_ports": 128,
+    "drop_on_detect": true
+   }
+  }
+ }
+]
