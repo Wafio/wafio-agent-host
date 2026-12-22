@@ -152,6 +152,18 @@ fn the_firewall_objects_load_at_their_sizes_and_share_their_maps() {
 }
 
 #[test]
+fn the_firewall_objects_load_at_the_sizes_they_declare() {
+    let Some(lab) = Lab::new("ceiling") else {
+        return;
+    };
+    let (xdp, tc) = (lab.object("wafio_xdp.o"), lab.object("wafio_tc.o"));
+    let loaded = load_firewall(&xdp, &tc, &full_sizes(), &lab.pins).unwrap();
+    for name in SHARED {
+        assert_eq!(id(&loaded.xdp, name), id(&loaded.tc, name), "{name}");
+    }
+}
+
+#[test]
 fn the_trace_and_lsm_objects_load_on_shared_maps() {
     let Some(lab) = Lab::new("trace") else {
         return;
