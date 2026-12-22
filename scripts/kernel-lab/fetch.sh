@@ -9,7 +9,8 @@ base_image() {
     debian12) echo debian:12-slim ;;
     ubuntu2404) echo ubuntu:24.04 ;;
     debian13) echo debian:13-slim ;;
-    *) echo "unknown kernel $1 (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
+    ubuntu2604) echo ubuntu:26.04 ;;
+    *) echo "unknown kernel $1 (debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)" >&2; return 2 ;;
   esac
 }
 
