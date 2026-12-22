@@ -17,3 +17,6 @@ pub use keep_names::{ClassCounts, KEEP_DIRECTORY, KEEP_NAME, KEEP_WRITE, KeepNam
 pub use kind::{Category, EVENT_KINDS, EVENTS_LOST, EVENTS_SHED, EventKind, event_kind};
 pub use level::{Action, Severity};
 pub use policy::{CommMatch, EnforcementPolicy, PolicyError, check_policy, match_terms};
+
+#[cfg(test)]
+mod tests;
