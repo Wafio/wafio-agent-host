@@ -1,15 +1,23 @@
 //! Entries of the address lists and the limits of the maps that hold them.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+mod capacity;
+mod nesting;
+mod scopes;
 
 use serde::{Deserialize, Serialize};
 
-use super::GuardFinding;
 use crate::{Timestamp, wire};
+
+pub use capacity::check_egress_capacity;
+pub use nesting::check_nesting;
+pub(super) use nesting::{check_allow_nesting, check_block_nesting};
+pub(super) use scopes::check_allowlist_ports;
+pub use scopes::{lockout_escape, normalize_scopes};
+
+/// An entry with a deadline of `now` or earlier no longer counts.
+pub(super) fn expired(expires_at: Option<Timestamp>, now: Timestamp) -> bool {
+    expires_at.is_some_and(|at| at <= now)
+}
 
 /// An ingress or egress block, or a jailed address.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,26 +75,5 @@ pub struct IpEntry {
     pub ports: Vec<PortScope>,
 }
 
-/// Checks the scopes and brings them into one order without overlaps.
-pub fn normalize_scopes(scopes: &[PortScope]) -> Result<Vec<PortScope>, GuardFinding> {
-    todo!()
-}
-
-/// Whether the entry keeps one of the SSH ports reachable for good, whatever else is dropped.
-pub fn lockout_escape(entry: &AllowlistEntry, ssh_ports: &[u16]) -> bool {
-    todo!()
-}
-
-/// Refuses lists whose prefixes nest deeper than the dataplane follows.
-pub fn check_nesting(
-    allow: &[AllowlistEntry],
-    block: &[BlocklistEntry],
-    now: Timestamp,
-) -> Result<(), GuardFinding> {
-    todo!()
-}
-
-/// Refuses an egress list that one of its three maps cannot hold.
-pub fn check_egress_capacity(entries: &[BlocklistEntry]) -> Result<(), GuardFinding> {
-    todo!()
-}
+#[cfg(test)]
+mod tests;

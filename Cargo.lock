@@ -1925,6 +1925,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "maxminddb",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -1,12 +1,13 @@
 //! The switches and limits of the dataplane.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
+
+/// The distinct ports the table of one source holds (`MAX_SCAN_PORTS`); a higher threshold is never reached.
+const SCAN_PORTS: u32 = 32;
+/// The rate and port scan windows the nanosecond arithmetic of the dataplane allows.
+const WINDOW_MS: RangeInclusive<u64> = 10..=60_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -100,17 +101,44 @@ impl FullConfig {
 impl RateConfig {
     /// The error names the field and its range.
     pub fn check(&self) -> Result<(), String> {
-        todo!()
+        if self.window_ms != 0 && !WINDOW_MS.contains(&self.window_ms) {
+            return Err("rate window_ms must be 0 (default) or in 10..60000".to_owned());
+        }
+        let pps = self.max_pps.checked_add(self.burst_pps);
+        let syn = self.max_syn_pps.checked_add(self.burst_syn);
+        if pps.is_none() || syn.is_none() {
+            return Err("rate plus burst exceeds supported limit".to_owned());
+        }
+        Ok(())
     }
 }
 
 impl PortScanConfig {
+    /// A disabled scan is not checked.
     pub fn check(&self) -> Result<(), String> {
-        todo!()
+        if !self.enabled {
+            return Ok(());
+        }
+        if !(1..=SCAN_PORTS).contains(&self.max_unique_ports) {
+            return Err(format!("max_unique_ports must be in 1..{SCAN_PORTS}"));
+        }
+        if !WINDOW_MS.contains(&self.window_ms) {
+            return Err("port scan window_ms must be in 10..60000".to_owned());
+        }
+        Ok(())
     }
 
     /// Lowers a threshold the dataplane cannot count to and turns dropping off with it. `true` when it did.
     pub fn normalize(&mut self) -> bool {
-        todo!()
+        // The dataplane only logged such a threshold, so the lowered one must not start to drop.
+        let too_high = self.enabled && self.max_unique_ports > SCAN_PORTS;
+        if too_high {
+            self.max_unique_ports = SCAN_PORTS;
+            self.drop_on_detect = false;
+        }
+        too_high
     }
 }
+
+#[cfg(test)]
+mod tests;

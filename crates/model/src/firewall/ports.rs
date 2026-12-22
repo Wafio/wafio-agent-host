@@ -1,14 +1,10 @@
 //! Port rules.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::GuardFinding;
+use super::{GuardCode, GuardFinding, clip, quoted};
 use crate::{Timestamp, wire};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,15 +54,56 @@ pub struct PortPolicySnapshot {
 impl PortPolicy {
     /// With the defaults of an empty protocol and direction spelled out.
     pub fn key(&self) -> PortPolicyKey {
-        todo!()
+        let or = |value: &str, default: &str| {
+            let value = if value.is_empty() { default } else { value };
+            value.to_owned()
+        };
+        PortPolicyKey {
+            port: self.port,
+            proto: or(&self.proto, "any"),
+            direction: or(&self.direction, "ingress"),
+        }
     }
 
+    /// Refuses a field the dataplane cannot hold as written.
     pub fn check(&self) -> Result<(), GuardFinding> {
-        todo!()
+        let Some(reason) = self.fault() else {
+            return Ok(());
+        };
+        let (port, proto, direction) = (self.port, clip(&self.proto), clip(&self.direction));
+        Err(GuardFinding::new(
+            GuardCode::PortPolicyInvalid,
+            format!("invalid port rule: port rule {port}/{proto}/{direction}: {reason}"),
+        ))
+    }
+
+    fn fault(&self) -> Option<String> {
+        Some(if self.port == 0 {
+            "port must be 1-65535".to_owned()
+        } else if !matches!(self.action.as_str(), "allow" | "drop" | "log") {
+            format!("action {} is not allow, drop or log", quoted(&self.action))
+        } else if !matches!(self.proto.as_str(), "" | "any" | "tcp" | "udp") {
+            format!("protocol {} is not tcp, udp or any", quoted(&self.proto))
+        } else if !matches!(self.direction.as_str(), "" | "ingress" | "egress" | "both") {
+            let direction = quoted(&self.direction);
+            format!("direction {direction} is not ingress, egress or both")
+        } else if self.ttl_ms < 0 {
+            "ttl_ms must not be negative".to_owned()
+        } else if !self.expires_at.is_empty() && self.expires_at.parse::<Timestamp>().is_err() {
+            "expires_at is not an RFC 3339 time".to_owned()
+        } else {
+            return None;
+        })
     }
 
     /// The earlier of `ttl_ms` from `now` and `expires_at`; `None` for a permanent rule.
     pub fn deadline(&self, now: Timestamp) -> Option<Timestamp> {
-        todo!()
+        let ttl = u64::try_from(self.ttl_ms).ok().filter(|&ttl| ttl > 0);
+        let from_ttl = ttl.and_then(|ttl| now.checked_add(Duration::from_millis(ttl)));
+        let stated = self.expires_at.parse().ok();
+        from_ttl.into_iter().chain(stated).min()
     }
 }
+
+#[cfg(test)]
+mod tests;

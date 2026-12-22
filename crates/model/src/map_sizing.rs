@@ -1,16 +1,13 @@
 //! How large the BPF maps of the agent are and how full they run, as both status reports show it.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
-
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use serde::Serialize;
 
 use crate::{Timestamp, wire};
+
+/// How long a map counts as full after it last was, and the time between two warnings about it.
+const FULL_WINDOW: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MapSizing {
@@ -44,7 +41,22 @@ pub struct MapCapacity {
 impl MapSizing {
     /// The coverage warning for the maps that were full in the last ten minutes.
     pub fn full_warning(&self, now: Timestamp) -> Option<String> {
-        todo!()
+        let recent = |at: Timestamp| now.saturating_since(at) < FULL_WINDOW;
+        let full: Vec<&str> = self
+            .maps
+            .iter()
+            .filter(|map| map.last_full_at.is_some_and(recent))
+            .map(|map| map.name)
+            .collect();
+        (!full.is_empty()).then(|| {
+            format!(
+                "eBPF maps full in the last 10 minutes: {}. Map scale {} ({}): raise WAFIO_EBPF_MAP_SCALE (at most 1) \
+                 or look for a flood.",
+                full.join(", "),
+                three_digits(self.scale),
+                self.source
+            )
+        })
     }
 }
 
@@ -71,11 +83,37 @@ pub struct FullNote {
 
 impl FullTracker {
     pub fn note(&mut self, map: &'static str, now: Timestamp, full: bool) -> FullNote {
-        todo!()
+        let state = self.maps.entry(map).or_default();
+        let mut warn = false;
+        if full {
+            state.last_full = Some(now);
+            warn = state
+                .last_warning
+                .is_none_or(|at| now.saturating_since(at) >= FULL_WINDOW);
+            if warn {
+                state.last_warning = Some(now);
+            }
+        }
+        FullNote {
+            last_full: state.last_full,
+            warn,
+        }
     }
 
     /// For a map that counts the inserts it refused: it was full when the counter grew.
     pub fn note_refused(&mut self, map: &'static str, now: Timestamp, refused: u64) -> FullNote {
-        todo!()
+        let state = self.maps.entry(map).or_default();
+        let grew = refused > state.refused;
+        state.refused = refused;
+        self.note(map, now, grew)
     }
 }
+
+/// Three significant digits without trailing zeros.
+fn three_digits(value: f64) -> String {
+    let rounded = format!("{value:.2e}").parse().unwrap_or(value);
+    f64::to_string(&rounded)
+}
+
+#[cfg(test)]
+mod tests;
