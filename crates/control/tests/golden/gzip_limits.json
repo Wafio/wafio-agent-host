@@ -1,0 +1,4 @@
+[
+{"name":"max_batch_bytes","expected":8388608},
+{"name":"max_ratio","expected":64}
+]

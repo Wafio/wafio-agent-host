@@ -1,0 +1,15 @@
+[
+{"name":"a stored member","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa31f000000","expected":{"declared_ok":true,"declared":31,"inflate_ok":true,"body":"{\"batch_id\":\"0123456789abcdef\"}"}},
+{"name":"the member of an empty batch","member_hex":"1f8b08000000000000ff03000000000000000000","expected":{"declared_ok":true,"declared":0,"inflate_ok":true}},
+{"name":"nothing","member_hex":"","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}},
+{"name":"17 bytes","member_hex":"0000000000000000000000000000000000","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}},
+{"name":"bad magic","member_hex":"e08b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa31f000000","expected":{"declared_ok":true,"declared":31,"inflate_ok":false}},
+{"name":"bad checksum","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300d97adfa31f000000","expected":{"declared_ok":true,"declared":31,"inflate_ok":false}},
+{"name":"cut short","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d03","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}},
+{"name":"declares one byte less","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa31e000000","expected":{"declared_ok":true,"declared":30,"inflate_ok":false}},
+{"name":"declares one byte more","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa320000000","expected":{"declared_ok":true,"declared":32,"inflate_ok":false}},
+{"name":"declares 64 times its length","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa3000e0000","expected":{"declared_ok":true,"declared":3584,"inflate_ok":false}},
+{"name":"declares one over 64 times its length","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa3010e0000","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}},
+{"name":"declares more than a batch may be","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa301008000","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}},
+{"name":"declares the largest 32 bit size","member_hex":"1f8b08000000000000ff001f00e0ff7b2262617463685f6964223a2230313233343536373839616263646566227d0300267adfa3ffffffff","expected":{"declared_ok":false,"declared":0,"inflate_ok":false}}
+]

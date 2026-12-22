@@ -1,0 +1,14 @@
+# Copies of files that go test -update writes in the control plane's shared module.
+# Do not edit them here: change the Go test, run it and copy the files again.
+repo: Wafio/wafio-cp-backend
+version: shared/v0.5.0
+commit: 6269dad41e6eb26f782568d9882c066161c46ffb
+path: shared/testdata/hostagent/agentcore
+file: backoff.json 71b2cbecf213db35806ef67c2fad671010dabfa42e92db0bf26fe2a551b85eb2
+file: endpoints.json 8b2c5a351dead1dfa0daf2e0dfdcd829722b740e9b38ce7bbe79b1ce450eac83
+file: hostinfo.json a278f0f317c3dc81bed97eecaf52a2badd58f874fa4cf5949d6ffff030cc663d
+file: settings.json ebc665d9c42d426760bf6e2d482c262a1e8da3eedc6b40c12a64743949553488
+path: shared/testdata/hostagent/telemetrygz
+file: encode.json 9dc499b10b62702a46d2a606e5901d62a11ff9afefee59faa08f11a75218f000
+file: limits.json a9d7090107282f259eeb2deafa9e2478448377bf21571a88f8e008537ff93876
+file: members.json 43608cd8cd061cff0d60a3f5dd7cc064fe16770c7c1119b616a80a7e36d9f684

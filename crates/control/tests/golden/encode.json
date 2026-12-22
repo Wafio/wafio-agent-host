@@ -1,0 +1,8 @@
+[
+{"name":"empty batch","pattern":"","repeat":0,"expected":{"size":0,"padded":false,"accepted":true,"min_member_bytes":0}},
+{"name":"one byte","pattern":"{","repeat":1,"expected":{"size":1,"padded":false,"accepted":true,"min_member_bytes":1}},
+{"name":"short run below the ratio","pattern":"a","repeat":1000,"expected":{"size":1000,"padded":false,"accepted":true,"min_member_bytes":16}},
+{"name":"long run is padded","pattern":"a","repeat":100000,"expected":{"size":100000,"padded":true,"accepted":true,"min_member_bytes":1563}},
+{"name":"text that does not repeat much","pattern":"0123456789abcdefghijklmnopqrstuvwxyz","repeat":1,"expected":{"size":36,"padded":false,"accepted":true,"min_member_bytes":1}},
+{"name":"the largest batch","pattern":" ","repeat":8388608,"expected":{"size":8388608,"padded":true,"accepted":true,"min_member_bytes":131072}}
+]

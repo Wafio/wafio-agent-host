@@ -1,0 +1,22 @@
+[
+{"name":"mode ","field":"mode","input":"","expected":{"ok":true,"value":"block"}},
+{"name":"mode   ","field":"mode","input":"  ","expected":{"ok":true,"value":"block"}},
+{"name":"mode block","field":"mode","input":"block","expected":{"ok":true,"value":"block"}},
+{"name":"mode allow","field":"mode","input":"allow","expected":{"ok":true,"value":"allow"}},
+{"name":"mode  Allow ","field":"mode","input":" Allow ","expected":{"ok":true,"value":"allow"}},
+{"name":"mode BLOCK","field":"mode","input":"BLOCK","expected":{"ok":true,"value":"block"}},
+{"name":"mode deny","field":"mode","input":"deny","expected":{"ok":false,"value":""}},
+{"name":"mode allow-list","field":"mode","input":"allow-list","expected":{"ok":false,"value":""}},
+{"name":"mode allow\u0000","field":"mode","input":"allow\u0000","expected":{"ok":false,"value":""}},
+{"name":"country ID","field":"country","input":"ID","expected":{"ok":true,"value":"ID"}},
+{"name":"country id","field":"country","input":"id","expected":{"ok":true,"value":"ID"}},
+{"name":"country  sg ","field":"country","input":" sg ","expected":{"ok":true,"value":"SG"}},
+{"name":"country Us","field":"country","input":"Us","expected":{"ok":true,"value":"US"}},
+{"name":"country ","field":"country","input":"","expected":{"ok":false,"value":""}},
+{"name":"country I","field":"country","input":"I","expected":{"ok":false,"value":""}},
+{"name":"country IDN","field":"country","input":"IDN","expected":{"ok":false,"value":""}},
+{"name":"country 1D","field":"country","input":"1D","expected":{"ok":false,"value":""}},
+{"name":"country I-","field":"country","input":"I-","expected":{"ok":false,"value":""}},
+{"name":"country é","field":"country","input":"é","expected":{"ok":false,"value":""}},
+{"name":"country \u0000A","field":"country","input":"\u0000A","expected":{"ok":false,"value":""}}
+]

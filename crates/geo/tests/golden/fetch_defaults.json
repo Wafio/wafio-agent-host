@@ -1,0 +1,6 @@
+[
+{"name":"dbip_url_format","expected":"https://download.db-ip.com/free/dbip-%s-lite-%s.mmdb.gz"},
+{"name":"maxmind_url_format","expected":"https://download.maxmind.com/app/geoip_download?edition_id=%s&license_key=%s&suffix=tar.gz"},
+{"name":"user_agent","expected":"WAFio/1.0 (security-data-fetcher)"},
+{"name":"directory","expected":"security-data"}
+]
