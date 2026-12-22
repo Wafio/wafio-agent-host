@@ -1,7 +1,7 @@
 name: codeql
 
-# CodeQL: static analysis of the Go source and of the workflows, on every push to main, every pull request and
-# once a week. The BPF C is not analysed here: the kernel verifier checks it (ebpf-vm.yml).
+# CodeQL: static analysis of the Go and Rust source and of the workflows, on every push to main, every pull request
+# and once a week. The BPF C is not analysed here: the kernel verifier checks it (ebpf-vm.yml).
 
 on:
   push:
@@ -29,6 +29,8 @@ jobs:
         include:
           - language: go
             build-mode: autobuild
+          - language: rust
+            build-mode: none
           - language: actions
             build-mode: none
     steps:

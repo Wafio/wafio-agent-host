@@ -1,5 +1,5 @@
-# Dependabot keeps the Go modules and the pinned actions of the workflows current. It leaves out the BPF C sources,
-# which have no package manager, and the tools that ci.yml and scripts/ci-local.sh download at a fixed version
+# Dependabot keeps the Go modules, the crates and the pinned actions of the workflows current. It leaves out the BPF C
+# sources, which have no package manager, and the tools that ci.yml and scripts/ci-local.sh download at a fixed version
 # (gitleaks, golangci-lint, govulncheck).
 version: 2
 updates:
@@ -8,6 +8,17 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Each group moves in one pull request: a bump of one of its crates alone does not build.
+    groups:
+      aya:
+        patterns: [aya, aya-obj]
+      tonic:
+        patterns: [prost, protox, 'tonic*']
   - package-ecosystem: github-actions
     directory: /
     schedule:
