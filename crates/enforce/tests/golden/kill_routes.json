@@ -1,0 +1,1829 @@
+[
+ {
+  "name": "no policies",
+  "input": {
+   "policies": null,
+   "kernel": false
+  },
+  "expected": {
+   "types": [],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": false,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "alert policy routes nothing",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/shadow",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": false,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "disabled kill policy",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": false,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/shadow",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": false,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "kill on exec by name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "xmrig",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 1,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 1,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [
+     {
+      "key": "xmrig",
+      "slots": 1
+     }
+    ],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "kill on any event of a user",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 1000,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 1,
+     "min_severity": 0
+    },
+    {
+     "type": 2,
+     "min_severity": 0
+    },
+    {
+     "type": 3,
+     "min_severity": 0
+    },
+    {
+     "type": 4,
+     "min_severity": 0
+    },
+    {
+     "type": 5,
+     "min_severity": 0
+    },
+    {
+     "type": 6,
+     "min_severity": 0
+    },
+    {
+     "type": 7,
+     "min_severity": 0
+    },
+    {
+     "type": 8,
+     "min_severity": 0
+    },
+    {
+     "type": 9,
+     "min_severity": 0
+    },
+    {
+     "type": 10,
+     "min_severity": 0
+    },
+    {
+     "type": 11,
+     "min_severity": 0
+    },
+    {
+     "type": 12,
+     "min_severity": 0
+    },
+    {
+     "type": 13,
+     "min_severity": 0
+    },
+    {
+     "type": 14,
+     "min_severity": 0
+    },
+    {
+     "type": 15,
+     "min_severity": 0
+    },
+    {
+     "type": 16,
+     "min_severity": 0
+    },
+    {
+     "type": 17,
+     "min_severity": 0
+    },
+    {
+     "type": 18,
+     "min_severity": 0
+    },
+    {
+     "type": 19,
+     "min_severity": 0
+    },
+    {
+     "type": 20,
+     "min_severity": 0
+    },
+    {
+     "type": 21,
+     "min_severity": 0
+    },
+    {
+     "type": 22,
+     "min_severity": 0
+    },
+    {
+     "type": 23,
+     "min_severity": 0
+    },
+    {
+     "type": 24,
+     "min_severity": 0
+    },
+    {
+     "type": 25,
+     "min_severity": 0
+    },
+    {
+     "type": 26,
+     "min_severity": 0
+    },
+    {
+     "type": 27,
+     "min_severity": 0
+    },
+    {
+     "type": 28,
+     "min_severity": 0
+    },
+    {
+     "type": 29,
+     "min_severity": 0
+    },
+    {
+     "type": 30,
+     "min_severity": 0
+    },
+    {
+     "type": 31,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 1,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 1,
+      "uid": 1000,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "kill on an open raised by severity",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/shadow",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 3
+    }
+   ],
+   "open_names": [
+    {
+     "name": "shadow",
+     "hash": 5231334962471012897
+    }
+   ],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "directory term",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "medium",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/sudoers.d/, /Proc/",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 2
+    }
+   ],
+   "open_names": [
+    {
+     "name": "proc",
+     "hash": 9615918639714122849
+    },
+    {
+     "name": "sudoers.d",
+     "hash": 4513944614974653418
+    }
+   ],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "open at any severity needs no name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/shadow",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 1,
+    "need_extra": 0,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [],
+    "paths": [
+     {
+      "key": "/etc/shadow",
+      "slots": 1
+     }
+    ],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "lowest severity wins",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "ptrace"
+     ],
+     "min_severity": "critical",
+     "match_comm": "gdb",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "PTRACE"
+     ],
+     "min_severity": "low",
+     "match_comm": "strace",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 15,
+     "min_severity": 1
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "destination address routes only connect and sendto",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve",
+      "connect",
+      "sendto"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": "203.0.113.9",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 4,
+     "min_severity": 0
+    },
+    {
+     "type": 28,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 1,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 2,
+      "uid": 0,
+      "ip": "203.0.113.9",
+      "ports": []
+     }
+    ],
+    "names": [],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "alert adds a keep name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/srv/app/secrets.yml",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [],
+   "open_names": [],
+   "keep_names_added": [
+    {
+     "name": "secrets.yml",
+     "flags": 1,
+     "hash": 8006102598480872674
+    }
+   ],
+   "lsm": {
+    "enabled": false,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "simulate with a broad term adds none",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/tmp/,lib,/usr/bin/",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "simulate",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": false,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "policy term widens a built-in name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/etc/passwd",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 3
+    }
+   ],
+   "open_names": [
+    {
+     "name": "passwd",
+     "hash": 794194697431168251
+    }
+   ],
+   "keep_names_added": [
+    {
+     "name": "passwd",
+     "flags": 5,
+     "hash": 794194697431168251
+    }
+   ],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "relative path term is left to the kill",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "secrets.yml",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [
+    {
+     "name": "secrets.yml",
+     "flags": 1,
+     "hash": 8006102598480872674
+    }
+   ],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "nested prefixes share their slots",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/srv/",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "unlink"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/srv/app/data",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 3,
+     "min_severity": 0
+    },
+    {
+     "type": 9,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 3,
+    "need_extra": 0,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     },
+     {
+      "policy_id": 2,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [],
+    "paths": [
+     {
+      "key": "/srv/",
+      "slots": 1
+     },
+     {
+      "key": "/srv/app/data",
+      "slots": 3
+     }
+    ],
+    "policies": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "name": "exact name longer than comm",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "systemd-journald",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 1,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 1,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [
+     {
+      "key": "systemd-journal",
+      "slots": 1
+     },
+     {
+      "key": "systemd-journald",
+      "slots": 1
+     }
+    ],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "ports of a connect",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "connect",
+      "sendto"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "4444,1337",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 4,
+     "min_severity": 0
+    },
+    {
+     "type": 28,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 1,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 4,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": [
+       4444,
+       1337
+      ]
+     }
+    ],
+    "names": [],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "more ports than a slot holds",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "connect",
+      "sendto"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "1,2,3,4,5,6,7,8,9",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 4,
+     "min_severity": 0
+    },
+    {
+     "type": 28,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "severity above the hook floor",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve",
+      "finit_module"
+     ],
+     "min_severity": "critical",
+     "match_comm": "insmod",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 1,
+     "min_severity": 4
+    },
+    {
+     "type": 18,
+     "min_severity": 4
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 1,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [
+     {
+      "policy_id": 1,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [
+     {
+      "key": "insmod",
+      "slots": 1
+     }
+    ],
+    "paths": [],
+    "policies": [
+     1
+    ]
+   }
+  }
+ },
+ {
+  "name": "path criterion on a module load",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "finit_module"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/tmp/evil.ko",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 18,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "event without a hook",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "ptrace"
+     ],
+     "min_severity": "",
+     "match_comm": "gdb",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 15,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "need_name": 0,
+    "need_path": 0,
+    "need_extra": 0,
+    "slots": [],
+    "names": [],
+    "paths": [],
+    "policies": []
+   }
+  }
+ },
+ {
+  "name": "slots follow the policy ids",
+  "input": {
+   "policies": [
+    {
+     "id": 9,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "bpf"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 33,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 4,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "socket"
+     ],
+     "min_severity": "",
+     "match_comm": "esp-tool",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 6,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "ptrace"
+     ],
+     "min_severity": "",
+     "match_comm": "gdb",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "kernel": false
+  },
+  "expected": {
+   "types": [
+    {
+     "type": 15,
+     "min_severity": 0
+    },
+    {
+     "type": 21,
+     "min_severity": 0
+    },
+    {
+     "type": 29,
+     "min_severity": 0
+    }
+   ],
+   "open_names": [],
+   "keep_names_added": [],
+   "lsm": {
+    "enabled": true,
+    "hook_mask": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "need_name": 1,
+    "need_path": 0,
+    "need_extra": 2,
+    "slots": [
+     {
+      "policy_id": 4,
+      "flags": 0,
+      "uid": 0,
+      "ip": "0.0.0.0",
+      "ports": []
+     },
+     {
+      "policy_id": 9,
+      "flags": 1,
+      "uid": 33,
+      "ip": "0.0.0.0",
+      "ports": []
+     }
+    ],
+    "names": [
+     {
+      "key": "esp-tool",
+      "slots": 1
+     }
+    ],
+    "paths": [],
+    "policies": [
+     4,
+     9
+    ]
+   }
+  }
+ }
+]
