@@ -1,6 +1,7 @@
 # Build output
 /build/
 /dist/
+/target/
 /wafio-host-agent
 *.test
 *.o

@@ -1,0 +1,511 @@
+// Wafio agent control plane.
+//
+// Bidirectional gRPC stream shared by two agent types:
+//
+//   WAF agent (cmd/wafio-waf-agent):
+//     → sends : Hello, Heartbeat, WAFDecisionEvent, CommandAck (KeyRotation,
+//               CertificateInstall and CachePurge ack), CertificateStatus,
+//               EdgeStatus
+//     ← receives: Welcome, BundleUpdate (WAF rules JSON), KeyRotation, Ping,
+//                 CertificateInstall, CachePurge
+//
+//   eBPF/host agent (cmd/wafio-host-agent):
+//     → sends : Hello, Heartbeat, CommandAck{id="ebpf:telemetry"} (telemetry)
+//     ← receives: Welcome, BundleUpdate (eBPF state / trace policies), Ping
+//     ← ignores : KeyRotation
+//
+// Authentication is entirely at the TLS layer — the client cert fingerprint
+// maps to mtls_credentials.project_id. The Hello message carries the
+// agent_name for DB lookup (WAF agents must be pre-registered; eBPF agents
+// are auto-created) and an optional host_key to bind to a host row.
+syntax = "proto3";
+
+package wafio.agent.v1;
+
+option go_package = "github.com/wafio/wafio-cp-backend/shared/agentpb;agentv1";
+
+service AgentControl {
+  // One bidirectional stream per running agent process. The first message
+  // the client sends MUST be Hello. The server replies with Welcome and
+  // (if the agent's bundle is stale) an immediate BundleUpdate.
+  rpc Stream(stream AgentMessage) returns (stream ServerMessage);
+  // Global public hash corpus over authenticated mTLS; never contains provider credentials.
+  rpc DownloadMalwareDatabase(MalwareDatabaseRequest) returns (stream MalwareDatabaseChunk);
+}
+
+// ─── agent → server ─────────────────────────────────────────────────────────
+
+// AgentMessage is the union of all messages an agent can send.
+// Both WAF and eBPF agents use this wrapper.
+message AgentMessage {
+  oneof kind {
+    Hello            hello     = 1; // both agents — first message on connect
+    Heartbeat        heartbeat = 2; // both agents — liveness + host info
+    WAFDecisionEvent decision  = 3; // WAF agent only
+    CommandAck       ack       = 4; // WAF agent: KeyRotation, CertificateInstall and CachePurge ack
+                                    // eBPF agent: telemetry (id="ebpf:telemetry")
+    CertificateStatus certificate_status = 5; // WAF agent only, with feature "tls_certificates"
+    EdgeStatus        edge_status        = 6; // WAF agent only, with an "edge_*" feature
+  }
+}
+
+// Hello is the first message every agent sends after opening the stream.
+// Both agent types use Hello; fields used differ slightly:
+//
+//   WAF agent  : agent_name (required, must exist in DB), agent_version,
+//                hostname, bundle_generation, host_key (optional)
+//   eBPF agent : agent_name (auto-created if absent), agent_version,
+//                hostname, host_key (optional — binds agent to a host row)
+message Hello {
+  string agent_name        = 1;
+  string agent_version     = 2;
+  string hostname          = 3;
+  // WAF agent only: bundle generation the agent already has.
+  // Server skips BundleUpdate push when generation matches.
+  int64  bundle_generation = 4;
+  // field 5 (waf_key) removed — WAF keys were dropped in migration 000017.
+  reserved 5; reserved "waf_key";
+  // Both agents (optional). When non-empty the server matches it against the
+  // hosts table for the project. Omit for "host-less" deployments —
+  // authentication falls back to mTLS cert alone.
+  string host_key          = 6;
+  // Optional kind hint sent by the agent binary on first registration.
+  // "waf" for WAF agents, "host" or "ebpf" for host/eBPF agents.
+  // When the agent is already registered in the DB the hint is ignored;
+  // when it is a new agent the server uses this to set the correct kind.
+  string agent_kind        = 7;
+  // Optional capability names the agent binary reports. The WAF agent sends
+  // "script_rules" when it can run script rules and "no_script_rules" when it
+  // cannot (it ships without the script sidecar). A v1 agent sent other names
+  // (semantic_only, semantic_keys_jwt_graphql, field_rules_v2,
+  // custom_rule_field_paths); the server ignores them, and every agent gets
+  // the same bundle. "tls_certificates": the WAF agent serves an app over TLS
+  // from the bundle's settings, accepts CertificateInstall and sends
+  // CertificateStatus. "edge_redirects", "edge_compression" and
+  // "edge_static_files": the WAF agent applies that part of an app's edge
+  // settings from the bundle and reports it in EdgeStatus. "edge_cache": the
+  // same for the response cache, and the agent also accepts CachePurge. Every
+  // build that has the cache sends "edge_cache", also when its cache directory
+  // is unusable (EdgeStatus says so); a missing name reads as an agent that is
+  // too old. Unknown names are ignored.
+  repeated string features = 8;
+}
+
+// Heartbeat is sent by both agents for liveness and host-info updates.
+// Frequency: every N seconds as negotiated in Welcome.heartbeat_seconds.
+// host_info_json is sent on first heartbeat after connect and every 5 min.
+message Heartbeat {
+  int64  unix_time       = 1;
+  uint64 decisions_total = 2;
+  uint64 blocks_total    = 3;
+  // JSON-encoded HostInfo snapshot. Sent on the first heartbeat after
+  // connect and every 5 minutes thereafter to keep the dashboard fresh.
+  // Empty when unchanged since last send.
+  bytes  host_info_json  = 4;
+
+  // WAF agent inspection-health counters (added in v1.2). Cumulative since
+  // the agent process started; they reset on restart. `optional` gives them
+  // explicit presence so the control plane can tell "agent too old to
+  // report" (unset) from "reported zero". eBPF/host agents leave them unset.
+  //
+  //   analyze_panics_total          panics recovered by Analyze (request
+  //                                 allowed without full inspection)
+  //   engine_panics_total           semantic-engine panics recovered in-scan
+  //   partial_coverage_total        requests whose semantic scan did not
+  //                                 cover the whole request (a coverage
+  //                                 gap, see the coverage field)
+  //   parse_budget_exhausted_total  engine scans that skipped relaxed-parse
+  //                                 variants because the work budget ran out
+  optional uint64 analyze_panics_total         = 5;
+  optional uint64 engine_panics_total          = 6;
+  optional uint64 partial_coverage_total       = 7;
+  optional uint64 parse_budget_exhausted_total = 8;
+
+  // WAF agent bundle provenance (added in v1.3). eBPF/host agents and
+  // older WAF agents leave them unset.
+  //
+  //   bundle_source      where the WAF config in force came from:
+  //                      "live"        applied from this control plane stream
+  //                      "cache"       loaded from the agent's on-disk
+  //                                    last-bundle.json at startup
+  //                      "cache_stale" as "cache", but the file is older than
+  //                                    the agent's max cache age (default 7 d)
+  //                      ""            no bundle applied yet
+  //   bundle_generation  generation of the bundle in force (0 = none)
+  optional string bundle_source     = 9;
+  optional int64  bundle_generation = 10;
+
+  // WAF agent script-rule and recovered-panic counters (added in v1.4).
+  // Cumulative since the agent process started, like fields
+  // 5-8; eBPF/host agents and older WAF agents leave them unset.
+  //
+  //   script_incomplete_total      script-rule evaluations that did not
+  //                                finish (timeout, sandbox limit, panic,
+  //                                runtime error, request budget spent);
+  //                                each made the verdict LOG at worst
+  //   script_errors_total          the runtime-error share of it
+  //   script_rules_rejected_total  script rules dropped at bundle load for
+  //                                referencing a builtin outside the allowlist
+  //   script_runs_in_flight        script runs whose goroutine has not exited
+  //                                yet (gauge; a timed-out run stops at its
+  //                                next operation)
+  //   agent_panics_total           other panics the agent recovered (WebSocket
+  //                                relay, IP-jail enforcement); analyze and
+  //                                engine panics are fields 5-6
+  optional uint64 script_incomplete_total     = 11;
+  optional uint64 script_errors_total         = 12;
+  optional uint64 script_rules_rejected_total = 13;
+  optional int64  script_runs_in_flight       = 14;
+  optional uint64 agent_panics_total          = 15;
+
+  // WAF agent analyze latency over the last 5 minutes (added in v1.4),
+  // estimated from a histogram with buckets at
+  // 0.25/0.5/1/2/5/10/25/50/100/250/1000 ms. analyze_latency_samples is the
+  // number of analyses in that window; the percentiles are unset when it is 0.
+  // Values are microseconds; a value in the overflow bucket reports 1 s.
+  optional uint64 analyze_latency_p50_us  = 16;
+  optional uint64 analyze_latency_p95_us  = 17;
+  optional uint64 analyze_latency_p99_us  = 18;
+  optional uint64 analyze_latency_samples = 19;
+
+  // Custom GUI/tuning rules the WAF agent dropped at bundle load because a
+  // regex was invalid or over the program budget, since agent
+  // start. Sent by the agent; the control plane does not store it yet (the
+  // rule list reports each such rule as regex_error).
+  optional uint64 regex_rules_dropped_total = 20;
+}
+
+// WAFDecisionEvent is sent by the WAF agent only (eBPF agents do not send this).
+// One event per HTTP request the inline proxy analyzed.
+// Sampled on the agent side to avoid flooding the stream.
+message WAFDecisionEvent {
+  int64  ts_unix         = 1;
+  string method          = 2;
+  string host            = 3;
+  string uri             = 4;
+  string remote_ip       = 5;
+  int32  status          = 6;
+  int32  score           = 7;
+  string action          = 8; // allow|block|monitor
+  repeated string categories = 9;
+  string match_detail    = 10;
+  string analyze_method  = 11;
+  string app_id          = 12;
+  string user_agent      = 13;
+  string content_type    = 14;
+  int32  body_size       = 15;
+  string body_preview    = 16; // first 512 characters of the body, redacted like request_body
+  string cwe             = 17;
+  int32  latency_us      = 18;
+  // Injection enrichment fields (added in v1.1).
+  string match_source                   = 19; // e.g. "header:User-Agent", "body", "query:id", "path"
+  map<string, string> request_headers   = 20; // request headers, credentials redacted (Authorization/Cookie dropped, secret-named values "[redacted]", the match_source input kept)
+  string request_body                   = 21; // request body (first 4096 bytes, empty if binary), secret-named form/JSON/multipart field values "[redacted]"
+  string query_params                   = 22; // query string from URI (e.g. "id=1&q=test"), secret-named values "[redacted]"
+  string payload_type                   = 23; // detected payload type: json/xml/form-urlencoded/etc.
+  // Semantic-scan coverage (added in v1.2). "" = the semantic stage covered
+  // the whole request (or the agent predates the field); otherwise the
+  // comma-separated gap flags also stamped into match_detail as
+  // "coverage:<flags>", e.g. "field_cap,body_binary".
+  string coverage                       = 24;
+  // true: an engine named the match_source input itself (it flagged that
+  // header, parameter or body field value); false: guessed (a
+  // hit on the whole URI), naming no input, or an agent that predates the
+  // field. Only an exact source keeps a secret-named value;
+  // the control plane redacts again at ingest with it (added in v1.9).
+  bool   match_source_exact             = 25;
+}
+
+// CommandAck is used by both agents but for different purposes:
+//
+//   WAF agent  : acknowledges a KeyRotation command (command_id matches
+//                the rotation's command_id; ok=true on success).
+//   eBPF agent : sends telemetry using command_id="ebpf:telemetry", ok=true,
+//                and a JSON-encoded PushPayload in the error field (repurposed
+//                as a data carrier — not an actual error string).
+message CommandAck {
+  string command_id = 1;
+  bool   ok         = 2;
+  string error      = 3;
+  // payload (v1.9.0): the gzip of the JSON PushPayload a host
+  // agent otherwise puts in error, with command_id="ebpf:telemetry:v2".
+  // Sent only on a stream whose control plane announced telemetry_gzip in
+  // a telemetry:demand BundleUpdate; older control planes never see it.
+  bytes  payload    = 4;
+}
+
+// CertificateStatus is sent by a WAF agent with the feature "tls_certificates"
+// for each app whose bundle entry turns TLS on: once after each applied bundle,
+// and again whenever the state or the certificate in use changes. Only a
+// control plane that sends TLS settings in the bundle receives it; an older
+// one ignores the unknown message. It never carries private key material.
+// The server treats every field as untrusted input; docs/agent-protocol.md
+// lists its checks (the app's assignment to this agent, the certificate looked
+// up by project, app and id, request_id, sizes, CERTIFICATE blocks only).
+message CertificateStatus {
+  string app_id            = 1;
+  // "acme" (the agent orders and renews the certificate) or "uploaded"
+  // (the certificate came in a CertificateInstall).
+  string source            = 2;
+  // "pending"  an ACME order is in progress
+  // "active"   a certificate is in use (after an order, a renewal or an install)
+  // "failed"   the last order or install failed; chain_pem is set when an
+  //            older certificate is still in use
+  // "missing"  TLS is on and the bundle names a certificate that the agent
+  //            does not hold: there is none to serve yet, or the agent still
+  //            serves the previous one, which chain_pem and leaf_sha256 then
+  //            describe. For "uploaded" this asks for a CertificateInstall;
+  //            the agent repeats it about once a minute while the bundle names
+  //            a certificate it does not hold.
+  string state             = 3;
+  // For "uploaded": the certificate_id the bundle names. Empty for "acme".
+  string certificate_id    = 4;
+  // The chain in use, leaf first (public material). Empty when none is in use.
+  // Only CERTIFICATE blocks, at most 10 certificates and 64 KiB.
+  bytes  chain_pem         = 5;
+  // Lower-case hex SHA-256 of the DER of the leaf in chain_pem.
+  string leaf_sha256       = 6;
+  // "failed": why, for the dashboard. At most 1 KiB, never key material.
+  string error             = 7;
+  // "pending" or "failed": when the agent tries again; 0 when nothing is planned.
+  int64  next_attempt_unix = 8;
+  // The ACME request id of the bundle entry this state answers (a new id in
+  // the bundle asks the agent to order now). Empty for "uploaded".
+  string request_id        = 9;
+  // When the agent saw this state. The server records its own receive time.
+  int64  unix_time         = 10;
+}
+
+// EdgeStatus is sent by a WAF agent that sends one of the "edge_*" Hello
+// features. After each applied bundle and when the stream comes up it goes to
+// every app in the bundle: an app with no edge part on gets one with no
+// features and no counters, so the dashboard learns which generation the
+// agent runs after a part is turned off. The refresh from time to time, with
+// fresh counters, covers only the apps that have an edge part on. When the
+// cache directory is unusable, the status of every app also says so, whether
+// that app's cache is on or off, so the dashboard can warn before an admin
+// turns the cache on. A control plane that does not handle it, and a reader
+// built before this message, skip it as an unknown kind. It never carries
+// file content or a visitor's request. The server treats every field as
+// untrusted input; docs/agent-protocol.md lists its checks.
+message EdgeStatus {
+  string app_id = 1;
+  // The generation of the bundle these states answer.
+  int64 generation = 2;
+  // One entry for each part of the app's edge settings that the bundle turns
+  // on (none for an app with no part on), plus one "cache" entry (refused,
+  // cache_dir_unusable, running_previous false) when the cache directory is
+  // unusable, even if the cache is off.
+  repeated EdgeFeatureState features = 3;
+  // Unset when the app has no cache part.
+  EdgeCacheCounters cache = 4;
+  // Unset when the app has no compression part.
+  EdgeCompressionCounters compression = 5;
+  // When the agent built this status. The server records its own receive time.
+  int64 unix_time = 6;
+}
+
+// EdgeFeatureState is the outcome of applying one part of an app's edge
+// settings.
+message EdgeFeatureState {
+  // "redirects", "compression", "static_files" or "cache".
+  string feature          = 1;
+  // "applied" (the part runs as the bundle says) or "refused" (the agent
+  // could not apply it).
+  string state            = 2;
+  // For "refused": "invalid", "root_missing", "root_not_directory",
+  // "root_unreadable", "root_forbidden", "cache_dir_unusable",
+  // "disk_too_small" or "memory_too_small". Empty for "applied".
+  string code             = 3;
+  // For "refused": a path or numbers, at most 256 bytes, no control character,
+  // never file content. Empty for "applied".
+  string detail           = 4;
+  // For "refused": true when the agent keeps running the part of the bundle it
+  // applied before, false when the part is off.
+  bool   running_previous = 5;
+}
+
+// EdgeCacheCounters count the response cache of one app over the last hour,
+// kept by the agent in one-minute buckets (the agent sends the sum of the
+// buckets still inside the hour, not a total since start), and report three
+// gauges of the moment.
+message EdgeCacheCounters {
+  uint64 requests            = 1;
+  uint64 hits_memory         = 2;
+  uint64 hits_disk           = 3;
+  uint64 misses              = 4;
+  uint64 bypass              = 5;
+  uint64 stale               = 6;
+  uint64 stored              = 7;
+  uint64 skipped_no_lifetime = 8;
+  uint64 skipped_private     = 9;
+  uint64 skipped_too_large   = 10;
+  uint64 skipped_streamed    = 11;
+  uint64 skipped_disk_full   = 12;
+  uint64 evictions           = 13;
+  uint64 corrupt             = 14;
+  // Gauges, not counted over the hour.
+  uint64 disk_bytes          = 15;
+  uint64 memory_bytes        = 16;
+  uint64 objects             = 17;
+}
+
+// EdgeCompressionCounters count the compressed answers of one app over the
+// last hour, as EdgeCacheCounters do.
+message EdgeCompressionCounters {
+  uint64 responses         = 1;
+  uint64 skipped_streamed  = 2;
+  uint64 bytes_saved       = 3;
+}
+
+// ─── server → agent ─────────────────────────────────────────────────────────
+
+// ServerMessage is the union of all messages the server can push.
+message ServerMessage {
+  oneof kind {
+    Welcome             welcome              = 1; // both agents — reply to Hello
+    BundleUpdate        bundle               = 2; // WAF agent: WAF rules JSON
+                                                  // eBPF agent: eBPF state / trace policies
+    KeyRotation         key_rotation         = 3; // WAF agent only (eBPF agents ignore this)
+    Ping                ping                 = 4; // both agents — liveness probe
+    FetchSecurityData   fetch_security_data  = 5; // both agents — refresh local security data
+    CertificateInstall  certificate_install  = 7; // WAF agent with feature "tls_certificates" only
+    CachePurge          cache_purge          = 8; // WAF agent with feature "edge_cache" only
+  }
+
+  // field 6 (self_update) removed — control-plane push updates never had a
+  // caller and shipped full binaries over the wire. Agents update
+  // via the signed wafio.cloud release channel + operator install instead.
+  reserved 6; reserved "self_update";
+}
+
+// Welcome is sent by the server to both agents immediately after Hello validation.
+message Welcome {
+  string agent_id          = 1;
+  int64  server_time_unix  = 2;
+  uint32 heartbeat_seconds = 3;
+}
+
+// BundleUpdate carries a JSON payload whose content differs per agent type:
+//
+//   WAF agent  : full WAF rules + config (apps, sensitivity, mode, etc.)
+//                parsed by the WAF runtime (semantic engines + decision engine).
+//   eBPF agent : one of:
+//                  {"ebpf_state": {...}}       — firewall desired state push
+//                  {"trace_policies": [...]}   — runtime security policy sync
+//
+// bundle_json should be treated as opaque by the transport layer.
+message BundleUpdate {
+  string command_id = 1;
+  int64  generation = 2;
+  bytes  bundle_json = 3;
+}
+
+// KeyRotation is sent by the server to WAF agents only.
+// eBPF/host agents receive but ignore this message.
+// The WAF agent acks with CommandAck{command_id, ok=true} then reconnects
+// so the next Hello carries the new host_key.
+message KeyRotation {
+  string command_id          = 1;
+  string new_host_key        = 2; // optional; "" means leave unchanged
+  // field 3 (new_waf_keys) removed — WAF keys were dropped in migration 000017.
+  reserved 3; reserved "new_waf_keys";
+}
+
+// CertificateInstall carries an uploaded certificate chain and its private key
+// to the WAF agent that serves the app. The server sends it only on a stream
+// that reports the Hello feature "tls_certificates" and whose mTLS credential
+// is bound by host-key enrollment to this agent's host, kind and name; a
+// project-wide credential never receives a key. At send time it checks that
+// the app is assigned to this agent in this project. It sends it when a
+// CertificateStatus reports the app "missing" for the certificate that the
+// latest BundleUpdate names: a connect, an upload, a replace and a move of the
+// app each send such a bundle, and the agent asks by reporting "missing" once
+// it has applied it, and again about once a minute while it still lacks the
+// certificate. The server answers the same certificate on the same stream at
+// most once per 50 seconds, so a repeat after 60 seconds is never refused, and
+// not again after a refusal that the same bytes would meet again, until it has
+// sent the stream another bundle. Every delivery is audited.
+//
+// An upload or a replace always gets a new certificate_id, so an id never
+// names other bytes. The agent refuses an install that its latest applied
+// bundle does not name (app_id, certificate_id and leaf_sha256), checks that
+// the key matches the leaf and that leaf_sha256 matches the chain, writes the
+// pair into its key directory and acks with CommandAck{command_id, ok, error}.
+// error is one of the codes in docs/agent-protocol.md, never free text. An
+// agent that already holds this certificate_id with this leaf_sha256 acks ok
+// without writing. It deletes the files of a certificate its bundle no longer
+// names. A key already sent to an agent that is offline, removed or no longer
+// serves the app is not recalled; replace the certificate instead. Key material
+// is never logged, never put in an ack and never sent in a BundleUpdate.
+message CertificateInstall {
+  string command_id     = 1;
+  // Canonical lower-case UUIDs.
+  string app_id         = 2;
+  string certificate_id = 3;
+  // Only CERTIFICATE blocks, leaf first, at most 10 certificates and 64 KiB.
+  // Any other block is refused.
+  bytes  chain_pem      = 4;
+  // One PKCS#8, PKCS#1 or SEC1 private key, PEM, without a passphrase.
+  // At most 16 KiB.
+  bytes  key_pem        = 5 [debug_redact = true];
+  // Lower-case hex SHA-256 of the DER of the leaf in chain_pem.
+  string leaf_sha256    = 6;
+}
+
+// CachePurge asks the WAF agent to remove stored answers of one app from its
+// response cache. The server sends it only to a stream whose Hello holds
+// "edge_cache", for an app that is assigned to that agent. A purge for an
+// agent that is offline waits and is sent again after the next connect. The
+// agent answers with CommandAck{command_id, ok, error}, where error is one of
+// "" (done), "not_in_bundle" (the app is not in the agent's bundle),
+// "cache_off" (the app has no cache), "invalid" (scope or url not accepted) or
+// "busy" (try again later).
+message CachePurge {
+  string command_id = 1;
+  string app_id     = 2; // canonical lower-case UUID
+  // "url" (one stored target, with every encoding and Vary variant),
+  // "prefix" (every answer whose target path starts with url) or "app"
+  // (everything the app has stored).
+  string scope      = 3;
+  // For "url" and "prefix": a path that starts with "/" (every scheme and
+  // host of the app) or an absolute http:// or https:// URL (that host only:
+  // lower case, default port removed). The control plane sends everything
+  // after the host as the admin typed it, so the agent reads it the way it
+  // reads the request target of a request before it makes the key of a
+  // stored copy: the path is decoded, "." and ".." segments are resolved and
+  // it is escaped again with upper-case hex (/a%2db and /a%2Db name one
+  // copy), and the query is kept byte for byte, with " < > written %22 %3C
+  // %3E as in the key (?a=1&b=2 and ?b=2&a=1 are two copies). "url" is then
+  // compared with the whole stored target, query included; "prefix" compares
+  // the path only. Empty for "app".
+  string url        = 4;
+}
+
+// Ping is sent by the server to both agents as a liveness probe.
+// Agents reply with a bare Heartbeat (unix_time only).
+message Ping {
+  int64 nonce = 1;
+}
+
+// FetchSecurityData is sent by the server to instruct agents to (re-)download
+// their local security data (GeoIP, Firehol, JA3, bot UA).
+// Agents run the equivalent of `wafio-waf-agent fetch-data` then hot-reload
+// their runtime. They ack with CommandAck{command_id, ok, error}.
+message FetchSecurityData {
+  string command_id = 1;
+  // Comma-separated component filter, e.g. "geoip-country,ja4".
+  // Empty means all components for the agent profile.
+  string components = 2;
+  // When true, re-download even if local files are up-to-date.
+  bool   force      = 3;
+  // Fetch malware hashes from DownloadMalwareDatabase instead of the provider.
+  bool malware_from_control_plane = 4;
+}
+
+message MalwareDatabaseRequest {}
+message MalwareDatabaseChunk {
+  bytes data = 1;
+  // Final frame only: SHA-256 of the complete corpus. No data in final frame.
+  string sha256 = 2;
+}

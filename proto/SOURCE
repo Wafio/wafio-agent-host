@@ -1,0 +1,5 @@
+# Vendored copy; scripts/sync-proto.sh <tag> rewrites this file.
+repo: Wafio/wafio-cp-backend
+path: shared/proto/agent/v1/agent_control.proto
+tag: shared/v0.5.0
+sha256: 4a10eef503457ac25eae11041642f9992bbbc8c177e75a4978960468ee923818
