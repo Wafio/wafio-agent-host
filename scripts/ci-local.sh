@@ -107,6 +107,7 @@ step "proto copy" scripts/sync-proto.sh --check
 step "cargo fmt" cargo fmt --all --check
 step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
 step "cargo test" cargo test --locked --workspace
+step "cargo deny" cargo deny --locked check
 step "crate advisories" python3 -B scripts/advisories.py Cargo.lock
 step "crate notices" python3 -B scripts/gen-notices.py --check NOTICES.txt
 step "eBPF objects" ebpf_objects

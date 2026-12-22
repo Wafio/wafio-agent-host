@@ -33,7 +33,7 @@ the firewall and trace policy model and a few helpers come from
 - To run: Linux x86_64, kernel 5.10 or later with BTF (`/sys/kernel/btf/vmlinux`),
   root or the capabilities listed under "Capabilities".
 - To build the BPF objects: `clang`, `llvm` and `libbpf-dev` on Linux, or Docker.
-- For the gates: `golangci-lint`, and `gitleaks` or Docker.
+- For the gates: `golangci-lint`, `cargo-deny`, and `gitleaks` or Docker.
 - `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.5.0`, which `go`
   fetches from the public wafio-cp-backend repository. To change `shared` and this
   agent together, check out wafio-cp-backend next to this repo and use an untracked
@@ -66,7 +66,8 @@ scripts/ci-local.sh
 that no agent files, tracker IDs or planning-doc references are tracked,
 `golangci-lint`, `go build`, `go vet`, `go test`, `go test -race`, `govulncheck`,
 for the Rust code under `crates/` the format check, clippy, the tests, the copy of
-the protocol file, the advisories and the notices of the crates, then the BPF
+the protocol file, `cargo deny` (licences, sources, advisories; it fetches the
+advisory database), the advisories and the notices of the crates, then the BPF
 object build, and as root the kernel verifier tests. The kernel
 scenarios that change a machine's firewall run only in VMs: see `docs/lab.md`
 and `.github/workflows/ebpf-vm.yml` (manual dispatch).

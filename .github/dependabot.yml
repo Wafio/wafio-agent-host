@@ -1,6 +1,6 @@
 # Dependabot keeps the Go modules, the crates and the pinned actions of the workflows current. It leaves out the BPF C
 # sources, which have no package manager, and the tools that ci.yml and scripts/ci-local.sh download at a fixed version
-# (gitleaks, golangci-lint, govulncheck).
+# (gitleaks, golangci-lint, cargo-deny, govulncheck).
 version: 2
 updates:
   - package-ecosystem: gomod

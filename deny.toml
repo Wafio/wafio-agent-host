@@ -1,0 +1,22 @@
+# cargo deny check: the licences, sources and advisories of every crate, tests and build scripts included.
+
+[graph]
+targets = ["x86_64-unknown-linux-musl"]
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+# ring is the only crypto library.
+deny = ["aws-lc-sys", "native-tls", "openssl-sys"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
