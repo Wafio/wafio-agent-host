@@ -1,17 +1,25 @@
 //! Downloads the country database: DB-IP Lite without a key, MaxMind GeoLite2 with one.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
-
 mod archive;
 mod http;
+mod replace;
+mod source;
+mod tar;
+#[cfg(test)]
+mod tests;
 
-use std::{io, path::PathBuf};
+use std::{
+    fmt, fs, io,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
 
 use thiserror::Error;
+
+use self::{
+    http::{Client, Limits},
+    source::Database,
+};
 
 /// The set of databases an agent needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,12 +35,36 @@ pub const DB_IP_URL: &str = "https://download.db-ip.com/free/dbip-%s-lite-%s.mmd
 pub const MAXMIND_URL: &str =
     "https://download.maxmind.com/app/geoip_download?edition_id=%s&license_key=%s&suffix=tar.gz";
 
+/// Where the databases go when [`Request::dir`] is empty.
+const DEFAULT_DIR: &str = "security-data";
+
 /// DB-IP publishes one file a month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Month {
     pub year: u16,
     /// 1 to 12.
     pub month: u8,
+}
+
+impl Month {
+    fn previous(self) -> Self {
+        match self.month {
+            2.. => Self {
+                month: self.month - 1,
+                ..self
+            },
+            _ => Self {
+                year: self.year.saturating_sub(1),
+                month: 12,
+            },
+        }
+    }
+}
+
+impl fmt::Display for Month {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
 }
 
 #[derive(Clone)]
@@ -80,5 +112,63 @@ pub enum FetchError {
 }
 
 pub async fn run(request: &Request) -> Result<Report, FetchError> {
-    todo!()
+    check_only(request.only.as_deref())?;
+    let database = match request.profile {
+        Profile::HostAgent => &Database::COUNTRY,
+    };
+    let component = fetch(request, database, &Client::system(Limits::DEFAULT)).await?;
+    Ok(Report {
+        components: vec![component],
+    })
+}
+
+/// The profile holds one component, so `only` selects nothing: a name it does not hold stops before any download.
+fn check_only(only: Option<&str>) -> Result<(), FetchError> {
+    only.unwrap_or_default()
+        .split(',')
+        .map(|name| name.trim().to_lowercase())
+        .find(|name| !matches!(name.as_str(), "" | "geoip-country" | "geoip"))
+        .map_or(Ok(()), |name| Err(FetchError::UnknownComponent(name)))
+}
+
+/// Downloads one database, or keeps the file that is already there.
+async fn fetch(
+    request: &Request,
+    database: &Database,
+    client: &Client,
+) -> Result<Component, FetchError> {
+    let root = match request.dir.as_os_str().is_empty() {
+        true => Path::new(DEFAULT_DIR),
+        false => &request.dir,
+    };
+    let directory = root.join("geoip");
+    let path = directory.join(database.file);
+    // An empty file is what a full disk leaves behind: it does not count as a database.
+    let kept =
+        !request.force && fs::metadata(&path).is_ok_and(|file| file.is_file() && file.len() > 0);
+    let written_bytes = if kept {
+        0
+    } else {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(&directory)
+            .map_err(|source| FetchError::Write {
+                path: directory.clone(),
+                source,
+            })?;
+        let download = source::download(client, request, database).await?;
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || replace::replace(&target, &download))
+            .await
+            .map_err(|error| FetchError::Write {
+                path: path.clone(),
+                source: io::Error::other(error),
+            })??
+    };
+    Ok(Component {
+        name: database.component,
+        path,
+        written_bytes,
+    })
 }

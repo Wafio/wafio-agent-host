@@ -2,16 +2,19 @@
 //!
 //! The control plane runs the same checks before it stores a state.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+mod coverage;
+mod local;
+mod port_table;
+mod review;
 
 use serde::{Serialize, Serializer};
 
 use super::{DesiredState, ListChange};
-use crate::Timestamp;
+use crate::{Timestamp, ip::PrefixError};
+
+/// The SSH port the check guards when no listener was found.
+pub(super) const DEFAULT_SSH_PORT: u16 = 22;
+const DEFAULT_CONTROL_PLANE_PORT: u16 = 9090;
 
 /// What the check needs to know about the running host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +47,19 @@ pub struct GuardFinding {
     pub code: GuardCode,
     #[serde(rename = "message")]
     pub detail: String,
+}
+
+impl GuardFinding {
+    pub(super) fn new(code: GuardCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    pub(super) fn invalid_ip(error: &PrefixError) -> Self {
+        Self::new(GuardCode::InvalidIp, error.to_string())
+    }
 }
 
 /// Stable codes the dashboard keys on: the refusals first, then the warnings.
@@ -130,7 +146,12 @@ pub fn check_lockout(
     state: &DesiredState,
     host: &HostFacts,
 ) -> Result<Vec<GuardFinding>, Vec<GuardFinding>> {
-    todo!()
+    let findings = review::review(state, host);
+    if findings.refusals.is_empty() {
+        Ok(findings.warnings)
+    } else {
+        Err(findings.refusals)
+    }
 }
 
 /// As [`check_lockout`] for the state on the host after one local change. `state` is the state before it, with the
@@ -140,5 +161,15 @@ pub fn check_local_change(
     state: &DesiredState,
     host: &HostFacts,
 ) -> Result<Vec<GuardFinding>, GuardFinding> {
-    todo!()
+    let Some(next) = local::state_after(change, state, host)? else {
+        return Ok(Vec::new());
+    };
+    let findings = review::review(&next, host);
+    match findings.refusals.into_iter().next() {
+        Some(refusal) => Err(refusal),
+        None => Ok(findings.warnings),
+    }
 }
+
+#[cfg(test)]
+mod tests;

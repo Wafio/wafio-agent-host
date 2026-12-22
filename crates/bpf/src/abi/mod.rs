@@ -20,6 +20,19 @@ macro_rules! c_structs {
 
         const _: () = assert!(size_of::<$name>() == $size && 0 $(+ size_of::<$ty>())* == $size);
 
+        #[cfg(test)]
+        impl $name {
+            pub(crate) const LAYOUT: $crate::abi::Layout = $crate::abi::Layout {
+                name: stringify!($name),
+                size: $size,
+                fields: &[$((
+                    stringify!($field),
+                    std::mem::offset_of!($name, $field),
+                    size_of::<$ty>(),
+                )),*],
+            };
+        }
+
         // SAFETY: a repr(C) struct of integers and integer arrays; the assertion above rules out padding.
         #[allow(unsafe_code)]
         unsafe impl aya::Pod for $name {}
@@ -34,6 +47,15 @@ macro_rules! c_structs {
     )*};
 }
 use c_structs;
+
+/// What a test compares with the BTF: each field with its offset and size.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    name: &'static str,
+    size: usize,
+    fields: &'static [(&'static str, usize, usize)],
+}
 
 /// The start of `bytes` as a `T`, or `None` when they are too short.
 #[allow(unsafe_code)]
