@@ -4,7 +4,7 @@ use wafio_host_golden::{Case, load};
 
 use super::*;
 use crate::{
-    defaults::EXE_DIRS,
+    defaults::{EXE_DIRS, IMAGE_DIRS},
     identity::{Check, Identity},
     testing::settings,
 };
@@ -164,6 +164,16 @@ fn extras() -> Roster {
         &["/opt/acme/bin/agentd", "relative/exe"],
         false,
     )
+}
+
+#[test]
+fn every_directory_searched_for_images_is_one_that_names_are_trusted_in() {
+    for dir in IMAGE_DIRS {
+        assert!(
+            dir.ends_with('/') && EXE_DIRS.iter().any(|trusted| dir.starts_with(trusted)),
+            "{dir}"
+        );
+    }
 }
 
 #[test]
