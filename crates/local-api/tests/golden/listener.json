@@ -1,0 +1,141 @@
+[
+ {
+  "name": "healthz needs no token",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/healthz"
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"ok\":true}"
+  }
+ },
+ {
+  "name": "healthz ignores a wrong token",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/healthz",
+   "authorization": "Bearer wrong"
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"ok\":true}"
+  }
+ },
+ {
+  "name": "healthz takes any method",
+  "input": {
+   "token": "golden-token",
+   "method": "POST",
+   "path": "/healthz"
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"ok\":true}"
+  }
+ },
+ {
+  "name": "a query leaves healthz open",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/healthz?full=1"
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"ok\":true}"
+  }
+ },
+ {
+  "name": "a longer path is not healthz",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/healthz/"
+  },
+  "expected": {
+   "status": 401,
+   "headers": {
+    "content-type": "application/json",
+    "www-authenticate": "Bearer realm=\"wafio-host-agent\""
+   },
+   "body": "{\"error\":\"unauthorized\"}"
+  }
+ },
+ {
+  "name": "an unknown path needs the token",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/metrics"
+  },
+  "expected": {
+   "status": 401,
+   "headers": {
+    "content-type": "application/json",
+    "www-authenticate": "Bearer realm=\"wafio-host-agent\""
+   },
+   "body": "{\"error\":\"unauthorized\"}"
+  }
+ },
+ {
+  "name": "an unknown path with the token",
+  "input": {
+   "token": "golden-token",
+   "method": "GET",
+   "path": "/metrics",
+   "authorization": "Bearer golden-token"
+  },
+  "expected": {
+   "status": 404,
+   "headers": {},
+   "body": ""
+  }
+ },
+ {
+  "name": "an agent without a token serves healthz",
+  "input": {
+   "token": "",
+   "method": "GET",
+   "path": "/healthz"
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"ok\":true}"
+  }
+ },
+ {
+  "name": "an agent without a token refuses the rest",
+  "input": {
+   "token": "",
+   "method": "GET",
+   "path": "/metrics",
+   "authorization": "Bearer "
+  },
+  "expected": {
+   "status": 401,
+   "headers": {
+    "content-type": "application/json",
+    "www-authenticate": "Bearer realm=\"wafio-host-agent\""
+   },
+   "body": "{\"error\":\"unauthorized\"}"
+  }
+ }
+]
