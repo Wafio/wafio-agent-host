@@ -1,3 +1,4 @@
+mod revision;
 
 use std::{fs, sync::Arc};
 
