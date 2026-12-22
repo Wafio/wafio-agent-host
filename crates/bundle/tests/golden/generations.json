@@ -1,0 +1,227 @@
+[
+ {
+  "name": "a generation must be positive",
+  "input": [
+   {
+    "generation": 0,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": -1,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "host bundle requires a positive generation",
+    "applied": false
+   },
+   {
+    "error": "host bundle requires a positive generation",
+    "applied": false
+   }
+  ]
+ },
+ {
+  "name": "the same delivery applies once",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": false
+   }
+  ]
+ },
+ {
+  "name": "same generation with new content applies",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{\"blocklist\":[]}}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{\"blocklist\":[]}}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": false
+   }
+  ]
+ },
+ {
+  "name": "an older generation is stale",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 3,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 5,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "stale ebpf_state bundle generation",
+    "applied": false
+   },
+   {
+    "error": "",
+    "applied": true
+   }
+  ]
+ },
+ {
+  "name": "each section keeps its own generation",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 2,
+    "bundle_json": "{\"trace_policies\":[]}"
+   },
+   {
+    "generation": 3,
+    "bundle_json": "{\"ebpf_state\":{},\"trace_policies\":[]}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{},\"trace_policies\":[]}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{},\"trace_policies\":[]}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "stale ebpf_state bundle generation",
+    "applied": false
+   },
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": false
+   }
+  ]
+ },
+ {
+  "name": "a failed apply is not recorded",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}",
+    "apply_error": "firewall unavailable"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{\"ebpf_state\":{}}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "firewall unavailable",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": false
+   }
+  ]
+ },
+ {
+  "name": "an empty object is never a duplicate",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "{}"
+   },
+   {
+    "generation": 4,
+    "bundle_json": "{}"
+   }
+  ],
+  "expected": [
+   {
+    "error": "",
+    "applied": true
+   },
+   {
+    "error": "",
+    "applied": true
+   }
+  ]
+ },
+ {
+  "name": "not an object",
+  "input": [
+   {
+    "generation": 4,
+    "bundle_json": "7"
+   }
+  ],
+  "expected": [
+   {
+    "error": "<decode error>",
+    "applied": false
+   }
+  ]
+ }
+]
