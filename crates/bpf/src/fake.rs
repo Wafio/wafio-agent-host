@@ -1,4 +1,7 @@
-//! In-memory [`Map`] for tests. Keys match exactly, also where the kernel map is an LPM trie.
+//! In-memory [`Map`] for tests, and the map sets built from it. Keys match exactly, also where the kernel map is an
+//! LPM trie.
+
+mod map_sets;
 
 use std::{
     collections::BTreeMap,
@@ -6,7 +9,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use crate::{Map, MapError};
+use crate::{BoxMap, Map, MapError};
+
+pub use map_sets::{firewall_maps, lsm_maps, trace_maps};
 
 /// Clones share the entries: a test keeps one and hands the other to the code under test.
 pub struct FakeMap<K, V> {
@@ -62,6 +67,15 @@ impl<K: Ord + Clone, V: Clone> FakeMap<K, V> {
             .collect()
     }
 
+    /// This map for a field of a map set; the clone that stays with the test sees every write.
+    pub fn boxed(&self) -> BoxMap<K, V>
+    where
+        K: Send + 'static,
+        V: Send + 'static,
+    {
+        Box::new(self.clone())
+    }
+
     fn state(&self) -> MutexGuard<'_, State<K, V>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -102,6 +116,13 @@ impl<K: Ord + Clone + Send, V: Clone + Send> Map<K, V> for FakeMap<K, V> {
         Ok(())
     }
 
+    fn insert_new(&mut self, key: &K, value: &V) -> Result<bool, MapError> {
+        if self.state().entries.contains_key(key) {
+            return Ok(false);
+        }
+        self.insert(key, value).map(|()| true)
+    }
+
     fn remove(&mut self, key: &K) -> Result<bool, MapError> {
         let mut state = self.state();
         state.count_write()?;
@@ -123,12 +144,12 @@ impl<K: Ord + Clone + Send, V: Clone + Send> Map<K, V> for FakeMap<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BoxMap;
+    use crate::abi::GlobalConfig;
 
     #[test]
     fn behaves_like_a_hash_map_of_the_kernel() {
         let seen = FakeMap::new(2);
-        let mut map: BoxMap<u32, u64> = Box::new(seen.clone());
+        let mut map: BoxMap<u32, u64> = seen.boxed();
         map.insert(&2, &20).unwrap();
         map.insert(&1, &10).unwrap();
         assert!(matches!(map.insert(&3, &30), Err(MapError::Full)));
@@ -138,6 +159,37 @@ mod tests {
         assert!(!map.remove(&1).unwrap());
         assert_eq!(seen.entries(), [(2, 21)]);
         assert_eq!(map.capacity(), 2);
+    }
+
+    #[test]
+    fn a_new_entry_never_replaces_one() {
+        let mut map = FakeMap::new(2);
+        assert!(map.insert_new(&1u32, &10u64).unwrap());
+        assert!(!map.insert_new(&1, &11).unwrap());
+        assert!(map.insert_new(&2, &20).unwrap());
+        assert!(matches!(map.insert_new(&3, &30), Err(MapError::Full)));
+        assert_eq!(map.entries(), [(1, 10), (2, 20)]);
+    }
+
+    #[test]
+    fn a_map_set_holds_every_map() {
+        let config = FakeMap::array(1);
+        let mut maps = firewall_maps();
+        maps.config = config.boxed();
+        let trace = trace_maps();
+        assert!(maps.allow4.is_some() && trace.enforce.deferred.is_some());
+        assert_eq!(maps.jail.capacity(), 65_536);
+        assert_eq!(lsm_maps().hooks.len(), 15);
+        maps.config
+            .insert(
+                &0,
+                &GlobalConfig {
+                    enabled: 1,
+                    ..GlobalConfig::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(config.entries()[0].1.enabled, 1);
     }
 
     #[test]

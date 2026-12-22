@@ -1,6 +1,9 @@
 //! Loads the agent's BPF objects, attaches them, and gives typed access to their maps, rings and perf buffers.
 //!
-//! The API blocks. Unsafe code of the agent lives here only: the C layouts in [`abi`].
+//! The API blocks. Unsafe code of the agent lives here, for the C layouts in [`abi`], and in the one function of the geo
+//! crate that maps the country database.
+
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod abi;
 mod batch;

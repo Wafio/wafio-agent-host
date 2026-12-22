@@ -78,6 +78,7 @@ impl TraceProgram {
         todo!()
     }
 
+    /// Call from `spawn_blocking`, never from an async task: it loads and attaches every probe.
     pub fn attach(&mut self) -> Result<(TraceLinks, TraceAttachReport), AttachError> {
         todo!()
     }
@@ -91,3 +92,9 @@ impl TraceProgram {
         todo!()
     }
 }
+
+const _: () = {
+    const fn sent<T: Send>() {}
+    sent::<TraceProgram>();
+    sent::<TraceLinks>();
+};

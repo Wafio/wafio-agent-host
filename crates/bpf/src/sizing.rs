@@ -67,7 +67,8 @@ pub struct MapSizes {
     pub memory: HostMemory,
     pub possible_cpus: u32,
     pub maps: Vec<SizedMap>,
-    /// Set when a forced scale asks for more memory than the host should give.
+    /// Set when the scale is automatic and the host's memory could not be read: the maps keep the sizes the objects
+    /// declare.
     pub warning: Option<String>,
 }
 

@@ -6,10 +6,85 @@ use super::{c_structs, read_prefix};
 
 pub const FAMILY_IPV4: u8 = 2;
 pub const FAMILY_IPV6: u8 = 10;
+/// Families of the `/0` entries of the egress blocklist; the rest of the key is zero.
+pub const FAMILY_ANY_IPV4: u8 = 0xFD;
+pub const FAMILY_ANY_IPV6: u8 = 0xFE;
+
+/// What happens to a packet: the `action` of the events and of the configs.
+pub const ACTION_ALLOW: u32 = 0;
+pub const ACTION_DROP: u32 = 1;
+pub const ACTION_LOG: u32 = 2;
+pub const ACTION_RATELIMIT: u32 = 3;
+/// Monitor mode let the packet pass.
+pub const ACTION_WOULD_DROP: u32 = 4;
+
+/// `IpListVal::rule_type`.
+pub const RULE_BLOCKLIST: u32 = 1;
+pub const RULE_ALLOWLIST: u32 = 2;
+
+/// `PerfEventData::reason`.
+pub const REASON_BLOCKLIST: u8 = 1;
+pub const REASON_RATELIMIT_PPS: u8 = 2;
+pub const REASON_RATELIMIT_BPS: u8 = 3;
+pub const REASON_SYNFLOOD: u8 = 4;
+pub const REASON_CONNTRACK: u8 = 5;
+pub const REASON_GEOBLOCK: u8 = 6;
+pub const REASON_PORT_SCAN: u8 = 7;
+pub const REASON_ALLOWLIST: u8 = 8;
+pub const REASON_HTTP_PATTERN: u8 = 9;
+pub const REASON_PAYLOAD_SIZE: u8 = 10;
+pub const REASON_PORT_POLICY: u8 = 11;
+pub const REASON_EGRESS_IP: u8 = 12;
+pub const REASON_PACKET_PARSE: u8 = 13;
+
 /// `AllowVal::flags`: the prefix is allowed on every port.
 pub const ALLOW_FLAG_ALL: u32 = 1;
 pub const MAX_ALLOW_SCOPES: usize = 8;
 pub const MAX_SCAN_PORTS: usize = 32;
+/// Entries of the map of control plane endpoints.
+pub const MAX_CP_ENDPOINTS: usize = 16;
+
+/// `PortPolicyKey::direction`.
+pub const PORT_DIR_INGRESS: u8 = 0;
+pub const PORT_DIR_EGRESS: u8 = 1;
+pub const PORT_DIR_BOTH: u8 = 2;
+
+/// `ConnVal::tcp_state`.
+pub const CONN_NEW: u32 = 0;
+pub const CONN_ESTABLISHED: u32 = 1;
+pub const CONN_FIN: u32 = 2;
+pub const CONN_RESET: u32 = 3;
+
+/// Bits of `ConnVal::flags_seen` above the TCP flags. The host sent data on an inbound connection.
+pub const CONN_HOST_ACKED: u32 = 1 << 28;
+/// The host accepted the inbound connection.
+pub const CONN_VERIFIED: u32 = 1 << 29;
+/// The remote side of a flow this host opened.
+pub const CONN_REPLY: u32 = 1 << 30;
+/// This host opened the flow.
+pub const CONN_OUTBOUND: u32 = 1 << 31;
+
+/// How long a flow without packets stays in the connection table.
+pub const CONN_TCP_TTL_NS: u64 = 300_000_000_000;
+pub const CONN_TCP_ESTABLISHED_TTL_NS: u64 = 432_000_000_000_000;
+pub const CONN_UDP_TTL_NS: u64 = 30_000_000_000;
+
+/// Values of the country prefixes.
+pub const GEO_CIDR_BLOCKED: u8 = 1;
+pub const GEO_CIDR_ALLOWED: u8 = 2;
+
+/// `GeoConfig::mode`.
+pub const GEO_MODE_BLOCK: u32 = 0;
+pub const GEO_MODE_ALLOW: u32 = 1;
+
+/// `PerfEventData::rule_id` of a drop by country: the mode that dropped it.
+pub const GEO_EVENT_BLOCK_MODE: u32 = 1;
+pub const GEO_EVENT_ALLOW_MODE: u32 = 2;
+
+/// Slots of `FirewallMaps::state_full`.
+pub const STATE_FULL_RATE: u32 = 0;
+pub const STATE_FULL_SYN: u32 = 1;
+pub const STATE_FULL_PORT_SCAN: u32 = 2;
 
 /// A port in network byte order.
 #[repr(transparent)]
@@ -280,11 +355,12 @@ impl From<IpAddr> for IpKey {
 }
 
 impl IpKey {
-    /// The address, or `None` for a key of an unknown family.
+    /// The address, an IPv4-mapped one as IPv4. `None` for a key of another family: a packet the parser refused has
+    /// family 0; report it as `::`.
     pub fn address(&self) -> Option<IpAddr> {
         match self.family {
             FAMILY_IPV4 => self.addr.first_chunk::<4>().map(|v4| IpAddr::from(*v4)),
-            FAMILY_IPV6 => Some(IpAddr::from(self.addr)),
+            FAMILY_IPV6 => Some(IpAddr::from(self.addr).to_canonical()),
             _ => None,
         }
     }

@@ -61,3 +61,11 @@ impl PerfReader {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    const fn sent<T: Send>() {}
+    shared::<Stop>();
+    sent::<RingReader>();
+    sent::<PerfReader>();
+};

@@ -1,3 +1,5 @@
+mod constants;
+
 use std::{borrow::Cow, net::IpAddr};
 
 use super::*;
@@ -39,5 +41,12 @@ fn addresses_survive_the_key() {
     }
     let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
     assert_eq!(IpKey::from(mapped).family, FAMILY_IPV4);
+    let IpAddr::V6(v6) = mapped else { panic!() };
+    let key = IpKey {
+        family: FAMILY_IPV6,
+        addr: v6.octets(),
+        ..IpKey::default()
+    };
+    assert_eq!(key.address(), "203.0.113.7".parse().ok());
     assert_eq!(IpKey::default().address(), None);
 }

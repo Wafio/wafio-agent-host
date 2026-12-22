@@ -45,7 +45,7 @@ pub enum DetachError {
 
 #[derive(Debug, Error)]
 pub enum MapError {
-    /// The kernel's E2BIG: every slot is taken.
+    /// E2BIG, or ENOSPC from an LPM trie: every slot is taken.
     #[error("map is full")]
     Full,
     #[error("the object has no map {0}")]

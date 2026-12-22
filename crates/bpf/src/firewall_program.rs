@@ -66,6 +66,7 @@ impl FirewallProgram {
         todo!()
     }
 
+    /// Call from `spawn_blocking`, never from an async task: the netlink requests run on a runtime of their own.
     pub fn attach(
         &mut self,
         interface: &str,
@@ -86,7 +87,13 @@ impl FirewallProgram {
         self.features
     }
 
+    /// Call from `spawn_blocking`, as [`attach`](Self::attach).
     pub fn detach(self) -> Result<(), DetachError> {
         todo!()
     }
 }
+
+const _: () = {
+    const fn sent<T: Send>() {}
+    sent::<FirewallProgram>();
+};

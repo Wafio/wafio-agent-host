@@ -3,7 +3,36 @@
 use super::c_structs;
 
 pub const LSM_HOOKS: usize = 12;
-/// `LsmArm::flags`: only connections to public addresses are denied.
+/// Policies the object can hold: one bit of a mask for each.
+pub const LSM_SLOTS: usize = 64;
+
+/// Index of a hook in `LsmCtl::hook_mask`, and its bit in `LsmArm::hooks`.
+pub const LSM_HOOK_EXEC: u32 = 0;
+pub const LSM_HOOK_OPEN: u32 = 1;
+pub const LSM_HOOK_CONNECT: u32 = 2;
+pub const LSM_HOOK_SEND: u32 = 3;
+pub const LSM_HOOK_MODULE_FILE: u32 = 4;
+pub const LSM_HOOK_MODULE_DATA: u32 = 5;
+pub const LSM_HOOK_BPF: u32 = 6;
+pub const LSM_HOOK_UNLINK: u32 = 7;
+pub const LSM_HOOK_RENAME: u32 = 8;
+pub const LSM_HOOK_CHMOD: u32 = 9;
+pub const LSM_HOOK_CHOWN: u32 = 10;
+pub const LSM_HOOK_SOCKET: u32 = 11;
+
+/// `LsmSlot::flags`: the fields of the slot that must match.
+pub const LSM_NEED_UID: u32 = 1;
+pub const LSM_NEED_IP: u32 = 2;
+pub const LSM_NEED_PORT: u32 = 4;
+
+/// Why an operation was denied: a policy, a kill on its way, an arm.
+pub const LSM_STAT_POLICY: u32 = 0;
+pub const LSM_STAT_PENDING: u32 = 1;
+pub const LSM_STAT_ARMED: u32 = 2;
+
+/// Bits of `LsmArm::flags`.
+pub const LSM_ARM_ON: u32 = 1;
+/// Only connections to public addresses are denied.
 pub const LSM_ARM_PUBLIC: u32 = 2;
 
 /// Key of `wafio_lsm_names`, padded with zeros.
