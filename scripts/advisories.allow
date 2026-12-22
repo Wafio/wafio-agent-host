@@ -1,0 +1,2 @@
+# Advisories that scripts/advisories.py accepts: id | crate | reason | date reviewed (yyyy-mm-dd)
+# Add a line only after reading the advisory and checking that our code does not reach it. Say why.

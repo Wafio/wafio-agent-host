@@ -17,7 +17,9 @@ module of wafio-cp-backend.
     scripts/ci-local.sh     # the gate: must pass before a pull request
 
 The gate runs the secret scan, `golangci-lint`, build, vet, the tests with the race detector, `govulncheck`,
-the BPF build and, as root, the kernel verifier tests. Fix what it reports; do not disable a check.
+the BPF build and, as root, the kernel verifier tests. For the Rust code under `crates/` it also runs fmt,
+clippy, the tests, the protocol copy check, the crate advisories and the crate notices. Fix what it reports;
+do not disable a check.
 
 ## Rules
 

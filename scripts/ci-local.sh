@@ -4,7 +4,8 @@
 # and its BPF tests need Linux, so it runs on Linux only.
 #
 # It checks the working tree, uncommitted files included. The kernel verifier
-# tests need root and are skipped otherwise.
+# tests need root and are skipped otherwise. The Rust steps need rustup (the
+# toolchain is the one of rust-toolchain.toml) and Python 3.11 or newer.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -86,6 +87,10 @@ verifier() {
     -run 'TestBPFObjectsPassVerifier|TestBPFObjectMapSizes|TestTraceProtectedImagesMapMatchesAgent|TestBPFFirewallVerifierBudget|TestBPFTraceVerifierBudget|TestKernelMapFull' ./internal/ebpf/
 }
 
+script_tests() {
+  python3 -B -m unittest discover -q -s scripts && scripts/test-sync-proto.sh
+}
+
 dirty=$(git status --porcelain)
 [ -z "$dirty" ] || echo "note: uncommitted changes are checked too"
 
@@ -97,6 +102,13 @@ step "go vet" go vet ./...
 step "go test" go test ./...
 step "go test -race" go test -race -timeout 15m ./...
 step "govulncheck" go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+step "gate script tests" script_tests
+step "proto copy" scripts/sync-proto.sh --check
+step "cargo fmt" cargo fmt --all --check
+step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+step "cargo test" cargo test --locked --workspace
+step "crate advisories" python3 -B scripts/advisories.py Cargo.lock
+step "crate notices" python3 -B scripts/gen-notices.py --check NOTICES.txt
 step "eBPF objects" ebpf_objects
 if [ "$(id -u)" = 0 ]; then
   step "kernel verifier" verifier

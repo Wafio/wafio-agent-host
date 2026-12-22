@@ -6,8 +6,10 @@
 #   B. the Go standard library and the Go modules compiled into
 #      cmd/wafio-host-agent, each with its LICENSE text, the NOTICE file of the
 #      module when it has one, and the licence files inside linked packages
+#   C. the Rust standard library, musl and the crates compiled into the Rust
+#      build, written by scripts/gen-notices.py
 #
-# Needs the Go module cache.
+# Needs the Go module cache and cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=NOTICES.txt
@@ -127,6 +129,8 @@ while IFS='|' read -r mpath mdir ipath pdir; do
     echo
   } >> "$tmp"
 done < "$tmp.pkgs"
+
+python3 -B scripts/gen-notices.py >> "$tmp"
 
 mv "$tmp" "$out"
 echo "Wrote $out ($(wc -l < "$out") lines)"

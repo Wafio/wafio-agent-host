@@ -65,7 +65,9 @@ scripts/ci-local.sh
 `scripts/ci-local.sh` runs on Linux and covers: secret scan (gitleaks), a check
 that no agent files, tracker IDs or planning-doc references are tracked,
 `golangci-lint`, `go build`, `go vet`, `go test`, `go test -race`, `govulncheck`,
-the BPF object build, and as root the kernel verifier tests. The kernel
+for the Rust code under `crates/` the format check, clippy, the tests, the copy of
+the protocol file, the advisories and the notices of the crates, then the BPF
+object build, and as root the kernel verifier tests. The kernel
 scenarios that change a machine's firewall run only in VMs: see `docs/lab.md`
 and `.github/workflows/ebpf-vm.yml` (manual dispatch).
 
@@ -659,7 +661,7 @@ licenses/                 GPL-2.0 text, shipped as ebpf/COPYING in the bundle
 internal/ebpf/integration/  Linux integration fixtures and VM scenarios
 deploy/systemd/           unit and env example, shipped inside the bundle
 docs/lab.md               Linux lab and test levels
-scripts/                  ci-local.sh, build-ebpf.sh, build-dist.sh, gen-notices.sh
+scripts/                  ci-local.sh, build-ebpf.sh, build-dist.sh, gen-notices.sh and .py, advisories.py, sync-proto.sh
 .github/workflows/        ci.yml (pushes to main and pull requests), ebpf-vm.yml (manual)
 ```
 
