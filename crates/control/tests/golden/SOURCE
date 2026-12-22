@@ -10,5 +10,5 @@ file: hostinfo.json a278f0f317c3dc81bed97eecaf52a2badd58f874fa4cf5949d6ffff030cc
 file: settings.json ebc665d9c42d426760bf6e2d482c262a1e8da3eedc6b40c12a64743949553488
 path: shared/testdata/hostagent/telemetrygz
 file: encode.json 9dc499b10b62702a46d2a606e5901d62a11ff9afefee59faa08f11a75218f000
-file: limits.json a9d7090107282f259eeb2deafa9e2478448377bf21571a88f8e008537ff93876
+file: limits.json a9d7090107282f259eeb2deafa9e2478448377bf21571a88f8e008537ff93876 (here gzip_limits.json: the agent has limits of its own)
 file: members.json 43608cd8cd061cff0d60a3f5dd7cc064fe16770c7c1119b616a80a7e36d9f684
