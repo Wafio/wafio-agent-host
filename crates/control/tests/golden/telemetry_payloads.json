@@ -1,0 +1,1527 @@
+[
+ {
+  "name": "empty batch",
+  "input": {
+   "gzip": false,
+   "batches": [
+    {}
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 0,
+   "forward_filtered_unstored": 0
+  }
+ },
+ {
+  "name": "every part, plain JSON",
+  "input": {
+   "gzip": false,
+   "batches": [
+    {
+     "trace_events": [
+      {
+       "event_id": "ev-exec",
+       "process_start_ns": "123456789012",
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 1,
+       "event_name": "execve",
+       "category": "process",
+       "severity": 2,
+       "severity_name": "medium",
+       "comm": "sh",
+       "filename": "/bin/sh",
+       "args": "sh -c \"id \u003c\u00262\u003e\"",
+       "cwd": "/var/www",
+       "action": 0,
+       "action_name": "monitor",
+       "parent_comm": "nginx"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 4,
+       "event_name": "connect",
+       "category": "network",
+       "severity": 1,
+       "severity_name": "low",
+       "comm": "curl",
+       "port": 443,
+       "addr_family": 2,
+       "addr": "203.0.113.7",
+       "action": 0,
+       "action_name": "monitor",
+       "container_id": "0123456789ab",
+       "container_image": "nginx:1.27",
+       "container_name": "web",
+       "is_container": true,
+       "k8s_pod": "web-1",
+       "k8s_namespace": "shop",
+       "k8s_service_account": "default"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 15,
+       "event_name": "ptrace",
+       "category": "security",
+       "severity": 3,
+       "severity_name": "high",
+       "comm": "gdb",
+       "flags": 16,
+       "ret_val": -1,
+       "detail": 7,
+       "description": "attach",
+       "action": 1,
+       "action_name": "alert",
+       "policy_id": 9
+      }
+     ],
+     "firewall_events": [
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "src_ip",
+       "dst_ip": "dst_ip",
+       "src_port": 5,
+       "dst_port": 6,
+       "proto": "proto",
+       "action": "action",
+       "reason": "reason",
+       "tcp_flags": "tcp_flags",
+       "pkt_len": 11,
+       "rule_id": 12,
+       "geo_mode": "geo_mode"
+      },
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "2001:db8::1",
+       "dst_ip": "2001:db8::2",
+       "src_port": 0,
+       "dst_port": 0,
+       "proto": "UDP",
+       "action": "drop",
+       "reason": "blocklist",
+       "pkt_len": 0
+      }
+     ],
+     "enforcement": [
+      {
+       "timestamp": "timestamp",
+       "policy_id": 3,
+       "policy_name": "policy_name",
+       "action": "action",
+       "success": true,
+       "failure_reason": "failure_reason",
+       "mode": "mode",
+       "event": {
+        "event_id": "event_id",
+        "outcome_update": true,
+        "process_start_ns": "12",
+        "signal_outcome": "signal_outcome",
+        "signal_error": 14,
+        "activity_outcome": "activity_outcome",
+        "timestamp": "timestamp",
+        "timestamp_ns": 17,
+        "cgroup_id": 18,
+        "pid": 19,
+        "tid": 20,
+        "ppid": 21,
+        "uid": 22,
+        "gid": 23,
+        "event_type": 24,
+        "event_name": "event_name",
+        "category": "category",
+        "severity": 27,
+        "severity_name": "severity_name",
+        "comm": "comm",
+        "filename": "filename",
+        "args": "args",
+        "cwd": "cwd",
+        "path_unresolved": true,
+        "args_unreadable": true,
+        "exe_verified": true,
+        "flags": 36,
+        "ret_val": 37,
+        "detail": 38,
+        "port": 39,
+        "addr_family": 40,
+        "addr": "addr",
+        "description": "description",
+        "action": 43,
+        "action_name": "action_name",
+        "policy_id": 45,
+        "parent_comm": "parent_comm",
+        "grandparent_comm": "grandparent_comm",
+        "container_id": "container_id",
+        "container_image": "container_image",
+        "container_name": "container_name",
+        "is_container": true,
+        "is_privileged": true,
+        "k8s_pod": "k8s_pod",
+        "k8s_namespace": "k8s_namespace",
+        "k8s_service_account": "k8s_service_account"
+       },
+       "mitre_technique_id": "mitre_technique_id",
+       "mitre_technique_name": "mitre_technique_name",
+       "mitre_tactic": "mitre_tactic",
+       "severity": "severity",
+       "tags": [
+        "tags"
+       ]
+      },
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "policy_id": 3,
+       "policy_name": "no shells",
+       "action": "alert",
+       "success": true,
+       "mode": "userspace",
+       "event": {
+        "event_id": "ev-exec",
+        "process_start_ns": "123456789012",
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 2,
+        "severity_name": "medium",
+        "comm": "sh",
+        "filename": "/bin/sh",
+        "args": "sh -c \"id \u003c\u00262\u003e\"",
+        "cwd": "/var/www",
+        "action": 0,
+        "action_name": "monitor",
+        "parent_comm": "nginx"
+       }
+      }
+     ],
+     "metrics": {
+      "rx_packets": 2,
+      "rx_bytes": 3,
+      "tx_packets": 4,
+      "tx_bytes": 5,
+      "dropped_packets": 6,
+      "dropped_bytes": 7,
+      "ratelimited_packets": 8,
+      "synflood_drops": 9,
+      "blocklist_drops": 10,
+      "allowlist_passes": 11,
+      "geoblock_drops": 12,
+      "conntrack_entries": 13,
+      "port_scan_drops": 14,
+      "port_policy_drops": 15,
+      "egress_ip_drops": 16,
+      "pps": 17.5,
+      "bps": 18.5,
+      "drop_rate_pct": 19.5,
+      "timestamp": "2025-01-02T03:04:05Z",
+      "would_drop_packets": 21,
+      "would_drop_bytes": 22,
+      "state_table_full": 23,
+      "packet_parse_failures": 24,
+      "syn_pressure_drops": 25
+     }
+    }
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "metrics": {
+       "rx_packets": 2,
+       "rx_bytes": 3,
+       "tx_packets": 4,
+       "tx_bytes": 5,
+       "dropped_packets": 6,
+       "dropped_bytes": 7,
+       "ratelimited_packets": 8,
+       "synflood_drops": 9,
+       "blocklist_drops": 10,
+       "allowlist_passes": 11,
+       "geoblock_drops": 12,
+       "conntrack_entries": 13,
+       "port_scan_drops": 14,
+       "port_policy_drops": 15,
+       "egress_ip_drops": 16,
+       "pps": 17.5,
+       "bps": 18.5,
+       "drop_rate_pct": 19.5,
+       "timestamp": "2025-01-02T03:04:05Z",
+       "would_drop_packets": 21,
+       "would_drop_bytes": 22,
+       "state_table_full": 23,
+       "packet_parse_failures": 24,
+       "syn_pressure_drops": 25
+      },
+      "events": [
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "src_ip": "src_ip",
+        "dst_ip": "dst_ip",
+        "src_port": 5,
+        "dst_port": 6,
+        "proto": "proto",
+        "action": "action",
+        "reason": "reason",
+        "tcp_flags": "tcp_flags",
+        "pkt_len": 11,
+        "rule_id": 12,
+        "geo_mode": "geo_mode"
+       },
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "src_ip": "2001:db8::1",
+        "dst_ip": "2001:db8::2",
+        "src_port": 0,
+        "dst_port": 0,
+        "proto": "UDP",
+        "action": "drop",
+        "reason": "blocklist",
+        "pkt_len": 0
+       }
+      ],
+      "trace_events": [
+       {
+        "event_id": "ev-exec",
+        "process_start_ns": "123456789012",
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 2,
+        "severity_name": "medium",
+        "comm": "sh",
+        "filename": "/bin/sh",
+        "args": "sh -c \"id \u003c\u00262\u003e\"",
+        "cwd": "/var/www",
+        "action": 0,
+        "action_name": "monitor",
+        "parent_comm": "nginx"
+       },
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 4,
+        "event_name": "connect",
+        "category": "network",
+        "severity": 1,
+        "severity_name": "low",
+        "comm": "curl",
+        "port": 443,
+        "addr_family": 2,
+        "addr": "203.0.113.7",
+        "action": 0,
+        "action_name": "monitor",
+        "container_id": "0123456789ab",
+        "container_image": "nginx:1.27",
+        "container_name": "web",
+        "is_container": true,
+        "k8s_pod": "web-1",
+        "k8s_namespace": "shop",
+        "k8s_service_account": "default"
+       },
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 15,
+        "event_name": "ptrace",
+        "category": "security",
+        "severity": 3,
+        "severity_name": "high",
+        "comm": "gdb",
+        "flags": 16,
+        "ret_val": -1,
+        "detail": 7,
+        "description": "attach",
+        "action": 1,
+        "action_name": "alert",
+        "policy_id": 9
+       }
+      ],
+      "enforcement": [
+       {
+        "timestamp": "timestamp",
+        "policy_id": 3,
+        "policy_name": "policy_name",
+        "action": "action",
+        "success": true,
+        "failure_reason": "failure_reason",
+        "mode": "mode",
+        "event": {
+         "event_id": "event_id",
+         "outcome_update": true,
+         "process_start_ns": "12",
+         "signal_outcome": "signal_outcome",
+         "signal_error": 14,
+         "activity_outcome": "activity_outcome",
+         "timestamp": "timestamp",
+         "timestamp_ns": 17,
+         "cgroup_id": 18,
+         "pid": 19,
+         "tid": 20,
+         "ppid": 21,
+         "uid": 22,
+         "gid": 23,
+         "event_type": 24,
+         "event_name": "event_name",
+         "category": "category",
+         "severity": 27,
+         "severity_name": "severity_name",
+         "comm": "comm",
+         "filename": "filename",
+         "args": "args",
+         "cwd": "cwd",
+         "path_unresolved": true,
+         "args_unreadable": true,
+         "exe_verified": true,
+         "flags": 36,
+         "ret_val": 37,
+         "detail": 38,
+         "port": 39,
+         "addr_family": 40,
+         "addr": "addr",
+         "description": "description",
+         "action": 43,
+         "action_name": "action_name",
+         "policy_id": 45,
+         "parent_comm": "parent_comm",
+         "grandparent_comm": "grandparent_comm",
+         "container_id": "container_id",
+         "container_image": "container_image",
+         "container_name": "container_name",
+         "is_container": true,
+         "is_privileged": true,
+         "k8s_pod": "k8s_pod",
+         "k8s_namespace": "k8s_namespace",
+         "k8s_service_account": "k8s_service_account"
+        },
+        "mitre_technique_id": "mitre_technique_id",
+        "mitre_technique_name": "mitre_technique_name",
+        "mitre_tactic": "mitre_tactic",
+        "severity": "severity",
+        "tags": [
+         "tags"
+        ]
+       },
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "policy_id": 3,
+        "policy_name": "no shells",
+        "action": "alert",
+        "success": true,
+        "mode": "userspace",
+        "event": {
+         "event_id": "ev-exec",
+         "process_start_ns": "123456789012",
+         "activity_outcome": "attempted",
+         "timestamp": "2025-01-02T03:04:05Z",
+         "timestamp_ns": 1735787045000000000,
+         "cgroup_id": 77,
+         "pid": 4200,
+         "tid": 4201,
+         "ppid": 1,
+         "uid": 33,
+         "gid": 33,
+         "event_type": 1,
+         "event_name": "execve",
+         "category": "process",
+         "severity": 2,
+         "severity_name": "medium",
+         "comm": "sh",
+         "filename": "/bin/sh",
+         "args": "sh -c \"id \u003c\u00262\u003e\"",
+         "cwd": "/var/www",
+         "action": 0,
+         "action_name": "monitor",
+         "parent_comm": "nginx"
+        }
+       }
+      ],
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 0,
+   "forward_filtered_unstored": 0
+  }
+ },
+ {
+  "name": "every part, gzip",
+  "input": {
+   "gzip": true,
+   "batches": [
+    {
+     "trace_events": [
+      {
+       "event_id": "ev-exec",
+       "process_start_ns": "123456789012",
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 1,
+       "event_name": "execve",
+       "category": "process",
+       "severity": 2,
+       "severity_name": "medium",
+       "comm": "sh",
+       "filename": "/bin/sh",
+       "args": "sh -c \"id \u003c\u00262\u003e\"",
+       "cwd": "/var/www",
+       "action": 0,
+       "action_name": "monitor",
+       "parent_comm": "nginx"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 4,
+       "event_name": "connect",
+       "category": "network",
+       "severity": 1,
+       "severity_name": "low",
+       "comm": "curl",
+       "port": 443,
+       "addr_family": 2,
+       "addr": "203.0.113.7",
+       "action": 0,
+       "action_name": "monitor",
+       "container_id": "0123456789ab",
+       "container_image": "nginx:1.27",
+       "container_name": "web",
+       "is_container": true,
+       "k8s_pod": "web-1",
+       "k8s_namespace": "shop",
+       "k8s_service_account": "default"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 15,
+       "event_name": "ptrace",
+       "category": "security",
+       "severity": 3,
+       "severity_name": "high",
+       "comm": "gdb",
+       "flags": 16,
+       "ret_val": -1,
+       "detail": 7,
+       "description": "attach",
+       "action": 1,
+       "action_name": "alert",
+       "policy_id": 9
+      }
+     ],
+     "firewall_events": [
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "src_ip",
+       "dst_ip": "dst_ip",
+       "src_port": 5,
+       "dst_port": 6,
+       "proto": "proto",
+       "action": "action",
+       "reason": "reason",
+       "tcp_flags": "tcp_flags",
+       "pkt_len": 11,
+       "rule_id": 12,
+       "geo_mode": "geo_mode"
+      },
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "2001:db8::1",
+       "dst_ip": "2001:db8::2",
+       "src_port": 0,
+       "dst_port": 0,
+       "proto": "UDP",
+       "action": "drop",
+       "reason": "blocklist",
+       "pkt_len": 0
+      }
+     ],
+     "enforcement": [
+      {
+       "timestamp": "timestamp",
+       "policy_id": 3,
+       "policy_name": "policy_name",
+       "action": "action",
+       "success": true,
+       "failure_reason": "failure_reason",
+       "mode": "mode",
+       "event": {
+        "event_id": "event_id",
+        "outcome_update": true,
+        "process_start_ns": "12",
+        "signal_outcome": "signal_outcome",
+        "signal_error": 14,
+        "activity_outcome": "activity_outcome",
+        "timestamp": "timestamp",
+        "timestamp_ns": 17,
+        "cgroup_id": 18,
+        "pid": 19,
+        "tid": 20,
+        "ppid": 21,
+        "uid": 22,
+        "gid": 23,
+        "event_type": 24,
+        "event_name": "event_name",
+        "category": "category",
+        "severity": 27,
+        "severity_name": "severity_name",
+        "comm": "comm",
+        "filename": "filename",
+        "args": "args",
+        "cwd": "cwd",
+        "path_unresolved": true,
+        "args_unreadable": true,
+        "exe_verified": true,
+        "flags": 36,
+        "ret_val": 37,
+        "detail": 38,
+        "port": 39,
+        "addr_family": 40,
+        "addr": "addr",
+        "description": "description",
+        "action": 43,
+        "action_name": "action_name",
+        "policy_id": 45,
+        "parent_comm": "parent_comm",
+        "grandparent_comm": "grandparent_comm",
+        "container_id": "container_id",
+        "container_image": "container_image",
+        "container_name": "container_name",
+        "is_container": true,
+        "is_privileged": true,
+        "k8s_pod": "k8s_pod",
+        "k8s_namespace": "k8s_namespace",
+        "k8s_service_account": "k8s_service_account"
+       },
+       "mitre_technique_id": "mitre_technique_id",
+       "mitre_technique_name": "mitre_technique_name",
+       "mitre_tactic": "mitre_tactic",
+       "severity": "severity",
+       "tags": [
+        "tags"
+       ]
+      },
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "policy_id": 3,
+       "policy_name": "no shells",
+       "action": "alert",
+       "success": true,
+       "mode": "userspace",
+       "event": {
+        "event_id": "ev-exec",
+        "process_start_ns": "123456789012",
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 2,
+        "severity_name": "medium",
+        "comm": "sh",
+        "filename": "/bin/sh",
+        "args": "sh -c \"id \u003c\u00262\u003e\"",
+        "cwd": "/var/www",
+        "action": 0,
+        "action_name": "monitor",
+        "parent_comm": "nginx"
+       }
+      }
+     ],
+     "metrics": {
+      "rx_packets": 2,
+      "rx_bytes": 3,
+      "tx_packets": 4,
+      "tx_bytes": 5,
+      "dropped_packets": 6,
+      "dropped_bytes": 7,
+      "ratelimited_packets": 8,
+      "synflood_drops": 9,
+      "blocklist_drops": 10,
+      "allowlist_passes": 11,
+      "geoblock_drops": 12,
+      "conntrack_entries": 13,
+      "port_scan_drops": 14,
+      "port_policy_drops": 15,
+      "egress_ip_drops": 16,
+      "pps": 17.5,
+      "bps": 18.5,
+      "drop_rate_pct": 19.5,
+      "timestamp": "2025-01-02T03:04:05Z",
+      "would_drop_packets": 21,
+      "would_drop_bytes": 22,
+      "state_table_full": 23,
+      "packet_parse_failures": 24,
+      "syn_pressure_drops": 25
+     }
+    }
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": true,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "gzip"
+      },
+      "telemetry_send_failures": 0,
+      "metrics": {
+       "rx_packets": 2,
+       "rx_bytes": 3,
+       "tx_packets": 4,
+       "tx_bytes": 5,
+       "dropped_packets": 6,
+       "dropped_bytes": 7,
+       "ratelimited_packets": 8,
+       "synflood_drops": 9,
+       "blocklist_drops": 10,
+       "allowlist_passes": 11,
+       "geoblock_drops": 12,
+       "conntrack_entries": 13,
+       "port_scan_drops": 14,
+       "port_policy_drops": 15,
+       "egress_ip_drops": 16,
+       "pps": 17.5,
+       "bps": 18.5,
+       "drop_rate_pct": 19.5,
+       "timestamp": "2025-01-02T03:04:05Z",
+       "would_drop_packets": 21,
+       "would_drop_bytes": 22,
+       "state_table_full": 23,
+       "packet_parse_failures": 24,
+       "syn_pressure_drops": 25
+      },
+      "events": [
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "src_ip": "src_ip",
+        "dst_ip": "dst_ip",
+        "src_port": 5,
+        "dst_port": 6,
+        "proto": "proto",
+        "action": "action",
+        "reason": "reason",
+        "tcp_flags": "tcp_flags",
+        "pkt_len": 11,
+        "rule_id": 12,
+        "geo_mode": "geo_mode"
+       },
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "src_ip": "2001:db8::1",
+        "dst_ip": "2001:db8::2",
+        "src_port": 0,
+        "dst_port": 0,
+        "proto": "UDP",
+        "action": "drop",
+        "reason": "blocklist",
+        "pkt_len": 0
+       }
+      ],
+      "trace_events": [
+       {
+        "event_id": "ev-exec",
+        "process_start_ns": "123456789012",
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 2,
+        "severity_name": "medium",
+        "comm": "sh",
+        "filename": "/bin/sh",
+        "args": "sh -c \"id \u003c\u00262\u003e\"",
+        "cwd": "/var/www",
+        "action": 0,
+        "action_name": "monitor",
+        "parent_comm": "nginx"
+       },
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 4,
+        "event_name": "connect",
+        "category": "network",
+        "severity": 1,
+        "severity_name": "low",
+        "comm": "curl",
+        "port": 443,
+        "addr_family": 2,
+        "addr": "203.0.113.7",
+        "action": 0,
+        "action_name": "monitor",
+        "container_id": "0123456789ab",
+        "container_image": "nginx:1.27",
+        "container_name": "web",
+        "is_container": true,
+        "k8s_pod": "web-1",
+        "k8s_namespace": "shop",
+        "k8s_service_account": "default"
+       },
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 15,
+        "event_name": "ptrace",
+        "category": "security",
+        "severity": 3,
+        "severity_name": "high",
+        "comm": "gdb",
+        "flags": 16,
+        "ret_val": -1,
+        "detail": 7,
+        "description": "attach",
+        "action": 1,
+        "action_name": "alert",
+        "policy_id": 9
+       }
+      ],
+      "enforcement": [
+       {
+        "timestamp": "timestamp",
+        "policy_id": 3,
+        "policy_name": "policy_name",
+        "action": "action",
+        "success": true,
+        "failure_reason": "failure_reason",
+        "mode": "mode",
+        "event": {
+         "event_id": "event_id",
+         "outcome_update": true,
+         "process_start_ns": "12",
+         "signal_outcome": "signal_outcome",
+         "signal_error": 14,
+         "activity_outcome": "activity_outcome",
+         "timestamp": "timestamp",
+         "timestamp_ns": 17,
+         "cgroup_id": 18,
+         "pid": 19,
+         "tid": 20,
+         "ppid": 21,
+         "uid": 22,
+         "gid": 23,
+         "event_type": 24,
+         "event_name": "event_name",
+         "category": "category",
+         "severity": 27,
+         "severity_name": "severity_name",
+         "comm": "comm",
+         "filename": "filename",
+         "args": "args",
+         "cwd": "cwd",
+         "path_unresolved": true,
+         "args_unreadable": true,
+         "exe_verified": true,
+         "flags": 36,
+         "ret_val": 37,
+         "detail": 38,
+         "port": 39,
+         "addr_family": 40,
+         "addr": "addr",
+         "description": "description",
+         "action": 43,
+         "action_name": "action_name",
+         "policy_id": 45,
+         "parent_comm": "parent_comm",
+         "grandparent_comm": "grandparent_comm",
+         "container_id": "container_id",
+         "container_image": "container_image",
+         "container_name": "container_name",
+         "is_container": true,
+         "is_privileged": true,
+         "k8s_pod": "k8s_pod",
+         "k8s_namespace": "k8s_namespace",
+         "k8s_service_account": "k8s_service_account"
+        },
+        "mitre_technique_id": "mitre_technique_id",
+        "mitre_technique_name": "mitre_technique_name",
+        "mitre_tactic": "mitre_tactic",
+        "severity": "severity",
+        "tags": [
+         "tags"
+        ]
+       },
+       {
+        "timestamp": "2025-01-02T03:04:05Z",
+        "policy_id": 3,
+        "policy_name": "no shells",
+        "action": "alert",
+        "success": true,
+        "mode": "userspace",
+        "event": {
+         "event_id": "ev-exec",
+         "process_start_ns": "123456789012",
+         "activity_outcome": "attempted",
+         "timestamp": "2025-01-02T03:04:05Z",
+         "timestamp_ns": 1735787045000000000,
+         "cgroup_id": 77,
+         "pid": 4200,
+         "tid": 4201,
+         "ppid": 1,
+         "uid": 33,
+         "gid": 33,
+         "event_type": 1,
+         "event_name": "execve",
+         "category": "process",
+         "severity": 2,
+         "severity_name": "medium",
+         "comm": "sh",
+         "filename": "/bin/sh",
+         "args": "sh -c \"id \u003c\u00262\u003e\"",
+         "cwd": "/var/www",
+         "action": 0,
+         "action_name": "monitor",
+         "parent_comm": "nginx"
+        }
+       }
+      ],
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 0,
+   "forward_filtered_unstored": 0
+  }
+ },
+ {
+  "name": "forward filter drops and reports hits",
+  "input": {
+   "gzip": false,
+   "forward_filter": {
+    "revision": 6,
+    "digest": "1059dfe43e3c476723aedb1265c96ab7",
+    "filter": {
+     "rules": [
+      {
+       "id": "quiet",
+       "action": "suppress",
+       "conditions": [
+        {
+         "field": "comm",
+         "op": "eq",
+         "value": "quiet"
+        }
+       ]
+      },
+      {
+       "id": "tag-lib",
+       "action": "tag",
+       "conditions": [
+        {
+         "field": "filename",
+         "op": "starts_with",
+         "value": "/usr/lib/"
+        }
+       ]
+      }
+     ],
+     "correlation_stages": [
+      [
+       {
+        "field": "event_name",
+        "op": "eq",
+        "value": "openat"
+       },
+       {
+        "field": "filename",
+        "op": "starts_with_any",
+        "value": [
+         "/dev/shm/",
+         "/tmp/",
+         "/var/tmp/",
+         "/var/www/"
+        ]
+       }
+      ],
+      [
+       {
+        "field": "event_name",
+        "op": "in",
+        "value": [
+         "fchmodat",
+         "chmod"
+        ]
+       }
+      ]
+     ]
+    }
+   },
+   "batches": [
+    {
+     "trace_events": [
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 3,
+       "event_name": "openat",
+       "category": "file",
+       "severity": 0,
+       "severity_name": "info",
+       "comm": "quiet",
+       "filename": "/opt/app/data",
+       "action": 0,
+       "action_name": "monitor"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 3,
+       "event_name": "openat",
+       "category": "file",
+       "severity": 0,
+       "severity_name": "info",
+       "comm": "quiet",
+       "filename": "/opt/app/data",
+       "action": 0,
+       "action_name": "monitor"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 3,
+       "event_name": "openat",
+       "category": "file",
+       "severity": 0,
+       "severity_name": "info",
+       "comm": "app",
+       "filename": "/usr/lib/x.so",
+       "action": 0,
+       "action_name": "monitor"
+      },
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 1,
+       "event_name": "execve",
+       "category": "process",
+       "severity": 3,
+       "severity_name": "high",
+       "comm": "sh",
+       "action": 0,
+       "action_name": "monitor"
+      }
+     ]
+    },
+    {
+     "trace_events": [
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 3,
+       "event_name": "openat",
+       "category": "file",
+       "severity": 0,
+       "severity_name": "info",
+       "comm": "quiet",
+       "filename": "/opt/app/data",
+       "action": 0,
+       "action_name": "monitor"
+      }
+     ]
+    }
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "trace_events": [
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 3,
+        "severity_name": "high",
+        "comm": "sh",
+        "action": 0,
+        "action_name": "monitor"
+       }
+      ],
+      "trace_forward": {
+       "digest": "1059dfe43e3c476723aedb1265c96ab7",
+       "rule_hits": {
+        "quiet": 2,
+        "tag-lib": 1
+       }
+      }
+     }
+    },
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 1,
+       "pending_bytes": "<nonzero>",
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "trace_forward": {
+       "digest": "1059dfe43e3c476723aedb1265c96ab7",
+       "rule_hits": {
+        "quiet": 1
+       }
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 3,
+   "forward_filtered_unstored": 1
+  }
+ },
+ {
+  "name": "unreadable forward filter sends everything",
+  "input": {
+   "gzip": false,
+   "forward_filter": {
+    "revision": 1
+   },
+   "batches": [
+    {
+     "trace_events": [
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 3,
+       "event_name": "openat",
+       "category": "file",
+       "severity": 0,
+       "severity_name": "info",
+       "comm": "quiet",
+       "filename": "/opt/app/data",
+       "action": 0,
+       "action_name": "monitor"
+      }
+     ]
+    }
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "trace_events": [
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 3,
+        "event_name": "openat",
+        "category": "file",
+        "severity": 0,
+        "severity_name": "info",
+        "comm": "quiet",
+        "filename": "/opt/app/data",
+        "action": 0,
+        "action_name": "monitor"
+       }
+      ],
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 0,
+   "forward_filtered_unstored": 0
+  }
+ },
+ {
+  "name": "a failed send is counted and the batch stays pending",
+  "input": {
+   "gzip": false,
+   "batches": [
+    {
+     "trace_events": [
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 1,
+       "event_name": "execve",
+       "category": "process",
+       "severity": 3,
+       "severity_name": "high",
+       "comm": "sh",
+       "action": 0,
+       "action_name": "monitor"
+      }
+     ],
+     "send_fails": true
+    },
+    {
+     "trace_events": [
+      {
+       "activity_outcome": "attempted",
+       "timestamp": "2025-01-02T03:04:05Z",
+       "timestamp_ns": 1735787045000000000,
+       "cgroup_id": 77,
+       "pid": 4200,
+       "tid": 4201,
+       "ppid": 1,
+       "uid": 33,
+       "gid": 33,
+       "event_type": 1,
+       "event_name": "execve",
+       "category": "process",
+       "severity": 3,
+       "severity_name": "high",
+       "comm": "sh",
+       "action": 0,
+       "action_name": "monitor"
+      }
+     ]
+    }
+   ]
+  },
+  "expected": {
+   "sent": [
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 0,
+       "pending_bytes": 0,
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 0,
+      "trace_events": [
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 3,
+        "severity_name": "high",
+        "comm": "sh",
+        "action": 0,
+        "action_name": "monitor"
+       }
+      ],
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    },
+    {
+     "command_id": "ebpf:telemetry:v2",
+     "ok": true,
+     "gzip_in_payload": false,
+     "payload": {
+      "batch_id": "<batch_id>",
+      "telemetry_delivery": {
+       "pending_batches": 1,
+       "pending_bytes": "<nonzero>",
+       "process_accepted_batches": 0,
+       "dropped_batches": 0,
+       "dropped_events": 0,
+       "persisted_acknowledgements": false,
+       "resent_batches": 0,
+       "compression": "none"
+      },
+      "telemetry_send_failures": 1,
+      "trace_events": [
+       {
+        "activity_outcome": "attempted",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "timestamp_ns": 1735787045000000000,
+        "cgroup_id": 77,
+        "pid": 4200,
+        "tid": 4201,
+        "ppid": 1,
+        "uid": 33,
+        "gid": 33,
+        "event_type": 1,
+        "event_name": "execve",
+        "category": "process",
+        "severity": 3,
+        "severity_name": "high",
+        "comm": "sh",
+        "action": 0,
+        "action_name": "monitor"
+       }
+      ],
+      "trace_forward": {
+       "digest": ""
+      }
+     }
+    }
+   ],
+   "forward_filtered_suppressed": 0,
+   "forward_filtered_unstored": 0
+  }
+ }
+]

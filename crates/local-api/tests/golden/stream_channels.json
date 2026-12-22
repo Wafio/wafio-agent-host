@@ -1,0 +1,100 @@
+[
+ {
+  "name": "channels ",
+  "input": "",
+  "expected": null
+ },
+ {
+  "name": "channels metrics",
+  "input": "metrics",
+  "expected": [
+   "metrics"
+  ]
+ },
+ {
+  "name": "channels  Trace , stats ",
+  "input": " Trace , stats ",
+  "expected": [
+   "stats",
+   "trace"
+  ]
+ },
+ {
+  "name": "channels nope",
+  "input": "nope",
+  "expected": null
+ },
+ {
+  "name": "channels nope,bandwidth",
+  "input": "nope,bandwidth",
+  "expected": [
+   "bandwidth"
+  ]
+ },
+ {
+  "name": "channels events,events",
+  "input": "events,events",
+  "expected": [
+   "events"
+  ]
+ },
+ {
+  "name": "channels ,",
+  "input": ",",
+  "expected": null
+ },
+ {
+  "name": "default channels",
+  "input": {
+   "firewall": true,
+   "trace": true
+  },
+  "expected": [
+   "bandwidth",
+   "connections",
+   "enforcement",
+   "events",
+   "metrics",
+   "stats",
+   "status",
+   "trace"
+  ]
+ },
+ {
+  "name": "default channels",
+  "input": {
+   "firewall": true,
+   "trace": false
+  },
+  "expected": [
+   "bandwidth",
+   "connections",
+   "events",
+   "metrics",
+   "status"
+  ]
+ },
+ {
+  "name": "default channels",
+  "input": {
+   "firewall": false,
+   "trace": true
+  },
+  "expected": [
+   "enforcement",
+   "stats",
+   "status",
+   "trace"
+  ]
+ },
+ {
+  "name": "default channels",
+  "input": {
+   "firewall": false,
+   "trace": false
+  },
+  "expected": [
+   "status"
+  ]
+ }
+]

@@ -1,0 +1,168 @@
+[
+ {
+  "name": "nothing shed",
+  "input": {
+   "previous": {
+    "3": 4
+   },
+   "current": {
+    "3": 4
+   },
+   "streak": 1
+  },
+  "expected": null
+ },
+ {
+  "name": "first check is medium, types in order",
+  "input": {
+   "previous": null,
+   "current": {
+    "3": 9,
+    "4": 2
+   },
+   "streak": 1
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_shed",
+   "category": "security",
+   "severity": 2,
+   "severity_name": "medium",
+   "comm": "",
+   "description": "trace ring headroom: 11 low-severity events shed since the last check (openat=9 connect=2); the trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill candidates, credential changes and events the agent or ingest may raise are kept",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a short streak is named",
+  "input": {
+   "previous": null,
+   "current": {
+    "3": 1
+   },
+   "streak": 2
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_shed",
+   "category": "security",
+   "severity": 2,
+   "severity_name": "medium",
+   "comm": "",
+   "description": "trace ring headroom: 1 low-severity events shed since the last check (openat=1), shedding for 2 consecutive checks; the trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill candidates, credential changes and events the agent or ingest may raise are kept",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a long streak is high",
+  "input": {
+   "previous": null,
+   "current": {
+    "3": 1
+   },
+   "streak": 6
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_shed",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace ring headroom: 1 low-severity events shed since the last check (openat=1), shedding for 6 consecutive checks; the trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill candidates, credential changes and events the agent or ingest may raise are kept",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a large count is high at once",
+  "input": {
+   "previous": null,
+   "current": {
+    "3": 100000
+   },
+   "streak": 1
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_shed",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace ring headroom: 100000 low-severity events shed since the last check (openat=100000); the trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill candidates, credential changes and events the agent or ingest may raise are kept",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a restarted counter counts in full",
+  "input": {
+   "previous": {
+    "3": 50
+   },
+   "current": {
+    "3": 3
+   },
+   "streak": 1
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_shed",
+   "category": "security",
+   "severity": 2,
+   "severity_name": "medium",
+   "comm": "",
+   "description": "trace ring headroom: 3 low-severity events shed since the last check (openat=3); the trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill candidates, credential changes and events the agent or ingest may raise are kept",
+   "action": 0,
+   "action_name": ""
+  }
+ }
+]

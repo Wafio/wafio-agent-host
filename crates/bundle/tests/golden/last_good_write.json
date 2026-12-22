@@ -1,0 +1,101 @@
+[
+ {
+  "name": "compact record with endpoints",
+  "input": {
+   "generation": 3,
+   "ebpf_state": "{ \"blocklist\" : [ ],\n \"note\":\"<a&b>\u2028\" }",
+   "pinned_endpoints": [
+    "192.0.2.10:9090",
+    "[2001:db8::1]:9090"
+   ]
+  },
+  "expected": [
+   {
+    "location": "first",
+    "content": "{\"version\":1,\"generation\":3,\"saved_at\":\"<saved_at>\",\"control_plane\":[\"192.0.2.10:9090\",\"[2001:db8::1]:9090\"],\"ebpf_state\":{\"blocklist\":[],\"note\":\"\\u003ca\\u0026b\\u003e\\u2028\"}}",
+    "file_mode": 384,
+    "dir_mode": 448
+   }
+  ]
+ },
+ {
+  "name": "without endpoints",
+  "input": {
+   "generation": 9007199254740993,
+   "ebpf_state": "{}",
+   "pinned_endpoints": null
+  },
+  "expected": [
+   {
+    "location": "first",
+    "content": "{\"version\":1,\"generation\":9007199254740993,\"saved_at\":\"<saved_at>\",\"ebpf_state\":{}}",
+    "file_mode": 384,
+    "dir_mode": 448
+   }
+  ]
+ },
+ {
+  "name": "second location when the first cannot be written",
+  "input": {
+   "generation": 3,
+   "ebpf_state": "{}",
+   "pinned_endpoints": null,
+   "first_location_unwritable": true
+  },
+  "expected": [
+   {
+    "location": "second",
+    "content": "{\"version\":1,\"generation\":3,\"saved_at\":\"<saved_at>\",\"ebpf_state\":{}}",
+    "file_mode": 384,
+    "dir_mode": 448
+   }
+  ]
+ },
+ {
+  "name": "new endpoints rewrite the record",
+  "input": {
+   "generation": 3,
+   "ebpf_state": "{}",
+   "pinned_endpoints": [
+    "192.0.2.10:9090",
+    "[2001:db8::1]:9090"
+   ],
+   "later_endpoints": [
+    "192.0.2.11:9090"
+   ],
+   "update_endpoints": true
+  },
+  "expected": [
+   {
+    "location": "first",
+    "content": "{\"version\":1,\"generation\":3,\"saved_at\":\"<saved_at>\",\"control_plane\":[\"192.0.2.11:9090\"],\"ebpf_state\":{}}",
+    "file_mode": 384,
+    "dir_mode": 448
+   }
+  ]
+ },
+ {
+  "name": "the same endpoints leave the record",
+  "input": {
+   "generation": 3,
+   "ebpf_state": "{}",
+   "pinned_endpoints": [
+    "192.0.2.10:9090",
+    "[2001:db8::1]:9090"
+   ],
+   "later_endpoints": [
+    "192.0.2.10:9090",
+    "[2001:db8::1]:9090"
+   ],
+   "update_endpoints": true
+  },
+  "expected": [
+   {
+    "location": "first",
+    "content": "{\"version\":1,\"generation\":3,\"saved_at\":\"<saved_at>\",\"control_plane\":[\"192.0.2.10:9090\",\"[2001:db8::1]:9090\"],\"ebpf_state\":{}}",
+    "file_mode": 384,
+    "dir_mode": 448
+   }
+  ]
+ }
+]

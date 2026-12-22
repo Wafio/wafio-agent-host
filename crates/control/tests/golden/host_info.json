@@ -1,0 +1,149 @@
+[
+ {
+  "name": "heartbeat identity",
+  "input": "the running host",
+  "expected": {
+   "agent_kind": "ebpf",
+   "agent_version": "dev",
+   "unix_time_set": true
+  }
+ },
+ {
+  "name": "host info with few facts",
+  "input": {
+   "hostname": "edge-1",
+   "os": "linux",
+   "os_version": "",
+   "kernel_name": "",
+   "kernel_release": "",
+   "arch": "amd64",
+   "cpu_count": 2,
+   "memory_total_bytes": 0,
+   "uptime_seconds": 0,
+   "boot_time": 0,
+   "agent_version": "dev",
+   "agent_kind": "ebpf",
+   "ssh_ports": [
+    22,
+    2222
+   ],
+   "firewall_features": [
+    "geo_allow",
+    "allowlist_ports"
+   ]
+  },
+  "expected": {
+   "hostname": "edge-1",
+   "os": "linux",
+   "os_version": "",
+   "kernel_name": "",
+   "kernel_release": "",
+   "arch": "amd64",
+   "cpu_count": 2,
+   "memory_total_bytes": 0,
+   "uptime_seconds": 0,
+   "boot_time": 0,
+   "agent_version": "dev",
+   "agent_kind": "ebpf",
+   "ssh_ports": [
+    22,
+    2222
+   ],
+   "firewall_features": [
+    "geo_allow",
+    "allowlist_ports"
+   ]
+  }
+ },
+ {
+  "name": "host info with every fact",
+  "input": {
+   "hostname": "hostname",
+   "os": "os",
+   "os_version": "os_version",
+   "kernel_name": "kernel_name",
+   "kernel_release": "kernel_release",
+   "arch": "arch",
+   "cpu_count": 8,
+   "cpu_model": "cpu_model",
+   "cpu_mhz": 10.5,
+   "memory_total_bytes": 11,
+   "memory_used_bytes": 12,
+   "memory_free_bytes": 13,
+   "load_avg_1": 14.5,
+   "load_avg_5": 15.5,
+   "load_avg_15": 16.5,
+   "uptime_seconds": 17,
+   "boot_time": 18,
+   "agent_version": "agent_version",
+   "agent_kind": "agent_kind",
+   "distro": "distro",
+   "distro_like": "distro_like",
+   "virt_type": "virt_type",
+   "public_ip": "public_ip",
+   "timezone": "timezone",
+   "disk_total_bytes": 26,
+   "disk_free_bytes": 27,
+   "primary_ip": "primary_ip",
+   "primary_interface": "primary_interface",
+   "selinux_mode": "selinux_mode",
+   "apparmor": "apparmor",
+   "bpf_lsm": "bpf_lsm",
+   "container_runtime": "container_runtime",
+   "binary_path": "binary_path",
+   "install_dir": "install_dir",
+   "service_name": "service_name",
+   "service_user": "service_user",
+   "ssh_ports": [
+    39
+   ],
+   "firewall_features": [
+    "firewall_features"
+   ]
+  },
+  "expected": {
+   "hostname": "hostname",
+   "os": "os",
+   "os_version": "os_version",
+   "kernel_name": "kernel_name",
+   "kernel_release": "kernel_release",
+   "arch": "arch",
+   "cpu_count": 8,
+   "cpu_model": "cpu_model",
+   "cpu_mhz": 10.5,
+   "memory_total_bytes": 11,
+   "memory_used_bytes": 12,
+   "memory_free_bytes": 13,
+   "load_avg_1": 14.5,
+   "load_avg_5": 15.5,
+   "load_avg_15": 16.5,
+   "uptime_seconds": 17,
+   "boot_time": 18,
+   "agent_version": "agent_version",
+   "agent_kind": "agent_kind",
+   "distro": "distro",
+   "distro_like": "distro_like",
+   "virt_type": "virt_type",
+   "public_ip": "public_ip",
+   "timezone": "timezone",
+   "disk_total_bytes": 26,
+   "disk_free_bytes": 27,
+   "primary_ip": "primary_ip",
+   "primary_interface": "primary_interface",
+   "selinux_mode": "selinux_mode",
+   "apparmor": "apparmor",
+   "bpf_lsm": "bpf_lsm",
+   "container_runtime": "container_runtime",
+   "binary_path": "binary_path",
+   "install_dir": "install_dir",
+   "service_name": "service_name",
+   "service_user": "service_user",
+   "ssh_ports": [
+    39
+   ],
+   "firewall_features": [
+    "firewall_features"
+   ]
+  }
+ }
+]

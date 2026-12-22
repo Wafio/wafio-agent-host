@@ -1,0 +1,135 @@
+[
+ {
+  "name": "every channel by default, snapshots first",
+  "input": {
+   "state": "running",
+   "channels": "",
+   "frames_at_connect": 4
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-origin": "*",
+    "cache-control": "no-cache, no-store, must-revalidate",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "server": "wafio-agent",
+    "x-accel-buffering": "no"
+   },
+   "frames": [
+    "event: status\nid: 1\ndata: {\"ebpf\":{\"perf_lost_samples\":0,\"decode_failures\":0,\"queue_dropped\":0,\"queue_depth\":0,\"egress_ipv6_supported\":false,\"coverage_warnings\":[\"fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement rejects these packets\",\"return-flow cache does not validate TCP sequence numbers\",\"detection state capacity exhaustion and idle cleanup races can reduce coverage\",\"IPv6 egress filtering unavailable on attached object\",\"attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused\",\"TC ingress is not attached\",\"TC egress is not attached\"],\"running\":true,\"interface\":\"eth0\",\"interface_idx\":2,\"xdp_attached\":false,\"tc_ingress_attached\":false,\"tc_egress_attached\":false,\"xdp_mode\":\"auto\",\"started_at\":\"2025-01-02T03:04:05Z\",\"uptime_seconds\":\"<uptime>\",\"pin_path\":\"/sys/fs/bpf/wafio\",\"kernel_version\":\"<kernel>\",\"config\":{\"global\":{\"enabled\":false,\"monitor_only\":false,\"log_allowed\":false,\"log_blocked\":false,\"enable_conntrack\":false,\"enable_synflood\":false,\"enable_ratelimit\":false,\"enable_geoblock\":false,\"max_payload_bytes\":0},\"rate\":{\"window_ms\":0,\"max_pps\":0,\"max_bps\":0,\"max_syn_pps\":0,\"burst_pps\":0,\"burst_syn\":0,\"drop_on_limit\":false,\"syn_pressure_pps\":0},\"anomaly\":{\"detect_xmas\":false,\"detect_null\":false,\"detect_fin_only\":false,\"drop_on_detect\":false},\"port_scan\":{\"enabled\":false,\"window_ms\":0,\"max_unique_ports\":0,\"drop_on_detect\":false}},\"port_policies\":{\"config\":{\"enabled\":false,\"default_ingress\":\"\",\"default_egress\":\"\"},\"policies\":[],\"count\":0},\"lockout_exemptions\":false,\"jail_count\":0,\"geo_allow_supported\":false,\"geo_mode\":\"block\",\"geo_ranges_v4\":0,\"geo_ranges_v6\":0,\"allowlist_ports_supported\":false,\"allowlist_scoped_skipped\":0},\"trace\":{\"enforcement_dropped\":0,\"termination_mode\":\"unsupported\",\"userspace_kill_supported\":false,\"expected_probes\":47,\"missing_probes\":{},\"kernel_events_dropped\":0,\"queue_dropped\":0,\"queue_depth\":3,\"queue_dropped_noise\":0,\"queue_dropped_watched\":0,\"queue_dropped_significant\":0,\"delivery_lost_noise\":0,\"delivery_lost_watched\":0,\"delivery_lost_significant\":0,\"loss_window_sec\":3600,\"recent_lost_noise\":0,\"recent_lost_watched\":0,\"recent_lost_significant\":0,\"last_loss_at\":\"\",\"running\":false,\"probes\":0,\"probe_names\":[],\"events_total\":0,\"events_dropped\":0,\"uptime_ms\":0,\"ringbuf_size_mb\":16,\"enforcement\":false,\"policies_total\":1,\"lsm_state\":\"\",\"lsm_policies\":0,\"lsm_denied\":0,\"lsm_denied_killed\":0,\"lsm_denied_armed\":0,\"correlation_rules\":0,\"correlation_kills\":0,\"correlation_arms\":0,\"protected_kernel_set\":false,\"protected_tgids\":0,\"priority_ring\":false,\"priority_events_routed\":0,\"priority_events_full\":0,\"priority_events_lost\":0,\"kernel_events_shed\":0,\"forward_filtered_suppressed\":0,\"forward_filtered_unstored\":0,\"open_result\":false,\"open_result_known\":0,\"open_result_unknown\":0}}\n\n",
+    "event: metrics\nid: 2\ndata: {\"rx_packets\":10,\"rx_bytes\":1000,\"tx_packets\":0,\"tx_bytes\":0,\"dropped_packets\":2,\"dropped_bytes\":0,\"ratelimited_packets\":0,\"synflood_drops\":0,\"blocklist_drops\":0,\"allowlist_passes\":0,\"geoblock_drops\":0,\"conntrack_entries\":0,\"port_scan_drops\":0,\"port_policy_drops\":0,\"egress_ip_drops\":0,\"pps\":1.5,\"bps\":150,\"drop_rate_pct\":20,\"timestamp\":\"2025-01-02T03:04:05Z\",\"would_drop_packets\":0,\"would_drop_bytes\":0,\"state_table_full\":0,\"packet_parse_failures\":0,\"syn_pressure_drops\":0}\n\n",
+    "event: stats\nid: 3\ndata: {\"kernel_events_dropped\":0,\"total_events\":0,\"event_counts\":{},\"by_severity\":{},\"by_category\":{},\"buffer_used\":0,\"buffer_total\":16777216,\"uptime_ms\":0}\n\n",
+    "event: enforcement\nid: 4\ndata: [{\"timestamp\":\"<now>\",\"policy_id\":1,\"policy_name\":\"no shells\",\"action\":\"alert\",\"success\":true,\"mode\":\"userspace\",\"event\":{\"activity_outcome\":\"attempted\",\"timestamp\":\"2025-01-02T03:04:05Z\",\"timestamp_ns\":1735787045000000000,\"cgroup_id\":0,\"pid\":101,\"tid\":0,\"ppid\":0,\"uid\":0,\"gid\":0,\"event_type\":1,\"event_name\":\"execve\",\"category\":\"process\",\"severity\":3,\"severity_name\":\"high\",\"comm\":\"sh\",\"action\":0,\"action_name\":\"monitor\"}}]\n\n"
+   ]
+  }
+ },
+ {
+  "name": "unknown channels fall back to every channel",
+  "input": {
+   "state": "running",
+   "channels": "nope",
+   "frames_at_connect": 4
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-origin": "*",
+    "cache-control": "no-cache, no-store, must-revalidate",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "server": "wafio-agent",
+    "x-accel-buffering": "no"
+   },
+   "frames": [
+    "event: status\nid: 1\ndata: {\"ebpf\":{\"perf_lost_samples\":0,\"decode_failures\":0,\"queue_dropped\":0,\"queue_depth\":0,\"egress_ipv6_supported\":false,\"coverage_warnings\":[\"fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement rejects these packets\",\"return-flow cache does not validate TCP sequence numbers\",\"detection state capacity exhaustion and idle cleanup races can reduce coverage\",\"IPv6 egress filtering unavailable on attached object\",\"attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused\",\"TC ingress is not attached\",\"TC egress is not attached\"],\"running\":true,\"interface\":\"eth0\",\"interface_idx\":2,\"xdp_attached\":false,\"tc_ingress_attached\":false,\"tc_egress_attached\":false,\"xdp_mode\":\"auto\",\"started_at\":\"2025-01-02T03:04:05Z\",\"uptime_seconds\":\"<uptime>\",\"pin_path\":\"/sys/fs/bpf/wafio\",\"kernel_version\":\"<kernel>\",\"config\":{\"global\":{\"enabled\":false,\"monitor_only\":false,\"log_allowed\":false,\"log_blocked\":false,\"enable_conntrack\":false,\"enable_synflood\":false,\"enable_ratelimit\":false,\"enable_geoblock\":false,\"max_payload_bytes\":0},\"rate\":{\"window_ms\":0,\"max_pps\":0,\"max_bps\":0,\"max_syn_pps\":0,\"burst_pps\":0,\"burst_syn\":0,\"drop_on_limit\":false,\"syn_pressure_pps\":0},\"anomaly\":{\"detect_xmas\":false,\"detect_null\":false,\"detect_fin_only\":false,\"drop_on_detect\":false},\"port_scan\":{\"enabled\":false,\"window_ms\":0,\"max_unique_ports\":0,\"drop_on_detect\":false}},\"port_policies\":{\"config\":{\"enabled\":false,\"default_ingress\":\"\",\"default_egress\":\"\"},\"policies\":[],\"count\":0},\"lockout_exemptions\":false,\"jail_count\":0,\"geo_allow_supported\":false,\"geo_mode\":\"block\",\"geo_ranges_v4\":0,\"geo_ranges_v6\":0,\"allowlist_ports_supported\":false,\"allowlist_scoped_skipped\":0},\"trace\":{\"enforcement_dropped\":0,\"termination_mode\":\"unsupported\",\"userspace_kill_supported\":false,\"expected_probes\":47,\"missing_probes\":{},\"kernel_events_dropped\":0,\"queue_dropped\":0,\"queue_depth\":3,\"queue_dropped_noise\":0,\"queue_dropped_watched\":0,\"queue_dropped_significant\":0,\"delivery_lost_noise\":0,\"delivery_lost_watched\":0,\"delivery_lost_significant\":0,\"loss_window_sec\":3600,\"recent_lost_noise\":0,\"recent_lost_watched\":0,\"recent_lost_significant\":0,\"last_loss_at\":\"\",\"running\":false,\"probes\":0,\"probe_names\":[],\"events_total\":0,\"events_dropped\":0,\"uptime_ms\":0,\"ringbuf_size_mb\":16,\"enforcement\":false,\"policies_total\":1,\"lsm_state\":\"\",\"lsm_policies\":0,\"lsm_denied\":0,\"lsm_denied_killed\":0,\"lsm_denied_armed\":0,\"correlation_rules\":0,\"correlation_kills\":0,\"correlation_arms\":0,\"protected_kernel_set\":false,\"protected_tgids\":0,\"priority_ring\":false,\"priority_events_routed\":0,\"priority_events_full\":0,\"priority_events_lost\":0,\"kernel_events_shed\":0,\"forward_filtered_suppressed\":0,\"forward_filtered_unstored\":0,\"open_result\":false,\"open_result_known\":0,\"open_result_unknown\":0}}\n\n",
+    "event: metrics\nid: 2\ndata: {\"rx_packets\":10,\"rx_bytes\":1000,\"tx_packets\":0,\"tx_bytes\":0,\"dropped_packets\":2,\"dropped_bytes\":0,\"ratelimited_packets\":0,\"synflood_drops\":0,\"blocklist_drops\":0,\"allowlist_passes\":0,\"geoblock_drops\":0,\"conntrack_entries\":0,\"port_scan_drops\":0,\"port_policy_drops\":0,\"egress_ip_drops\":0,\"pps\":1.5,\"bps\":150,\"drop_rate_pct\":20,\"timestamp\":\"2025-01-02T03:04:05Z\",\"would_drop_packets\":0,\"would_drop_bytes\":0,\"state_table_full\":0,\"packet_parse_failures\":0,\"syn_pressure_drops\":0}\n\n",
+    "event: stats\nid: 3\ndata: {\"kernel_events_dropped\":0,\"total_events\":0,\"event_counts\":{},\"by_severity\":{},\"by_category\":{},\"buffer_used\":0,\"buffer_total\":16777216,\"uptime_ms\":0}\n\n",
+    "event: enforcement\nid: 4\ndata: [{\"timestamp\":\"<now>\",\"policy_id\":1,\"policy_name\":\"no shells\",\"action\":\"alert\",\"success\":true,\"mode\":\"userspace\",\"event\":{\"activity_outcome\":\"attempted\",\"timestamp\":\"2025-01-02T03:04:05Z\",\"timestamp_ns\":1735787045000000000,\"cgroup_id\":0,\"pid\":101,\"tid\":0,\"ppid\":0,\"uid\":0,\"gid\":0,\"event_type\":1,\"event_name\":\"execve\",\"category\":\"process\",\"severity\":3,\"severity_name\":\"high\",\"comm\":\"sh\",\"action\":0,\"action_name\":\"monitor\"}}]\n\n"
+   ]
+  }
+ },
+ {
+  "name": "chosen channels only",
+  "input": {
+   "state": "running",
+   "channels": "Metrics,enforcement",
+   "frames_at_connect": 2
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-origin": "*",
+    "cache-control": "no-cache, no-store, must-revalidate",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "server": "wafio-agent",
+    "x-accel-buffering": "no"
+   },
+   "frames": [
+    "event: metrics\nid: 1\ndata: {\"rx_packets\":10,\"rx_bytes\":1000,\"tx_packets\":0,\"tx_bytes\":0,\"dropped_packets\":2,\"dropped_bytes\":0,\"ratelimited_packets\":0,\"synflood_drops\":0,\"blocklist_drops\":0,\"allowlist_passes\":0,\"geoblock_drops\":0,\"conntrack_entries\":0,\"port_scan_drops\":0,\"port_policy_drops\":0,\"egress_ip_drops\":0,\"pps\":1.5,\"bps\":150,\"drop_rate_pct\":20,\"timestamp\":\"2025-01-02T03:04:05Z\",\"would_drop_packets\":0,\"would_drop_bytes\":0,\"state_table_full\":0,\"packet_parse_failures\":0,\"syn_pressure_drops\":0}\n\n",
+    "event: enforcement\nid: 2\ndata: [{\"timestamp\":\"<now>\",\"policy_id\":1,\"policy_name\":\"no shells\",\"action\":\"alert\",\"success\":true,\"mode\":\"userspace\",\"event\":{\"activity_outcome\":\"attempted\",\"timestamp\":\"2025-01-02T03:04:05Z\",\"timestamp_ns\":1735787045000000000,\"cgroup_id\":0,\"pid\":101,\"tid\":0,\"ppid\":0,\"uid\":0,\"gid\":0,\"event_type\":1,\"event_name\":\"execve\",\"category\":\"process\",\"severity\":3,\"severity_name\":\"high\",\"comm\":\"sh\",\"action\":0,\"action_name\":\"monitor\"}}]\n\n"
+   ]
+  }
+ },
+ {
+  "name": "without a firewall manager",
+  "input": {
+   "state": "absent",
+   "channels": "",
+   "frames_at_connect": 3
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-origin": "*",
+    "cache-control": "no-cache, no-store, must-revalidate",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "server": "wafio-agent",
+    "x-accel-buffering": "no"
+   },
+   "frames": [
+    "event: status\nid: 1\ndata: {\"trace\":{\"enforcement_dropped\":0,\"termination_mode\":\"unsupported\",\"userspace_kill_supported\":false,\"expected_probes\":47,\"missing_probes\":{},\"kernel_events_dropped\":0,\"queue_dropped\":0,\"queue_depth\":3,\"queue_dropped_noise\":0,\"queue_dropped_watched\":0,\"queue_dropped_significant\":0,\"delivery_lost_noise\":0,\"delivery_lost_watched\":0,\"delivery_lost_significant\":0,\"loss_window_sec\":3600,\"recent_lost_noise\":0,\"recent_lost_watched\":0,\"recent_lost_significant\":0,\"last_loss_at\":\"\",\"running\":false,\"probes\":0,\"probe_names\":[],\"events_total\":0,\"events_dropped\":0,\"uptime_ms\":0,\"ringbuf_size_mb\":16,\"enforcement\":false,\"policies_total\":1,\"lsm_state\":\"\",\"lsm_policies\":0,\"lsm_denied\":0,\"lsm_denied_killed\":0,\"lsm_denied_armed\":0,\"correlation_rules\":0,\"correlation_kills\":0,\"correlation_arms\":0,\"protected_kernel_set\":false,\"protected_tgids\":0,\"priority_ring\":false,\"priority_events_routed\":0,\"priority_events_full\":0,\"priority_events_lost\":0,\"kernel_events_shed\":0,\"forward_filtered_suppressed\":0,\"forward_filtered_unstored\":0,\"open_result\":false,\"open_result_known\":0,\"open_result_unknown\":0}}\n\n",
+    "event: stats\nid: 2\ndata: {\"kernel_events_dropped\":0,\"total_events\":0,\"event_counts\":{},\"by_severity\":{},\"by_category\":{},\"buffer_used\":0,\"buffer_total\":16777216,\"uptime_ms\":0}\n\n",
+    "event: enforcement\nid: 3\ndata: [{\"timestamp\":\"<now>\",\"policy_id\":1,\"policy_name\":\"no shells\",\"action\":\"alert\",\"success\":true,\"mode\":\"userspace\",\"event\":{\"activity_outcome\":\"attempted\",\"timestamp\":\"2025-01-02T03:04:05Z\",\"timestamp_ns\":1735787045000000000,\"cgroup_id\":0,\"pid\":101,\"tid\":0,\"ppid\":0,\"uid\":0,\"gid\":0,\"event_type\":1,\"event_name\":\"execve\",\"category\":\"process\",\"severity\":3,\"severity_name\":\"high\",\"comm\":\"sh\",\"action\":0,\"action_name\":\"monitor\"}}]\n\n"
+   ]
+  }
+ },
+ {
+  "name": "events after the connection and the heartbeat",
+  "input": {
+   "state": "running",
+   "channels": "status,events,trace",
+   "frames_at_connect": 1,
+   "events_then_heartbeat": true
+  },
+  "expected": {
+   "status": 200,
+   "headers": {
+    "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-origin": "*",
+    "cache-control": "no-cache, no-store, must-revalidate",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "server": "wafio-agent",
+    "x-accel-buffering": "no"
+   },
+   "frames": [
+    "event: status\nid: 1\ndata: {\"ebpf\":{\"perf_lost_samples\":0,\"decode_failures\":0,\"queue_dropped\":0,\"queue_depth\":0,\"egress_ipv6_supported\":false,\"coverage_warnings\":[\"fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement rejects these packets\",\"return-flow cache does not validate TCP sequence numbers\",\"detection state capacity exhaustion and idle cleanup races can reduce coverage\",\"IPv6 egress filtering unavailable on attached object\",\"attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused\",\"TC ingress is not attached\",\"TC egress is not attached\"],\"running\":true,\"interface\":\"eth0\",\"interface_idx\":2,\"xdp_attached\":false,\"tc_ingress_attached\":false,\"tc_egress_attached\":false,\"xdp_mode\":\"auto\",\"started_at\":\"2025-01-02T03:04:05Z\",\"uptime_seconds\":\"<uptime>\",\"pin_path\":\"/sys/fs/bpf/wafio\",\"kernel_version\":\"<kernel>\",\"config\":{\"global\":{\"enabled\":false,\"monitor_only\":false,\"log_allowed\":false,\"log_blocked\":false,\"enable_conntrack\":false,\"enable_synflood\":false,\"enable_ratelimit\":false,\"enable_geoblock\":false,\"max_payload_bytes\":0},\"rate\":{\"window_ms\":0,\"max_pps\":0,\"max_bps\":0,\"max_syn_pps\":0,\"burst_pps\":0,\"burst_syn\":0,\"drop_on_limit\":false,\"syn_pressure_pps\":0},\"anomaly\":{\"detect_xmas\":false,\"detect_null\":false,\"detect_fin_only\":false,\"drop_on_detect\":false},\"port_scan\":{\"enabled\":false,\"window_ms\":0,\"max_unique_ports\":0,\"drop_on_detect\":false}},\"port_policies\":{\"config\":{\"enabled\":false,\"default_ingress\":\"\",\"default_egress\":\"\"},\"policies\":[],\"count\":0},\"lockout_exemptions\":false,\"jail_count\":0,\"geo_allow_supported\":false,\"geo_mode\":\"block\",\"geo_ranges_v4\":0,\"geo_ranges_v6\":0,\"allowlist_ports_supported\":false,\"allowlist_scoped_skipped\":0},\"trace\":{\"enforcement_dropped\":0,\"termination_mode\":\"unsupported\",\"userspace_kill_supported\":false,\"expected_probes\":47,\"missing_probes\":{},\"kernel_events_dropped\":0,\"queue_dropped\":0,\"queue_depth\":3,\"queue_dropped_noise\":0,\"queue_dropped_watched\":0,\"queue_dropped_significant\":0,\"delivery_lost_noise\":0,\"delivery_lost_watched\":0,\"delivery_lost_significant\":0,\"loss_window_sec\":3600,\"recent_lost_noise\":0,\"recent_lost_watched\":0,\"recent_lost_significant\":0,\"last_loss_at\":\"\",\"running\":false,\"probes\":0,\"probe_names\":[],\"events_total\":0,\"events_dropped\":0,\"uptime_ms\":0,\"ringbuf_size_mb\":16,\"enforcement\":false,\"policies_total\":1,\"lsm_state\":\"\",\"lsm_policies\":0,\"lsm_denied\":0,\"lsm_denied_killed\":0,\"lsm_denied_armed\":0,\"correlation_rules\":0,\"correlation_kills\":0,\"correlation_arms\":0,\"protected_kernel_set\":false,\"protected_tgids\":0,\"priority_ring\":false,\"priority_events_routed\":0,\"priority_events_full\":0,\"priority_events_lost\":0,\"kernel_events_shed\":0,\"forward_filtered_suppressed\":0,\"forward_filtered_unstored\":0,\"open_result\":false,\"open_result_known\":0,\"open_result_unknown\":0}}\n\n",
+    "event: events\nid: 3\ndata: {\"count\":1,\"events\":[{\"timestamp\":\"2025-01-02T03:04:05Z\",\"src_ip\":\"192.0.2.1\",\"dst_ip\":\"198.51.100.1\",\"src_port\":40000,\"dst_port\":22,\"proto\":\"TCP\",\"action\":\"drop\",\"reason\":\"blocklist\",\"pkt_len\":60}]}\n\n",
+    "event: trace\nid: 4\ndata: [{\"activity_outcome\":\"attempted\",\"timestamp\":\"2025-01-02T03:04:05Z\",\"timestamp_ns\":1735787045000000000,\"cgroup_id\":0,\"pid\":103,\"tid\":0,\"ppid\":0,\"uid\":0,\"gid\":0,\"event_type\":3,\"event_name\":\"openat\",\"category\":\"file\",\"severity\":0,\"severity_name\":\"info\",\"comm\":\"cat\",\"action\":0,\"action_name\":\"monitor\"}]\n\n",
+    ": hb 4\n\n"
+   ]
+  }
+ }
+]

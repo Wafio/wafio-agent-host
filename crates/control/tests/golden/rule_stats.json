@@ -1,0 +1,339 @@
+[
+ {
+  "name": "first report sends every list, then only what changed",
+  "input": [
+   {
+    "after_sec": 0,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 3,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 6,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 5
+      }
+     ]
+    }
+   }
+  ],
+  "expected": [
+   {
+    "blocklist": [
+     {
+      "ip": "192.0.2.1",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 5
+     },
+     {
+      "ip": "198.51.100.9",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 2
+     }
+    ],
+    "trace_policies": [
+     {
+      "policy_id": 1,
+      "hit_count": 4
+     }
+    ]
+   },
+   null,
+   {
+    "trace_policies": [
+     {
+      "policy_id": 1,
+      "hit_count": 5
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "every list again after five minutes",
+  "input": [
+   {
+    "after_sec": 0,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 299,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 300,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 301,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 4
+      }
+     ]
+    }
+   }
+  ],
+  "expected": [
+   {
+    "blocklist": [
+     {
+      "ip": "192.0.2.1",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 5
+     },
+     {
+      "ip": "198.51.100.9",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 2
+     }
+    ],
+    "trace_policies": [
+     {
+      "policy_id": 1,
+      "hit_count": 4
+     }
+    ]
+   },
+   null,
+   {
+    "blocklist": [
+     {
+      "ip": "192.0.2.1",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 5
+     },
+     {
+      "ip": "198.51.100.9",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 2
+     }
+    ],
+    "trace_policies": [
+     {
+      "policy_id": 1,
+      "hit_count": 4
+     }
+    ]
+   },
+   null
+  ]
+ },
+ {
+  "name": "an emptied list sends an empty report",
+  "input": [
+   {
+    "after_sec": 0,
+    "snapshot": {
+     "blocklist": [
+      {
+       "ip": "192.0.2.1",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 5
+      },
+      {
+       "ip": "198.51.100.9",
+       "added_at": "0001-01-01T00:00:00Z",
+       "hit_count": 2
+      }
+     ],
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 5
+      }
+     ]
+    }
+   },
+   {
+    "after_sec": 3,
+    "snapshot": {
+     "trace_policies": [
+      {
+       "policy_id": 1,
+       "hit_count": 5
+      }
+     ]
+    }
+   }
+  ],
+  "expected": [
+   {
+    "blocklist": [
+     {
+      "ip": "192.0.2.1",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 5
+     },
+     {
+      "ip": "198.51.100.9",
+      "added_at": "0001-01-01T00:00:00Z",
+      "hit_count": 2
+     }
+    ],
+    "trace_policies": [
+     {
+      "policy_id": 1,
+      "hit_count": 5
+     }
+    ]
+   },
+   {}
+  ]
+ },
+ {
+  "name": "no rules at all still reports once",
+  "input": [
+   {
+    "after_sec": 0,
+    "snapshot": {}
+   },
+   {
+    "after_sec": 3,
+    "snapshot": {}
+   }
+  ],
+  "expected": [
+   {},
+   null
+  ]
+ },
+ {
+  "name": "nothing collected",
+  "input": [
+   {
+    "after_sec": 0,
+    "snapshot": null
+   }
+  ],
+  "expected": [
+   null
+  ]
+ }
+]

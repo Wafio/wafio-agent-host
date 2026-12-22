@@ -1,0 +1,916 @@
+[
+ {
+  "name": "no manager",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/status",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/metrics",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/events",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "absent",
+   "state_means": "no firewall manager; the tracer holds three events, one policy and one enforcement entry"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "perf_lost_samples": 0,
+     "decode_failures": 0,
+     "queue_dropped": 0,
+     "queue_depth": 0,
+     "egress_ipv6_supported": false,
+     "coverage_warnings": null,
+     "running": false,
+     "xdp_attached": false,
+     "tc_ingress_attached": false,
+     "tc_egress_attached": false,
+     "started_at": "0001-01-01T00:00:00Z",
+     "lockout_exemptions": false,
+     "jail_count": 0,
+     "geo_allow_supported": false,
+     "geo_ranges_v4": 0,
+     "geo_ranges_v6": 0,
+     "allowlist_ports_supported": false,
+     "allowlist_scoped_skipped": 0
+    }
+   },
+   {
+    "status": 503,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "EBPF_NOT_RUNNING",
+     "error": "eBPF dataplane is not running"
+    }
+   },
+   {
+    "status": 503,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "EBPF_NOT_RUNNING",
+     "error": "eBPF dataplane is not running"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dataplane stopped",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/status",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/ebpf/config",
+     "authorization": "Bearer golden-token",
+     "body": "{}"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"entries\":[{\"ip\":\"192.0.2.9\"}]}"
+    }
+   ],
+   "state": "stopped",
+   "state_means": "the dataplane is not running"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "perf_lost_samples": 0,
+     "decode_failures": 0,
+     "queue_dropped": 0,
+     "queue_depth": 0,
+     "egress_ipv6_supported": false,
+     "coverage_warnings": [
+      "fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement rejects these packets",
+      "return-flow cache does not validate TCP sequence numbers",
+      "detection state capacity exhaustion and idle cleanup races can reduce coverage",
+      "IPv6 egress filtering unavailable on attached object",
+      "attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are refused",
+      "TC ingress is not attached",
+      "TC egress is not attached"
+     ],
+     "running": false,
+     "xdp_attached": false,
+     "tc_ingress_attached": false,
+     "tc_egress_attached": false,
+     "xdp_mode": "auto",
+     "started_at": "0001-01-01T00:00:00Z",
+     "pin_path": "/sys/fs/bpf/wafio",
+     "kernel_version": "<kernel>",
+     "lockout_exemptions": false,
+     "jail_count": 0,
+     "geo_allow_supported": false,
+     "geo_ranges_v4": 0,
+     "geo_ranges_v6": 0,
+     "allowlist_ports_supported": false,
+     "allowlist_scoped_skipped": 0
+    }
+   },
+   {
+    "status": 503,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "EBPF_NOT_RUNNING",
+     "error": "eBPF dataplane is not running"
+    }
+   },
+   {
+    "status": 503,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "EBPF_NOT_RUNNING",
+     "error": "eBPF dataplane is not running"
+    }
+   },
+   {
+    "status": 503,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "EBPF_NOT_RUNNING",
+     "error": "eBPF dataplane is not running"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a local address is refused before the running check",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"entries\":[{\"ip\":\"127.0.0.1\"}]}"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"entries\":[{\"ip\":\"::/128\"}]}"
+    }
+   ],
+   "state": "stopped",
+   "state_means": "the dataplane is not running"
+  },
+  "expected": [
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "BLOCKLIST_LOCAL_ADDRESS",
+     "error": "loopback and unspecified addresses cannot be blocked"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "BLOCKLIST_LOCAL_ADDRESS",
+     "error": "loopback and unspecified addresses cannot be blocked"
+    }
+   }
+  ]
+ },
+ {
+  "name": "bodies that do not decode",
+  "input": {
+   "requests": [
+    {
+     "method": "PUT",
+     "path": "/api/ebpf/config",
+     "authorization": "Bearer golden-token",
+     "body": "{"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "[]"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/port-policies",
+     "authorization": "Bearer golden-token",
+     "body": "port=80"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/port-policies",
+     "authorization": "Bearer golden-token",
+     "body": "[{\"port\":\"80\"}]"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid request body: <decode error>"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid request body: <decode error>"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid body: body is not valid JSON (expected object or array)"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid body: <decode error>"
+    }
+   }
+  ]
+ },
+ {
+  "name": "jail entries need a lifetime",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"origin\":\"jail\",\"entries\":[{\"ip\":\"192.0.2.9\"}]}"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "added": 0,
+     "errors": [
+      "192.0.2.9: a jail entry needs ttl_ms"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "allowlist port scopes",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/allowlist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"entries\":[{\"ip\":\"192.0.2.9\",\"ports\":[{\"proto\":\"tcp\",\"from\":22}]}]}"
+    },
+    {
+     "method": "POST",
+     "path": "/api/ebpf/allowlist",
+     "authorization": "Bearer golden-token",
+     "body": "{\"entries\":[{\"ip\":\"192.0.2.9\",\"ports\":[{\"proto\":\"tcp\",\"from\":0}]}]}"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 409,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "ALLOWLIST_PORTS_UNSUPPORTED",
+     "error": "the host's eBPF objects do not enforce port-scoped allowlist entries; update the host agent together with its eBPF objects"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "INVALID_PORTS",
+     "error": "192.0.2.9: invalid allowlist ports: ports must be 1-65535 (got 0-0)"
+    }
+   }
+  ]
+ },
+ {
+  "name": "port policy without a port",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/port-policies",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/ebpf/port-policies",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/ebpf/port-policies?port=70000",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "body must contain a port policy (single object, array, or {\"policies\":[...]})"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "port is required (via JSON body or ?port=\u003cn\u003e)"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "port is required (via JSON body or ?port=\u003cn\u003e)"
+    }
+   }
+  ]
+ },
+ {
+  "name": "egress entry without an address",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/egress-blocklist",
+     "authorization": "Bearer golden-token",
+     "body": "{}"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "ip is required"
+    }
+   }
+  ]
+ },
+ {
+  "name": "geo writes in allow mode",
+  "input": {
+   "requests": [
+    {
+     "method": "PUT",
+     "path": "/api/ebpf/geo/blocked",
+     "authorization": "Bearer golden-token",
+     "body": "{\"countries\":[{\"code\":\"ID\",\"blocked\":true}]}"
+    }
+   ],
+   "state": "allow",
+   "state_means": "running, with geo allow mode in force"
+  },
+  "expected": [
+   {
+    "status": 409,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "code": "GEO_ALLOW_MODE_ACTIVE",
+     "error": "geo allow mode is active; change countries from the control plane"
+    }
+   }
+  ]
+ },
+ {
+  "name": "event limits",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/events?limit=1",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/events?limit=x",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "count": 1,
+     "events": [
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "192.0.2.2",
+       "dst_ip": "198.51.100.1",
+       "src_port": 0,
+       "dst_port": 443,
+       "proto": "UDP",
+       "action": "drop",
+       "reason": "geoblock",
+       "pkt_len": 90,
+       "geo_mode": "block"
+      }
+     ]
+    }
+   },
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "count": 2,
+     "events": [
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "192.0.2.2",
+       "dst_ip": "198.51.100.1",
+       "src_port": 0,
+       "dst_port": 443,
+       "proto": "UDP",
+       "action": "drop",
+       "reason": "geoblock",
+       "pkt_len": 90,
+       "geo_mode": "block"
+      },
+      {
+       "timestamp": "2025-01-02T03:04:05Z",
+       "src_ip": "192.0.2.1",
+       "dst_ip": "198.51.100.1",
+       "src_port": 40000,
+       "dst_port": 22,
+       "proto": "TCP",
+       "action": "drop",
+       "reason": "blocklist",
+       "pkt_len": 60
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "trace event filters",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/events?limit=1",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/events?min_severity=MEDIUM",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/events?min_severity=unknown&limit=-1",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/events/file?min_severity=high",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "absent",
+   "state_means": "no firewall manager; the tracer holds three events, one policy and one enforcement entry"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": [
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 104,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 4,
+      "event_name": "connect",
+      "category": "network",
+      "severity": 2,
+      "severity_name": "medium",
+      "comm": "curl",
+      "action": 0,
+      "action_name": "monitor"
+     }
+    ]
+   },
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": [
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 101,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 1,
+      "event_name": "execve",
+      "category": "process",
+      "severity": 3,
+      "severity_name": "high",
+      "comm": "sh",
+      "action": 0,
+      "action_name": "monitor"
+     },
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 104,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 4,
+      "event_name": "connect",
+      "category": "network",
+      "severity": 2,
+      "severity_name": "medium",
+      "comm": "curl",
+      "action": 0,
+      "action_name": "monitor"
+     }
+    ]
+   },
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": [
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 101,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 1,
+      "event_name": "execve",
+      "category": "process",
+      "severity": 3,
+      "severity_name": "high",
+      "comm": "sh",
+      "action": 0,
+      "action_name": "monitor"
+     },
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 103,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 3,
+      "event_name": "openat",
+      "category": "file",
+      "severity": 0,
+      "severity_name": "info",
+      "comm": "cat",
+      "action": 0,
+      "action_name": "monitor"
+     },
+     {
+      "activity_outcome": "attempted",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "timestamp_ns": 1735787045000000000,
+      "cgroup_id": 0,
+      "pid": 104,
+      "tid": 0,
+      "ppid": 0,
+      "uid": 0,
+      "gid": 0,
+      "event_type": 4,
+      "event_name": "connect",
+      "category": "network",
+      "severity": 2,
+      "severity_name": "medium",
+      "comm": "curl",
+      "action": 0,
+      "action_name": "monitor"
+     }
+    ]
+   },
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": []
+   }
+  ]
+ },
+ {
+  "name": "policy ids",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/policies/2",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/policies/x",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/policies/0",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/policies/4294967297",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "absent",
+   "state_means": "no firewall manager; the tracer holds three events, one policy and one enforcement entry"
+  },
+  "expected": [
+   {
+    "status": 404,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "policy 2 not found"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid policy id"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid policy id"
+    }
+   },
+   {
+    "status": 400,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "error": "invalid policy id"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a cleared enforcement log stays empty",
+  "input": {
+   "requests": [
+    {
+     "method": "DELETE",
+     "path": "/api/ebpf/trace/enforcement-log",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/enforcement-log",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "absent",
+   "state_means": "no firewall manager; the tracer holds three events, one policy and one enforcement entry"
+  },
+  "expected": [
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": {
+     "status": "cleared"
+    }
+   },
+   {
+    "status": 200,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent"
+    },
+    "body": []
+   }
+  ]
+ },
+ {
+  "name": "unknown paths",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/nothing",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/trace/nothing",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/api/ebpf/status/",
+     "authorization": "Bearer golden-token"
+    },
+    {
+     "method": "GET",
+     "path": "/other",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 404,
+    "headers": {
+     "server": "wafio-agent"
+    },
+    "body": ""
+   },
+   {
+    "status": 404,
+    "headers": {
+     "server": "wafio-agent"
+    },
+    "body": "{\"error\":\"not found\"}"
+   },
+   {
+    "status": 404,
+    "headers": {
+     "server": "wafio-agent"
+    },
+    "body": ""
+   },
+   {
+    "status": 404,
+    "headers": {
+     "server": "wafio-agent"
+    },
+    "body": ""
+   }
+  ]
+ }
+]

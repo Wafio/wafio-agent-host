@@ -1,0 +1,158 @@
+[
+ {
+  "name": "no new loss",
+  "input": {
+   "previous": {
+    "bulk_lost": 3,
+    "priority_full": 2,
+    "priority_lost": 1
+   },
+   "current": {
+    "bulk_lost": 3,
+    "priority_full": 2,
+    "priority_lost": 1
+   }
+  },
+  "expected": null
+ },
+ {
+  "name": "priority ring overflow alone is low",
+  "input": {
+   "previous": {
+    "bulk_lost": 0,
+    "priority_full": 0,
+    "priority_lost": 0
+   },
+   "current": {
+    "bulk_lost": 0,
+    "priority_full": 4,
+    "priority_lost": 0
+   }
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 1,
+   "severity_name": "low",
+   "comm": "",
+   "description": "trace event loss since the last check: 4 kill-candidate events overflowed the priority ring",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "shared ring loss is medium",
+  "input": {
+   "previous": {
+    "bulk_lost": 10,
+    "priority_full": 0,
+    "priority_lost": 0
+   },
+   "current": {
+    "bulk_lost": 15,
+    "priority_full": 0,
+    "priority_lost": 0
+   }
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 2,
+   "severity_name": "medium",
+   "comm": "",
+   "description": "trace event loss since the last check: 5 events dropped from the shared ring",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a lost kill candidate is high",
+  "input": {
+   "previous": {
+    "bulk_lost": 0,
+    "priority_full": 0,
+    "priority_lost": 0
+   },
+   "current": {
+    "bulk_lost": 1,
+    "priority_full": 2,
+    "priority_lost": 3
+   }
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace event loss since the last check: 3 kill-candidate events lost with both rings full; a userspace kill policy may not have fired; 2 kill-candidate events overflowed the priority ring; 1 events dropped from the shared ring",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "a counter that restarted counts in full",
+  "input": {
+   "previous": {
+    "bulk_lost": 100,
+    "priority_full": 0,
+    "priority_lost": 0
+   },
+   "current": {
+    "bulk_lost": 7,
+    "priority_full": 0,
+    "priority_lost": 0
+   }
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 2,
+   "severity_name": "medium",
+   "comm": "",
+   "description": "trace event loss since the last check: 7 events dropped from the shared ring",
+   "action": 0,
+   "action_name": ""
+  }
+ }
+]

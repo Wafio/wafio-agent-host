@@ -1,0 +1,2479 @@
+[
+ {
+  "name": "a policy without a mode matches substrings",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "runc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "word mode does not match inside a word",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "word",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "runc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "word mode matches before a dot",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "word",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "nc.openbsd",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "word mode matches before a digit",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "python",
+     "match_comm_mode": "word",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "python3",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "word mode finds a later occurrence",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "word",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "ncat-nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "exact mode wants the whole name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "bash",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "rbash",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "exact mode ignores case",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "Bash",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "BASH",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "exact term longer than comm",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "systemd-journald",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "systemd-journal",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "list with spaces and empty terms",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": " NC , ,socat ",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "socat",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "list of empty terms matches nothing",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": " , ",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "bash",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "exec matches the program name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "dig",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "sh",
+    "filename": "/usr/bin/dig",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "execveat matches the program name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "dig",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execveat",
+    "severity": 0,
+    "comm": "sh",
+    "filename": "/usr/bin/dig",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "open does not match the file name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "dig",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "sh",
+    "filename": "/usr/bin/dig",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "exec without a file name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "dig",
+     "match_comm_mode": "exact",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "sh",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "event type ignores case",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "ExecVE",
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "event type not listed",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "ExecVE",
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "unlink",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "severity at the threshold",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 3,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "severity below the threshold",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "high",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 2,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "path term ignores case",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": " /tmp/ , /DEV/SHM/, ",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "",
+    "filename": "/dev/shm/x",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "path term anywhere in the path",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": " /tmp/ , /DEV/SHM/, ",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "",
+    "filename": "/var/TMP/x",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "path not listed",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": " /tmp/ , /DEV/SHM/, ",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "openat",
+    "severity": 0,
+    "comm": "",
+    "filename": "/etc/tmp",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "uid zero",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 0,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "setuid",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "uid differs",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 0,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "setuid",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 1000,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "port in the list",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "4444, 1337",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "bind",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 1337,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "port not in the list",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "4444, 1337",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "destination of a connect",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "203.0.113.9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "destination of a mapped address",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "sendto",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "::ffff:203.0.113.9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "bind has no destination",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "bind",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "203.0.113.9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "another destination",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "203.0.113.10",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "IPv6 destination",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "2001:db8::9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "destination unknown",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "match_dest_ip": " 203.0.113.9 ",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 0,
+    "comm": "",
+    "filename": "",
+    "uid": 0,
+    "port": 80,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "every criterion holds",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "connect"
+     ],
+     "min_severity": "low",
+     "match_comm": "curl",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 33,
+     "match_dest_port": "443",
+     "match_dest_ip": "203.0.113.9",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 1,
+    "comm": "curl",
+    "filename": "",
+    "uid": 33,
+    "port": 443,
+    "addr": "203.0.113.9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "one criterion fails",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "connect"
+     ],
+     "min_severity": "low",
+     "match_comm": "curl",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": 33,
+     "match_dest_port": "443",
+     "match_dest_ip": "203.0.113.9",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "connect",
+    "severity": 1,
+    "comm": "curl",
+    "filename": "",
+    "uid": 34,
+    "port": 443,
+    "addr": "203.0.113.9",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "no policies",
+  "input": {
+   "policies": null,
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "disabled policy",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": false,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "monitor policy decides nothing",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "monitor",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 0,
+    "action_name": "monitor",
+    "policy_id": 0
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "kill outranks alert",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 2
+   },
+   "on_event": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 2
+   },
+   "effect": "kill"
+  }
+ },
+ {
+  "name": "alert outranks simulate",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "simulate",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 2
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 2
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "equal rank takes the lowest id",
+  "input": {
+   "policies": [
+    {
+     "id": 9,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 3,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 5,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 3
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 3
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "block acts as alert",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "block",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 1
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "simulate only logs",
+  "input": {
+   "policies": [
+    {
+     "id": 4,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "simulate",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 3,
+    "action_name": "simulate",
+    "policy_id": 4
+   },
+   "on_event": {
+    "action": 3,
+    "action_name": "simulate",
+    "policy_id": 4
+   },
+   "effect": "simulate"
+  }
+ },
+ {
+  "name": "dry-run is simulate",
+  "input": {
+   "policies": [
+    {
+     "id": 4,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "dry-run",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 0,
+    "policy_id": 0
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 3,
+    "action_name": "simulate",
+    "policy_id": 4
+   },
+   "on_event": {
+    "action": 3,
+    "action_name": "simulate",
+    "policy_id": 4
+   },
+   "effect": "simulate"
+  }
+ },
+ {
+  "name": "userspace kill outranks a kernel alert",
+  "input": {
+   "policies": [
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 1,
+    "policy_id": 7
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 2
+   },
+   "on_event": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 2
+   },
+   "effect": "kill"
+  }
+ },
+ {
+  "name": "userspace alert keeps a kernel alert",
+  "input": {
+   "policies": [
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 1,
+    "policy_id": 7
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 7
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "the kernel's own policy is not counted again",
+  "input": {
+   "policies": [
+    {
+     "id": 7,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 1,
+    "policy_id": 7
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 1,
+    "action_name": "alert",
+    "policy_id": 7
+   },
+   "effect": ""
+  }
+ },
+ {
+  "name": "already killed in the kernel",
+  "input": {
+   "policies": [
+    {
+     "id": 2,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_name": "execve",
+    "severity": 0,
+    "comm": "nc",
+    "filename": "",
+    "uid": 0,
+    "port": 0,
+    "addr": "",
+    "action": 2,
+    "policy_id": 7
+   }
+  },
+  "expected": {
+   "evaluate": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 0
+   },
+   "on_event": {
+    "action": 2,
+    "action_name": "kill",
+    "policy_id": 7
+   },
+   "effect": ""
+  }
+ }
+]

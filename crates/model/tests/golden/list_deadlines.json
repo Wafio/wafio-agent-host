@@ -1,0 +1,10 @@
+[
+{"name":"one permanent entry","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1"}],"expected":[{"key":"192.0.2.1"}]},
+{"name":"the later deadline wins","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1","expires_at":"2026-01-02T03:05:05Z"},{"ip":"192.0.2.1/32","expires_at":"2026-01-02T04:04:05Z"}],"expected":[{"key":"192.0.2.1","expires_at":"2026-01-02T04:04:05Z"}]},
+{"name":"the later deadline wins in either order","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1","expires_at":"2026-01-02T04:04:05Z"},{"ip":"192.0.2.1","expires_at":"2026-01-02T03:05:05Z"}],"expected":[{"key":"192.0.2.1","expires_at":"2026-01-02T04:04:05Z"}]},
+{"name":"permanent wins over a deadline","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1","expires_at":"2026-01-02T04:04:05Z"},{"ip":"192.0.2.1"}],"expected":[{"key":"192.0.2.1"}]},
+{"name":"permanent stays permanent","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1"},{"ip":"192.0.2.1","expires_at":"2026-01-02T04:04:05Z"}],"expected":[{"key":"192.0.2.1"}]},
+{"name":"an expired entry is left out","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1","expires_at":"2026-01-02T03:04:05Z"},{"ip":"192.0.2.2","expires_at":"2026-01-02T03:05:05Z"}],"expected":[{"key":"192.0.2.2","expires_at":"2026-01-02T03:05:05Z"}]},
+{"name":"a range and an address share a prefix","now":"2026-01-02T03:04:05Z","entries":[{"ip":"10.0.0.0-10.0.0.2","expires_at":"2026-01-02T03:05:05Z"},{"ip":"10.0.0.2"}],"expected":[{"key":"10.0.0.0/31","expires_at":"2026-01-02T03:05:05Z"},{"key":"10.0.0.2"}]},
+{"name":"scoped once is scoped","now":"2026-01-02T03:04:05Z","entries":[{"ip":"192.0.2.1","scoped":true},{"ip":"192.0.2.1"}],"expected":[{"key":"192.0.2.1","scoped":true}]}
+]

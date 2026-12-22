@@ -1,0 +1,375 @@
+[
+ {
+  "name": "allow TCP in",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": null,
+   "expired": false
+  }
+ },
+ {
+  "name": "drop UDP out",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 53,
+    "proto": "udp",
+    "direction": "egress",
+    "action": "drop"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 53,
+    "proto": 17,
+    "direction": 1
+   },
+   "action": 1,
+   "expires_at": null,
+   "expired": false
+  }
+ },
+ {
+  "name": "log any protocol both ways",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 65535,
+    "proto": "any",
+    "direction": "both",
+    "action": "log"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 65535,
+    "proto": 0,
+    "direction": 2
+   },
+   "action": 2,
+   "expires_at": null,
+   "expired": false
+  }
+ },
+ {
+  "name": "protocol and direction left out",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 80,
+    "proto": "",
+    "direction": "",
+    "action": "drop"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 80,
+    "proto": 0,
+    "direction": 0
+   },
+   "action": 1,
+   "expires_at": null,
+   "expired": false
+  }
+ },
+ {
+  "name": "lifetime",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "ttl_ms": 60000
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-01T00:01:00Z",
+   "expired": false
+  }
+ },
+ {
+  "name": "expiry time",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "expires_at": "2026-01-02T00:00:00Z"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-02T00:00:00Z",
+   "expired": false
+  }
+ },
+ {
+  "name": "expiry with an offset",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "expires_at": "2026-01-01T09:00:00+07:00"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-01T02:00:00Z",
+   "expired": false
+  }
+ },
+ {
+  "name": "the earlier of lifetime and expiry",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "ttl_ms": 60000,
+    "expires_at": "2026-01-02T00:00:00Z"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-01T00:01:00Z",
+   "expired": false
+  }
+ },
+ {
+  "name": "expiry before the lifetime ends",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "ttl_ms": 172800000,
+    "expires_at": "2026-01-02T00:00:00Z"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-02T00:00:00Z",
+   "expired": false
+  }
+ },
+ {
+  "name": "expired",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "expires_at": "2000-01-01T00:00:00Z"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2000-01-01T00:00:00Z",
+   "expired": true
+  }
+ },
+ {
+  "name": "expiring now is expired",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "expires_at": "2026-01-01T00:00:00Z"
+   }
+  },
+  "expected": {
+   "key": {
+    "port": 22,
+    "proto": 6,
+    "direction": 0
+   },
+   "action": 0,
+   "expires_at": "2026-01-01T00:00:00Z",
+   "expired": true
+  }
+ },
+ {
+  "name": "port zero",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 0,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 0/tcp/ingress: port must be 1-65535"
+  }
+ },
+ {
+  "name": "unknown action",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "reject"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/tcp/ingress: action \"reject\" is not allow, drop or log"
+  }
+ },
+ {
+  "name": "long unknown action is clipped",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow-everything-now"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/tcp/ingress: action \"allow-everything…\" is not allow, drop or log"
+  }
+ },
+ {
+  "name": "protocol in upper case",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "TCP",
+    "direction": "ingress",
+    "action": "allow"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/TCP/ingress: protocol \"TCP\" is not tcp, udp or any"
+  }
+ },
+ {
+  "name": "unknown protocol",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "icmp",
+    "direction": "ingress",
+    "action": "allow"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/icmp/ingress: protocol \"icmp\" is not tcp, udp or any"
+  }
+ },
+ {
+  "name": "unknown direction",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "in",
+    "action": "allow"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/tcp/in: direction \"in\" is not ingress, egress or both"
+  }
+ },
+ {
+  "name": "negative lifetime",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "ttl_ms": -1
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/tcp/ingress: ttl_ms must not be negative"
+  }
+ },
+ {
+  "name": "expiry that is not a time",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "rule": {
+    "port": 22,
+    "proto": "tcp",
+    "direction": "ingress",
+    "action": "allow",
+    "expires_at": "tomorrow"
+   }
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 22/tcp/ingress: expires_at is not an RFC 3339 time"
+  }
+ }
+]

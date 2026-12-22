@@ -1,0 +1,1063 @@
+[
+ {
+  "name": "16 GiB host keeps the declared sizes",
+  "input": {
+   "setting": "auto",
+   "cpus": 8,
+   "meminfo": "MemTotal:       16777216 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "auto",
+   "memory_bytes": 17179869184,
+   "memory_source": "meminfo",
+   "cpus": 8,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=16384MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "8 GiB host is scale 1",
+  "input": {
+   "setting": "auto",
+   "cpus": 4,
+   "meminfo": "MemTotal:       8388608 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "auto",
+   "memory_bytes": 8589934592,
+   "memory_source": "meminfo",
+   "cpus": 4,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=8192MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "6 GiB host: the ring rounds down to a power of two",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       6291456 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.75,
+   "source": "auto",
+   "memory_bytes": 6442450944,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1536,
+    "wafio_bandwidth": 75000,
+    "wafio_conntrack": 375000,
+    "wafio_geoip": 75000,
+    "wafio_jail": 49152,
+    "wafio_portscan": 75000,
+    "wafio_rate_state": 75000,
+    "wafio_syn_state": 150000
+   },
+   "estimated_bytes": 130919456,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.750 source=auto memory=6144MiB (meminfo) wafio_conntrack=375000 wafio_syn_state=150000 wafio_rate_state=75000 wafio_portscan=75000 wafio_bandwidth=75000 wafio_geoip=75000 wafio_jail=49152 trace_open_pending=1536 trace_events=8MiB est=124MiB"
+  }
+ },
+ {
+  "name": "4 GiB host",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       4194304 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "auto",
+   "memory_bytes": 4294967296,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ },
+ {
+  "name": "1962 MiB host truncates",
+  "input": {
+   "setting": "auto",
+   "cpus": 1,
+   "meminfo": "MemTotal:       2009088 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.239501953125,
+   "source": "auto",
+   "memory_bytes": 2057306112,
+   "memory_source": "meminfo",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 23950,
+    "wafio_conntrack": 119750,
+    "wafio_geoip": 23950,
+    "wafio_jail": 16384,
+    "wafio_portscan": 23950,
+    "wafio_rate_state": 23950,
+    "wafio_syn_state": 47900
+   },
+   "estimated_bytes": 43429320,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=41MiB"
+  }
+ },
+ {
+  "name": "512 MiB host sits on the floors",
+  "input": {
+   "setting": "auto",
+   "cpus": 1,
+   "meminfo": "MemTotal:       524288 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.0625,
+   "source": "auto",
+   "memory_bytes": 536870912,
+   "memory_source": "meminfo",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "4 GiB host with 64 CPUs raises the LRU floors",
+  "input": {
+   "setting": "auto",
+   "cpus": 64,
+   "meminfo": "MemTotal:       4194304 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "auto",
+   "memory_bytes": 4294967296,
+   "memory_source": "meminfo",
+   "cpus": 64,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 65536,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 65536,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 93369472,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=89MiB"
+  }
+ },
+ {
+  "name": "LRU floor stops at the ceiling",
+  "input": {
+   "setting": "auto",
+   "cpus": 4096,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.125,
+   "source": "auto",
+   "memory_bytes": 1073741824,
+   "memory_source": "meminfo",
+   "cpus": 4096,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 25000
+   },
+   "estimated_bytes": 112087584,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.125 source=auto memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=25000 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=106MiB"
+  }
+ },
+ {
+  "name": "zero CPUs counts as one",
+  "input": {
+   "setting": "auto",
+   "cpus": 0,
+   "meminfo": "MemTotal:       4194304 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "auto",
+   "memory_bytes": 4294967296,
+   "memory_source": "meminfo",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ },
+ {
+  "name": "empty setting is auto",
+  "input": {
+   "setting": "",
+   "cpus": 2,
+   "meminfo": "MemTotal:       4194304 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "auto",
+   "memory_bytes": 4294967296,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ },
+ {
+  "name": "auto in upper case with spaces",
+  "input": {
+   "setting": "  AUTO ",
+   "cpus": 2,
+   "meminfo": "MemTotal:       4194304 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "auto",
+   "memory_bytes": 4294967296,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ },
+ {
+  "name": "forced smallest scale",
+  "input": {
+   "setting": "0.001",
+   "cpus": 1,
+   "meminfo": "MemTotal:       16777216 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.001,
+   "source": "forced",
+   "memory_bytes": 17179869184,
+   "memory_source": "meminfo",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "forced smallest scale with 64 CPUs",
+  "input": {
+   "setting": "0.001",
+   "cpus": 64,
+   "meminfo": "MemTotal:       16777216 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.001,
+   "source": "forced",
+   "memory_bytes": 17179869184,
+   "memory_source": "meminfo",
+   "cpus": 64,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 65536,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 65536,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 37605376,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=35MiB"
+  }
+ },
+ {
+  "name": "forced half without a leading zero",
+  "input": {
+   "setting": ".5",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "forced",
+   "memory_bytes": 1073741824,
+   "memory_source": "meminfo",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=1024MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ },
+ {
+  "name": "forced quarter",
+  "input": {
+   "setting": "0.25",
+   "cpus": 4,
+   "meminfo": "MemTotal:       16777216 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.25,
+   "source": "forced",
+   "memory_bytes": 17179869184,
+   "memory_source": "meminfo",
+   "cpus": 4,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 25000,
+    "wafio_conntrack": 125000,
+    "wafio_geoip": 25000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 25000,
+    "wafio_rate_state": 25000,
+    "wafio_syn_state": 50000
+   },
+   "estimated_bytes": 45037920,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.250 source=forced memory=16384MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+  }
+ },
+ {
+  "name": "forced one on a small host",
+  "input": {
+   "setting": " 1.0 ",
+   "cpus": 2,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "forced",
+   "memory_bytes": 1073741824,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "forced one with a trailing dot",
+  "input": {
+   "setting": "1.",
+   "cpus": 2,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "forced",
+   "memory_bytes": 1073741824,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "refused setting 0",
+  "input": {
+   "setting": "0",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 0.0",
+  "input": {
+   "setting": "0.0",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting -1",
+  "input": {
+   "setting": "-1",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 1.5",
+  "input": {
+   "setting": "1.5",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 2",
+  "input": {
+   "setting": "2",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting abc",
+  "input": {
+   "setting": "abc",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting NaN",
+  "input": {
+   "setting": "NaN",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 1e-3",
+  "input": {
+   "setting": "1e-3",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 0x1",
+  "input": {
+   "setting": "0x1",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting 0,5",
+  "input": {
+   "setting": "0,5",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "refused setting .",
+  "input": {
+   "setting": ".",
+   "cpus": 1,
+   "meminfo": "MemTotal:       1048576 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "error": "want auto or a number above 0 and at most 1"
+  }
+ },
+ {
+  "name": "limit on the unit",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/wafio-host-agent.service\n",
+   "memory_max": {
+    "system.slice/wafio-host-agent.service": "536870912\n"
+   }
+  },
+  "expected": {
+   "scale": 0.0625,
+   "source": "auto",
+   "memory_bytes": 536870912,
+   "memory_source": "cgroup",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "smallest limit on the path wins",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/wafio-host-agent.service\n",
+   "memory_max": {
+    "": "268435456\n",
+    "system.slice": "536870912\n",
+    "system.slice/wafio-host-agent.service": "1073741824\n"
+   }
+  },
+  "expected": {
+   "scale": 0.03125,
+   "source": "auto",
+   "memory_bytes": 268435456,
+   "memory_source": "cgroup",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.031 source=auto memory=256MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "limit above the host memory",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/wafio-host-agent.service\n",
+   "memory_max": {
+    "system.slice/wafio-host-agent.service": "17179869184\n"
+   }
+  },
+  "expected": {
+   "scale": 0.25,
+   "source": "auto",
+   "memory_bytes": 2147483648,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 25000,
+    "wafio_conntrack": 125000,
+    "wafio_geoip": 25000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 25000,
+    "wafio_rate_state": 25000,
+    "wafio_syn_state": 50000
+   },
+   "estimated_bytes": 45037920,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+  }
+ },
+ {
+  "name": "limit of zero is ignored",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/wafio-host-agent.service\n",
+   "memory_max": {
+    "system.slice/wafio-host-agent.service": "0\n"
+   }
+  },
+  "expected": {
+   "scale": 0.25,
+   "source": "auto",
+   "memory_bytes": 2147483648,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 25000,
+    "wafio_conntrack": 125000,
+    "wafio_geoip": 25000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 25000,
+    "wafio_rate_state": 25000,
+    "wafio_syn_state": 50000
+   },
+   "estimated_bytes": 45037920,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+  }
+ },
+ {
+  "name": "max on the whole path",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/wafio-host-agent.service\n",
+   "memory_max": {
+    "system.slice": "max\n",
+    "system.slice/wafio-host-agent.service": "max\n"
+   }
+  },
+  "expected": {
+   "scale": 0.25,
+   "source": "auto",
+   "memory_bytes": 2147483648,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 25000,
+    "wafio_conntrack": 125000,
+    "wafio_geoip": 25000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 25000,
+    "wafio_rate_state": 25000,
+    "wafio_syn_state": 50000
+   },
+   "estimated_bytes": 45037920,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+  }
+ },
+ {
+  "name": "cgroup v1 is ignored",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "4:memory:/x.service\n",
+   "memory_max": {
+    "x.service": "134217728\n"
+   }
+  },
+  "expected": {
+   "scale": 0.25,
+   "source": "auto",
+   "memory_bytes": 2147483648,
+   "memory_source": "meminfo",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 25000,
+    "wafio_conntrack": 125000,
+    "wafio_geoip": 25000,
+    "wafio_jail": 16384,
+    "wafio_portscan": 25000,
+    "wafio_rate_state": 25000,
+    "wafio_syn_state": 50000
+   },
+   "estimated_bytes": 45037920,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+  }
+ },
+ {
+  "name": "deleted cgroup",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/system.slice/old.service (deleted)\n",
+   "memory_max": {
+    "system.slice/old.service": "134217728\n"
+   }
+  },
+  "expected": {
+   "scale": 0.015625,
+   "source": "auto",
+   "memory_bytes": 134217728,
+   "memory_source": "cgroup",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "cgroup namespace root carries the limit",
+  "input": {
+   "setting": "auto",
+   "cpus": 2,
+   "meminfo": "MemTotal:       2097152 kB\nMemFree:          100000 kB\n",
+   "self_cgroup": "0::/\n",
+   "memory_max": {
+    "": "134217728\n"
+   }
+  },
+  "expected": {
+   "scale": 0.015625,
+   "source": "auto",
+   "memory_bytes": 134217728,
+   "memory_source": "cgroup",
+   "cpus": 2,
+   "entries": {
+    "trace_events": 4194304,
+    "trace_open_pending": 512,
+    "wafio_bandwidth": 8192,
+    "wafio_conntrack": 65536,
+    "wafio_geoip": 16384,
+    "wafio_jail": 16384,
+    "wafio_portscan": 16384,
+    "wafio_rate_state": 16384,
+    "wafio_syn_state": 16384
+   },
+   "estimated_bytes": 26169344,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+  }
+ },
+ {
+  "name": "meminfo without MemTotal",
+  "input": {
+   "setting": "auto",
+   "cpus": 1,
+   "meminfo": "MemFree: 1 kB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "auto",
+   "memory_bytes": 0,
+   "memory_source": "unknown",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "eBPF map sizing: host memory unreadable (MemTotal not found in meminfo): using scale 1, the sizes the objects declare",
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "MemTotal in another unit",
+  "input": {
+   "setting": "auto",
+   "cpus": 1,
+   "meminfo": "MemTotal: 2009700 MB\n",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "auto",
+   "memory_bytes": 0,
+   "memory_source": "unknown",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "eBPF map sizing: host memory unreadable (MemTotal not found in meminfo): using scale 1, the sizes the objects declare",
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "no meminfo",
+  "input": {
+   "setting": "auto",
+   "cpus": 1,
+   "meminfo": "",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 1,
+   "source": "auto",
+   "memory_bytes": 0,
+   "memory_source": "unknown",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 16777216,
+    "trace_open_pending": 2048,
+    "wafio_bandwidth": 100000,
+    "wafio_conntrack": 500000,
+    "wafio_geoip": 100000,
+    "wafio_jail": 65536,
+    "wafio_portscan": 100000,
+    "wafio_rate_state": 100000,
+    "wafio_syn_state": 200000
+   },
+   "estimated_bytes": 180151680,
+   "warning": "eBPF map sizing: host memory unreadable (<os error>): using scale 1, the sizes the objects declare",
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+  }
+ },
+ {
+  "name": "forced scale needs no memory",
+  "input": {
+   "setting": "0.5",
+   "cpus": 1,
+   "meminfo": "",
+   "self_cgroup": "",
+   "memory_max": null
+  },
+  "expected": {
+   "scale": 0.5,
+   "source": "forced",
+   "memory_bytes": 0,
+   "memory_source": "unknown",
+   "cpus": 1,
+   "entries": {
+    "trace_events": 8388608,
+    "trace_open_pending": 1024,
+    "wafio_bandwidth": 50000,
+    "wafio_conntrack": 250000,
+    "wafio_geoip": 50000,
+    "wafio_jail": 32768,
+    "wafio_portscan": 50000,
+    "wafio_rate_state": 50000,
+    "wafio_syn_state": 100000
+   },
+   "estimated_bytes": 90075840,
+   "warning": "",
+   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=unknown wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+  }
+ }
+]

@@ -1,0 +1,7 @@
+[
+{"name":"empty list","list":"","previous_mode":"","mode":"","expected_terms":[],"expected_mode":"word"},
+{"name":"trimmed and lower case","list":" NC , Curl ,,","previous_mode":"","mode":"","expected_terms":["nc","curl"],"expected_mode":"word"},
+{"name":"a new policy gets word","list":"a","previous_mode":"","mode":"","expected_terms":["a"],"expected_mode":"word"},
+{"name":"an update keeps its stored mode","list":"a","previous_mode":"substring","mode":"","expected_terms":["a"],"expected_mode":"substring"},
+{"name":"an explicit mode stays","list":"a","previous_mode":"substring","mode":"exact","expected_terms":["a"],"expected_mode":"exact"}
+]

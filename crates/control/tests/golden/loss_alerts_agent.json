@@ -1,0 +1,144 @@
+[
+ {
+  "name": "nothing lost",
+  "input": {
+   "kernel": 0,
+   "queue": [
+    0,
+    0,
+    0
+   ],
+   "delivery": [
+    0,
+    0,
+    0
+   ]
+  },
+  "expected": null
+ },
+ {
+  "name": "kernel loss alone is not the agent's",
+  "input": {
+   "kernel": 5,
+   "queue": [
+    0,
+    0,
+    0
+   ],
+   "delivery": [
+    0,
+    0,
+    0
+   ]
+  },
+  "expected": null
+ },
+ {
+  "name": "noise is low",
+  "input": {
+   "kernel": 0,
+   "queue": [
+    7,
+    0,
+    0
+   ],
+   "delivery": [
+    0,
+    0,
+    0
+   ]
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace events lost in the agent since the last check: send queue full (events arrived faster than the agent sends them): 7 dropped (7 process, security, medium+ or enforced; 0 sensitive-file accesses below medium; 0 other low-severity file/network)",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "watched events are medium",
+  "input": {
+   "kernel": 0,
+   "queue": [
+    0,
+    0,
+    0
+   ],
+   "delivery": [
+    1,
+    2,
+    0
+   ]
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace events lost in the agent since the last check: 3 in batches the control plane never confirmed (1 process, security, medium+ or enforced; 2 sensitive-file accesses below medium; 0 other low-severity file/network)",
+   "action": 0,
+   "action_name": ""
+  }
+ },
+ {
+  "name": "significant events are high",
+  "input": {
+   "kernel": 0,
+   "queue": [
+    1,
+    2,
+    3
+   ],
+   "delivery": [
+    0,
+    0,
+    4
+   ]
+  },
+  "expected": {
+   "activity_outcome": "",
+   "timestamp": "2025-01-02T03:04:05Z",
+   "timestamp_ns": 0,
+   "cgroup_id": 0,
+   "pid": 0,
+   "tid": 0,
+   "ppid": 0,
+   "uid": 0,
+   "gid": 0,
+   "event_type": 0,
+   "event_name": "trace_events_lost",
+   "category": "security",
+   "severity": 3,
+   "severity_name": "high",
+   "comm": "",
+   "description": "trace events lost in the agent since the last check: send queue full (events arrived faster than the agent sends them): 6 dropped (1 process, security, medium+ or enforced; 2 sensitive-file accesses below medium; 3 other low-severity file/network); 4 in batches the control plane never confirmed (0 process, security, medium+ or enforced; 0 sensitive-file accesses below medium; 4 other low-severity file/network)",
+   "action": 0,
+   "action_name": ""
+  }
+ }
+]

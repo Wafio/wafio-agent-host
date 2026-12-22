@@ -1,0 +1,103 @@
+[
+ {
+  "name": "preflight",
+  "input": {
+   "requests": [
+    {
+     "method": "OPTIONS",
+     "path": "/api/ebpf/stream",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 204,
+    "headers": {
+     "access-control-allow-headers": "Cache-Control, Last-Event-ID",
+     "access-control-allow-methods": "GET, OPTIONS",
+     "access-control-allow-origin": "*",
+     "server": "wafio-agent"
+    },
+    "body": ""
+   }
+  ]
+ },
+ {
+  "name": "preflight needs the token",
+  "input": {
+   "requests": [
+    {
+     "method": "OPTIONS",
+     "path": "/api/ebpf/stream"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 401,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent",
+     "www-authenticate": "Bearer realm=\"wafio-host-agent\""
+    },
+    "body": {
+     "error": "unauthorized"
+    }
+   }
+  ]
+ },
+ {
+  "name": "another method",
+  "input": {
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/api/ebpf/stream",
+     "authorization": "Bearer golden-token"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 405,
+    "headers": {
+     "server": "wafio-agent"
+    },
+    "body": ""
+   }
+  ]
+ },
+ {
+  "name": "no token",
+  "input": {
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/api/ebpf/stream"
+    }
+   ],
+   "state": "running",
+   "state_means": "the dataplane runs with no BPF map loaded, fixed metrics and two firewall events"
+  },
+  "expected": [
+   {
+    "status": 401,
+    "headers": {
+     "content-type": "application/json",
+     "server": "wafio-agent",
+     "www-authenticate": "Bearer realm=\"wafio-host-agent\""
+    },
+    "body": {
+     "error": "unauthorized"
+    }
+   }
+  ]
+ }
+]

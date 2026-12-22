@@ -1,0 +1,391 @@
+[
+ {
+  "name": "nothing set",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {}
+  },
+  "expected": {
+   "names": [],
+   "exe_paths": [],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "environment lists",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "/opt/x,/opt/y",
+    "WAFIO_PROTECTED_PROCESSES": " a , b "
+   }
+  },
+  "expected": {
+   "names": [
+    "a",
+    "b"
+   ],
+   "exe_paths": [
+    "/opt/x",
+    "/opt/y"
+   ],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "blank environment is ignored",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": " ",
+    "WAFIO_PROTECTED_PROCESSES": "   ",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": " "
+   }
+  },
+  "expected": {
+   "names": [],
+   "exe_paths": [],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "flags win over the environment",
+  "input": {
+   "flags": {
+    "names": [
+     "flag"
+    ],
+    "exe_paths": [
+     "/opt/flag"
+    ],
+    "replace_defaults": false
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "/opt/env",
+    "WAFIO_PROTECTED_PROCESSES": "env",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "true"
+   }
+  },
+  "expected": {
+   "names": [
+    "flag"
+   ],
+   "exe_paths": [
+    "/opt/flag"
+   ],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "flag items are trimmed",
+  "input": {
+   "flags": {
+    "names": [
+     "a",
+     " b"
+    ],
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {}
+  },
+  "expected": {
+   "names": [
+    "a",
+    "b"
+   ],
+   "exe_paths": [],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "an empty flag list hides the environment",
+  "input": {
+   "flags": {
+    "names": [],
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "env"
+   }
+  },
+  "expected": {
+   "names": [],
+   "exe_paths": [],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "each setting falls back on its own",
+  "input": {
+   "flags": {
+    "names": [
+     "flag"
+    ],
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "/opt/env",
+    "WAFIO_PROTECTED_PROCESSES": "env"
+   }
+  },
+  "expected": {
+   "names": [
+    "flag"
+   ],
+   "exe_paths": [
+    "/opt/env"
+   ],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "replace from the environment",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "true"
+   }
+  },
+  "expected": {
+   "names": [
+    "a"
+   ],
+   "exe_paths": [],
+   "replace_defaults": true
+  }
+ },
+ {
+  "name": "replace as a digit",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": " 1 "
+   }
+  },
+  "expected": {
+   "names": [
+    "a"
+   ],
+   "exe_paths": [],
+   "replace_defaults": true
+  }
+ },
+ {
+  "name": "replace in upper case",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "/opt/x",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "TRUE"
+   }
+  },
+  "expected": {
+   "names": [],
+   "exe_paths": [
+    "/opt/x"
+   ],
+   "replace_defaults": true
+  }
+ },
+ {
+  "name": "replace false",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "f"
+   }
+  },
+  "expected": {
+   "names": [
+    "a"
+   ],
+   "exe_paths": [],
+   "replace_defaults": false
+  }
+ },
+ {
+  "name": "replace from the flag",
+  "input": {
+   "flags": {
+    "names": [
+     "a"
+    ],
+    "exe_paths": null,
+    "replace_defaults": true
+   },
+   "env": {}
+  },
+  "expected": {
+   "names": [
+    "a"
+   ],
+   "exe_paths": [],
+   "replace_defaults": true
+  }
+ },
+ {
+  "name": "replace is not a boolean",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a",
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "yes"
+   }
+  },
+  "expected": {
+   "error": "WAFIO_PROTECTED_REPLACE_DEFAULTS: invalid boolean \"yes\""
+  }
+ },
+ {
+  "name": "replace with nothing",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_REPLACE_DEFAULTS": "true"
+   }
+  },
+  "expected": {
+   "error": "replace defaults requested but no protected process names or exe paths configured; the built-in list would be removed with nothing in its place"
+  }
+ },
+ {
+  "name": "empty item",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a,,b"
+   }
+  },
+  "expected": {
+   "error": "protected process name #2: empty entry"
+  }
+ },
+ {
+  "name": "trailing comma",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "a,"
+   }
+  },
+  "expected": {
+   "error": "protected process name #2: empty entry"
+  }
+ },
+ {
+  "name": "path as a name",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_PROCESSES": "/usr/bin/x"
+   }
+  },
+  "expected": {
+   "error": "protected process name #1: \"/usr/bin/x\": must be an executable basename, not a path (use the exe paths setting for exact paths)"
+  }
+ },
+ {
+  "name": "relative path",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "bin/x"
+   }
+  },
+  "expected": {
+   "error": "protected exe path #1: \"bin/x\": must be an absolute path"
+  }
+ },
+ {
+  "name": "every refused entry is reported",
+  "input": {
+   "flags": {
+    "names": null,
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {
+    "WAFIO_PROTECTED_EXE_PATHS": "/opt/../x",
+    "WAFIO_PROTECTED_PROCESSES": ".."
+   }
+  },
+  "expected": {
+   "error": "protected process name #1: \"..\": path traversal component, not an executable name\nprotected exe path #1: \"/opt/../x\": path traversal (\"..\") not allowed"
+  }
+ },
+ {
+  "name": "empty flag item",
+  "input": {
+   "flags": {
+    "names": [
+     "a",
+     ""
+    ],
+    "exe_paths": null,
+    "replace_defaults": null
+   },
+   "env": {}
+  },
+  "expected": {
+   "error": "protected process name #2: empty entry"
+  }
+ }
+]

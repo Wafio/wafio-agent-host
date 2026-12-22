@@ -1,0 +1,156 @@
+[
+ {
+  "name": "nothing applied yet",
+  "input": {
+   "agent_version": "1.2.3",
+   "agent_name": "edge-1",
+   "hostname": "edge-1.example",
+   "host_key": "host-key",
+   "policy_source": null
+  },
+  "expected": {
+   "hello": {
+    "agent_name": "edge-1",
+    "agent_version": "wafio-host-agent/1.2.3",
+    "hostname": "edge-1.example",
+    "host_key": "host-key",
+    "features": [
+     "telemetry_demand",
+     "trace_forward_filter",
+     "correlation_enforcement"
+    ]
+   },
+   "ack": {
+    "command_id": "ebpf:policy_source",
+    "ok": true,
+    "error": "{\"source\":\"default\"}"
+   }
+  }
+ },
+ {
+  "name": "saved policy",
+  "input": {
+   "agent_version": "1.2.3",
+   "agent_name": "edge-1",
+   "hostname": "edge-1.example",
+   "host_key": "host-key",
+   "policy_source": {
+    "source": "saved",
+    "generation": "9007199254740993",
+    "saved_at": "2025-01-02T03:04:05Z"
+   }
+  },
+  "expected": {
+   "hello": {
+    "agent_name": "edge-1",
+    "agent_version": "wafio-host-agent/1.2.3",
+    "hostname": "edge-1.example",
+    "host_key": "host-key",
+    "features": [
+     "telemetry_demand",
+     "trace_forward_filter",
+     "correlation_enforcement"
+    ]
+   },
+   "ack": {
+    "command_id": "ebpf:policy_source",
+    "ok": true,
+    "error": "{\"source\":\"saved\",\"generation\":\"9007199254740993\",\"saved_at\":\"2025-01-02T03:04:05Z\"}"
+   }
+  }
+ },
+ {
+  "name": "saved policy with DNS allowed",
+  "input": {
+   "agent_version": "1.2.3",
+   "agent_name": "edge-1",
+   "hostname": "edge-1.example",
+   "host_key": "host-key",
+   "policy_source": {
+    "source": "saved",
+    "generation": "4",
+    "saved_at": "2025-01-02T03:04:05.000000001Z",
+    "dns_relaxed": true
+   }
+  },
+  "expected": {
+   "hello": {
+    "agent_name": "edge-1",
+    "agent_version": "wafio-host-agent/1.2.3",
+    "hostname": "edge-1.example",
+    "host_key": "host-key",
+    "features": [
+     "telemetry_demand",
+     "trace_forward_filter",
+     "correlation_enforcement"
+    ]
+   },
+   "ack": {
+    "command_id": "ebpf:policy_source",
+    "ok": true,
+    "error": "{\"source\":\"saved\",\"generation\":\"4\",\"saved_at\":\"2025-01-02T03:04:05.000000001Z\",\"dns_relaxed\":true}"
+   }
+  }
+ },
+ {
+  "name": "live policy",
+  "input": {
+   "agent_version": "1.2.3",
+   "agent_name": "edge-1",
+   "hostname": "edge-1.example",
+   "host_key": "host-key",
+   "policy_source": {
+    "source": "live",
+    "generation": "12"
+   }
+  },
+  "expected": {
+   "hello": {
+    "agent_name": "edge-1",
+    "agent_version": "wafio-host-agent/1.2.3",
+    "hostname": "edge-1.example",
+    "host_key": "host-key",
+    "features": [
+     "telemetry_demand",
+     "trace_forward_filter",
+     "correlation_enforcement"
+    ]
+   },
+   "ack": {
+    "command_id": "ebpf:policy_source",
+    "ok": true,
+    "error": "{\"source\":\"live\",\"generation\":\"12\"}"
+   }
+  }
+ },
+ {
+  "name": "saved policy without a generation",
+  "input": {
+   "agent_version": "1.2.3",
+   "agent_name": "edge-1",
+   "hostname": "edge-1.example",
+   "host_key": "host-key",
+   "policy_source": {
+    "source": "saved"
+   }
+  },
+  "expected": {
+   "hello": {
+    "agent_name": "edge-1",
+    "agent_version": "wafio-host-agent/1.2.3",
+    "hostname": "edge-1.example",
+    "host_key": "host-key",
+    "features": [
+     "telemetry_demand",
+     "trace_forward_filter",
+     "correlation_enforcement"
+    ]
+   },
+   "ack": {
+    "command_id": "ebpf:policy_source",
+    "ok": true,
+    "error": "{\"source\":\"saved\"}"
+   }
+  }
+ }
+]

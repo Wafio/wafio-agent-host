@@ -1,0 +1,132 @@
+[
+ {
+  "name": "docker with systemd",
+  "input": {
+   "init_path": "/system.slice/docker-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": [
+    41
+   ],
+   "root": "/system.slice/docker-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope"
+  }
+ },
+ {
+  "name": "docker with cgroupfs",
+  "input": {
+   "init_path": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": [
+    41
+   ],
+   "root": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  }
+ },
+ {
+  "name": "podman",
+  "input": {
+   "init_path": "/machine.slice/libpod-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope/container",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": [
+    41
+   ],
+   "root": "/machine.slice/libpod-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope"
+  }
+ },
+ {
+  "name": "kubernetes containerd",
+  "input": {
+   "init_path": "/kubepods.slice/kubepods-pod1.slice/cri-containerd-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": [
+    41
+   ],
+   "root": "/kubepods.slice/kubepods-pod1.slice/cri-containerd-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope"
+  }
+ },
+ {
+  "name": "the shallowest component wins",
+  "input": {
+   "init_path": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": [
+    41
+   ],
+   "root": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  }
+ },
+ {
+  "name": "moved into a host cgroup",
+  "input": {
+   "init_path": "/system.slice/sshd.service",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": null,
+   "root": ""
+  }
+ },
+ {
+  "name": "short id never names a root",
+  "input": {
+   "init_path": "/docker/a1a1a1a1a1a1",
+   "container_id": "a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": null,
+   "root": ""
+  }
+ },
+ {
+  "name": "unclean path",
+  "input": {
+   "init_path": "/docker/../docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": null,
+   "root": ""
+  }
+ },
+ {
+  "name": "root cgroup",
+  "input": {
+   "init_path": "/",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 41
+  },
+  "expected": {
+   "cgroup_ids": null,
+   "root": ""
+  }
+ },
+ {
+  "name": "init id unknown",
+  "input": {
+   "init_path": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "container_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "init_cgroup_id": 0
+  },
+  "expected": {
+   "cgroup_ids": null,
+   "root": "/docker/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  }
+ }
+]

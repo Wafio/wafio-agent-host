@@ -1,0 +1,121 @@
+[
+ {
+  "name": "directories only, links not followed",
+  "input": {
+   "dirs": [
+    "/c/a/deep",
+    "/c/b",
+    "/outside/d"
+   ],
+   "files": [
+    "/c/cgroup.procs"
+   ],
+   "symlinks": {
+    "/c/link": "/outside"
+   },
+   "from": "/c",
+   "budget": 100
+  },
+  "expected": {
+   "paths": [
+    "/c",
+    "/c/a",
+    "/c/a/deep",
+    "/c/b"
+   ],
+   "truncated": false
+  }
+ },
+ {
+  "name": "the budget cuts the walk, shallow first",
+  "input": {
+   "dirs": [
+    "/c/a/deep",
+    "/c/b",
+    "/outside/d"
+   ],
+   "files": [
+    "/c/cgroup.procs"
+   ],
+   "symlinks": {
+    "/c/link": "/outside"
+   },
+   "from": "/c",
+   "budget": 3
+  },
+  "expected": {
+   "paths": [
+    "/c",
+    "/c/a",
+    "/c/b"
+   ],
+   "truncated": true
+  }
+ },
+ {
+  "name": "a missing directory",
+  "input": {
+   "dirs": [
+    "/c/a/deep",
+    "/c/b",
+    "/outside/d"
+   ],
+   "files": [
+    "/c/cgroup.procs"
+   ],
+   "symlinks": {
+    "/c/link": "/outside"
+   },
+   "from": "/none",
+   "budget": 100
+  },
+  "expected": {
+   "paths": [],
+   "truncated": false
+  }
+ },
+ {
+  "name": "the hierarchy root is never walked",
+  "input": {
+   "dirs": [
+    "/c/a/deep",
+    "/c/b",
+    "/outside/d"
+   ],
+   "files": [
+    "/c/cgroup.procs"
+   ],
+   "symlinks": {
+    "/c/link": "/outside"
+   },
+   "from": "/",
+   "budget": 100
+  },
+  "expected": {
+   "paths": [],
+   "truncated": false
+  }
+ },
+ {
+  "name": "an unclean path",
+  "input": {
+   "dirs": [
+    "/c/a/deep",
+    "/c/b",
+    "/outside/d"
+   ],
+   "files": [
+    "/c/cgroup.procs"
+   ],
+   "symlinks": {
+    "/c/link": "/outside"
+   },
+   "from": "/c/../outside",
+   "budget": 100
+  },
+  "expected": {
+   "paths": [],
+   "truncated": false
+  }
+ }
+]

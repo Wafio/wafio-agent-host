@@ -1,0 +1,8 @@
+[
+{"name":"single ipv4 addresses at the limit plus 0","blocks":[{"first":"10.0.0.0/32","count":100000,"stride":1}],"expected":{}},
+{"name":"single ipv4 addresses at the limit plus 1","blocks":[{"first":"10.0.0.0/32","count":100001,"stride":1}],"expected":{"code":"IP_LIST_FULL","error":"IP list exceeds map capacity: more than 100000 single addresses"}},
+{"name":"ipv4 prefixes at the limit plus 0","blocks":[{"first":"10.0.0.0/24","count":16384,"stride":1}],"expected":{}},
+{"name":"ipv4 prefixes at the limit plus 1","blocks":[{"first":"10.0.0.0/24","count":16385,"stride":1}],"expected":{"code":"IP_LIST_FULL","error":"IP list exceeds map capacity: more than 16384 IPv4 prefixes"}},
+{"name":"ipv6 prefixes at the limit plus 0","blocks":[{"first":"2001:db8::/64","count":8192,"stride":1}],"expected":{}},
+{"name":"ipv6 prefixes at the limit plus 1","blocks":[{"first":"2001:db8::/64","count":8193,"stride":1}],"expected":{"code":"IP_LIST_FULL","error":"IP list exceeds map capacity: more than 8192 IPv6 prefixes"}}
+]

@@ -278,7 +278,7 @@ update_bandwidth(struct ip_key *ip, __u32 pkt_len, int is_egress, __u64 now_ns) 
  *  TC INGRESS: deep packet inspection
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-SEC("tc")
+SEC("classifier")
 int wafio_tc_ingress(struct __sk_buff *skb) {
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
@@ -927,7 +927,7 @@ tc_egress_drop_event(struct __sk_buff *skb, struct global_config *cfg,
     tc_emit_event(skb, evt);
 }
 
-SEC("tc")
+SEC("classifier")
 int wafio_tc_egress(struct __sk_buff *skb) {
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;

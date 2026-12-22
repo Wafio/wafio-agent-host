@@ -1,0 +1,858 @@
+[
+ {
+  "name": "not an object",
+  "input": {
+   "bundle_json": "[1]",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "<decode error>",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "empty bundle",
+  "input": {
+   "bundle_json": "{}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "empty host bundle",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "unknown section",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":{},\"waf_rules\":[]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "unsupported host bundle section \"waf_rules\"",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "trace_policies null",
+  "input": {
+   "bundle_json": "{\"trace_policies\":null}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "trace_policies must be an array",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "trace_policies not an array",
+  "input": {
+   "bundle_json": "{\"trace_policies\":{}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "<decode error>",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "policies replace the previous ones",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":3,\"name\":\"c\",\"enabled\":true,\"event_types\":[\"openat\"],\"match_filename\":\"/etc/shadow\",\"action\":\"monitor\"},{\"id\":2,\"name\":\"b\",\"enabled\":false,\"action\":\"simulate\",\"match_comm\":\"sh\"}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [
+    {
+     "id": 2,
+     "name": "b",
+     "description": "",
+     "enabled": false,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "sh",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "simulate",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    },
+    {
+     "id": 3,
+     "name": "c",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "openat"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "substring",
+     "match_filename": "/etc/shadow",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "monitor",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "an empty list removes every policy",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "duplicate policy id",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":2,\"name\":\"a\",\"action\":\"alert\",\"match_comm\":\"sh\"},{\"id\":2,\"name\":\"b\",\"action\":\"alert\",\"match_comm\":\"sh\"}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "invalid or duplicate policy identity",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "policy without id",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"name\":\"a\",\"action\":\"alert\",\"match_comm\":\"sh\"}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "invalid or duplicate policy identity",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "policy without name",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":2,\"action\":\"alert\",\"match_comm\":\"sh\"}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "policy name is required",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "unknown action",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":2,\"name\":\"a\",\"action\":\"explode\",\"match_comm\":\"sh\"}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "unsupported enforcement action",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "broad kill without acknowledgement becomes alert",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":2,\"name\":\"a\",\"enabled\":true,\"action\":\"kill\",\"event_types\":[\"execve\"]}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [
+    {
+     "id": 2,
+     "name": "a",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "acknowledged broad kill stays",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[{\"id\":2,\"name\":\"a\",\"enabled\":true,\"action\":\"kill\",\"event_types\":[\"execve\"],\"kill_acknowledged\":true}]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [
+    {
+     "id": 2,
+     "name": "a",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "kill",
+     "kill_acknowledged": true,
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "ebpf_state null",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":null}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "ebpf_state must be an object",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "ebpf_state not an object",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":[]}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "apply refused (STATE_INVALID): <decode error>; the previous firewall policy stays in force",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "empty state applies and is saved",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":{}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": true,
+   "policy_source": {
+    "source": "live",
+    "generation": "7"
+   }
+  }
+ },
+ {
+  "name": "unknown state keys are ignored",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":{\"future_key\":1}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": true,
+   "policy_source": {
+    "source": "live",
+    "generation": "7"
+   }
+  }
+ },
+ {
+  "name": "invalid address is refused",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":{\"blocklist\":[{\"ip\":\"300.1.1.1\"}]}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "apply refused (INVALID_IP): invalid IP list entry: invalid address \"300.1.1.1\"; the previous firewall policy stays in force",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "a refused state leaves the policies alone",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[],\"ebpf_state\":{\"geo_mode\":\"deny\"}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "apply refused (GEO_MODE_INVALID): geo mode must be \"block\" or \"allow\" (got \"deny\"); the previous firewall policy stays in force",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "a failed apply restores the previous policies",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[],\"ebpf_state\":{\"blocklist\":[]}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "firewall unavailable",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "trace config without a loaded tracer",
+  "input": {
+   "bundle_json": "{\"ebpf_state\":{\"trace_config\":{\"enabled\":true,\"event_types\":[\"execve\"],\"min_severity\":\"info\"}}}",
+   "generation": 7,
+   "tracing": true
+  },
+  "expected": {
+   "error": "trace config map not available",
+   "policies": [
+    {
+     "id": 1,
+     "name": "before",
+     "description": "",
+     "enabled": true,
+     "event_types": [
+      "execve"
+     ],
+     "min_severity": "",
+     "match_comm": "nc",
+     "match_comm_mode": "substring",
+     "match_filename": "",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "userspace",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ },
+ {
+  "name": "policies without a tracer",
+  "input": {
+   "bundle_json": "{\"trace_policies\":[]}",
+   "generation": 7,
+   "tracing": false
+  },
+  "expected": {
+   "error": "runtime tracing unavailable",
+   "policies": null,
+   "last_good_saved": false,
+   "policy_source": {
+    "source": "default"
+   }
+  }
+ }
+]

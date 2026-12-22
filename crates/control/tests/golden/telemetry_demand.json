@@ -1,0 +1,1165 @@
+[
+ {
+  "name": "no demand message: everything stays live",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "check"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 999,
+    "op": "check"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   },
+   {
+    "at_ms": 3000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "on demand: snapshots go every minute without a viewer",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   },
+   {
+    "at_ms": 59999,
+    "op": "check"
+   },
+   {
+    "at_ms": 60000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "a viewer gets snapshots at once",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 10000,
+    "op": "command",
+    "payload": "{\"live_for_sec\":60}"
+   },
+   {
+    "at_ms": 69999,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 70000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": true,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "no kick right after a send",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 2999,
+    "op": "command",
+    "payload": "{\"live_for_sec\":30}"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "a shorter window does not cut a longer one",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"live_for_sec\":600}"
+   },
+   {
+    "at_ms": 1000,
+    "op": "command",
+    "payload": "{\"live_for_sec\":10}"
+   },
+   {
+    "at_ms": 1000,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 100000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": true,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "a window lasts at most ten minutes",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"live_for_sec\":100000}"
+   },
+   {
+    "at_ms": 599000,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 599999,
+    "op": "check"
+   },
+   {
+    "at_ms": 600000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": true,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "a negative window counts as none",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"live_for_sec\":-5}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "status on demand: idle cadence",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"status_on_demand\":true}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   },
+   {
+    "at_ms": 3000,
+    "op": "check"
+   },
+   {
+    "at_ms": 28499,
+    "op": "check"
+   },
+   {
+    "at_ms": 28500,
+    "op": "check"
+   },
+   {
+    "at_ms": 30000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "status window opens and closes",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"status_on_demand\":true}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 10000,
+    "op": "command",
+    "payload": "{\"status_on_demand\":true,\"status_live_for_sec\":60}"
+   },
+   {
+    "at_ms": 10000,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 11000,
+    "op": "check"
+   },
+   {
+    "at_ms": 69999,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 70000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": true,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "a snapshot window also makes status live",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"status_on_demand\":true}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 10000,
+    "op": "command",
+    "payload": "{\"live_for_sec\":20}"
+   },
+   {
+    "at_ms": 29999,
+    "op": "check"
+   },
+   {
+    "at_ms": 30000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": true,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "an applied bundle kicks only with status on demand",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "config_applied"
+   },
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{}"
+   },
+   {
+    "at_ms": 1000,
+    "op": "config_applied"
+   },
+   {
+    "at_ms": 2000,
+    "op": "command",
+    "payload": "{\"status_on_demand\":true}"
+   },
+   {
+    "at_ms": 2000,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 2000,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 2000,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 2000,
+    "op": "config_applied"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": true,
+    "snapshots_due": false,
+    "slow_due": false,
+    "metrics_interval_ms": 30000,
+    "metrics_due": false,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "gzip stays announced",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"telemetry_gzip\":true}"
+   },
+   {
+    "at_ms": 1000,
+    "op": "command",
+    "payload": "{\"telemetry_gzip\":false}"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": true
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": true
+   }
+  ]
+ },
+ {
+  "name": "malformed messages change nothing",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "not json"
+   },
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"live_for_sec\":\"60\",\"telemetry_gzip\":true}"
+   },
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "[]"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ },
+ {
+  "name": "null and unknown fields count as absent",
+  "input": [
+   {
+    "at_ms": 0,
+    "op": "command",
+    "payload": "{\"live_for_sec\":null,\"other\":1}"
+   },
+   {
+    "at_ms": 0,
+    "op": "snapshots_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "slow_sent"
+   },
+   {
+    "at_ms": 0,
+    "op": "metrics_sent"
+   },
+   {
+    "at_ms": 1000,
+    "op": "check"
+   }
+  ],
+  "expected": [
+   {
+    "kick": false,
+    "snapshots_due": true,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": false,
+    "gzip": false
+   },
+   {
+    "kick": false,
+    "snapshots_due": false,
+    "slow_due": true,
+    "metrics_interval_ms": 1000,
+    "metrics_due": true,
+    "gzip": false
+   }
+  ]
+ }
+]

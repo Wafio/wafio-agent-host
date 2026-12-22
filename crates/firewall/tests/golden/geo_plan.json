@@ -1,0 +1,990 @@
+[
+ {
+  "name": "block list",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [
+    "ID",
+    "SG"
+   ],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [
+    "10.0.0.0/8",
+    "2001:db8::/32",
+    "11.0.0.0/8"
+   ],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "block ID",
+    "block SG",
+    "ranges block ID,SG 3"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "block list without a config section",
+  "input": {
+   "geoblock_enabled": null,
+   "geo_mode": "",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [
+    "ID",
+    "SG"
+   ],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [
+    "10.0.0.0/8",
+    "2001:db8::/32",
+    "11.0.0.0/8"
+   ],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "block ID",
+    "block SG",
+    "ranges block ID,SG 3"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "mode in upper case",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": " BLOCK ",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [
+    "ID",
+    "SG"
+   ],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [
+    "10.0.0.0/8",
+    "2001:db8::/32",
+    "11.0.0.0/8"
+   ],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "block ID",
+    "block SG",
+    "ranges block ID,SG 3"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "state that says nothing about geo",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "",
+   "geo_blocked": null,
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": false,
+   "mode": "",
+   "blocked": [],
+   "codes": [],
+   "prefixes": [],
+   "degraded_code": "",
+   "writes": [],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "empty block list",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "",
+   "geo_blocked": [],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [],
+   "codes": [],
+   "prefixes": [],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "ranges block  0"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "block without a dataset",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": null,
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [
+    "ID",
+    "SG"
+   ],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "block ID",
+    "block SG",
+    "ranges block ID,SG 0"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "block with an unreadable dataset",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": null,
+    "unreadable": true
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [
+    "ID",
+    "SG"
+   ],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "GEO_DATASET_UNREADABLE",
+   "writes": [
+    "unblock CN",
+    "block ID",
+    "block SG",
+    "ranges block  0"
+   ],
+   "status_code": "GEO_DATASET_UNREADABLE",
+   "status_state": "ranges_cleared",
+   "status_reason": "the GeoIP country database could not be read: bad file"
+  }
+ },
+ {
+  "name": "geo switched off",
+  "input": {
+   "geoblock_enabled": false,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "block",
+   "blocked": [],
+   "codes": [],
+   "prefixes": [],
+   "degraded_code": "",
+   "writes": [
+    "unblock CN",
+    "ranges block  0"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "unknown mode",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "deny",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": false,
+   "mode": "",
+   "blocked": [],
+   "codes": [],
+   "prefixes": [],
+   "degraded_code": "GEO_MODE_INVALID",
+   "writes": [],
+   "status_code": "GEO_MODE_INVALID",
+   "status_state": "kept",
+   "status_reason": "geo mode must be \"block\" or \"allow\""
+  }
+ },
+ {
+  "name": "allow list",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [
+    "10.0.0.0/8",
+    "2001:db8::/32",
+    "11.0.0.0/8"
+   ],
+   "degraded_code": "",
+   "writes": [
+    "subnets 1",
+    "ranges allow ID,SG 3",
+    "unblock CN"
+   ],
+   "status_code": "",
+   "status_state": "",
+   "status_reason": ""
+  }
+ },
+ {
+  "name": "allow on old objects",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": false,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "FIREWALL_DATAPLANE_OUTDATED",
+   "writes": [],
+   "status_code": "FIREWALL_DATAPLANE_OUTDATED",
+   "status_state": "kept",
+   "status_reason": "the attached eBPF objects predate the reply and control-plane exemptions; egress Deny All and 0.0.0.0/0 or ::/0 blocklist entries need the current objects"
+  }
+ },
+ {
+  "name": "allow without the mode record",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": true,
+   "geo_allow": false,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "GEO_ALLOW_UNSUPPORTED",
+   "writes": [],
+   "status_code": "GEO_ALLOW_UNSUPPORTED",
+   "status_state": "kept",
+   "status_reason": "the attached eBPF objects predate geo allow mode; update the host agent and its eBPF objects together"
+  }
+ },
+ {
+  "name": "allow without a dataset",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": null,
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "GEO_ALLOW_NO_DATASET",
+   "writes": [],
+   "status_code": "GEO_ALLOW_NO_DATASET",
+   "status_state": "kept",
+   "status_reason": "geo allow mode needs the GeoIP country database on the host agent (security data geoip-country); none is loaded"
+  }
+ },
+ {
+  "name": "allow with an unreadable dataset",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "id",
+    "??",
+    " sg "
+   ],
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": null,
+    "unreadable": true
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "ID",
+    "SG"
+   ],
+   "prefixes": [],
+   "degraded_code": "GEO_DATASET_UNREADABLE",
+   "writes": [],
+   "status_code": "GEO_DATASET_UNREADABLE",
+   "status_state": "kept",
+   "status_reason": "the GeoIP country database could not be read: bad file"
+  }
+ },
+ {
+  "name": "allow with no ranges for the countries",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": [
+    "NZ"
+   ],
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [
+    "NZ"
+   ],
+   "prefixes": [],
+   "degraded_code": "GEO_ALLOW_NO_RANGES",
+   "writes": [],
+   "status_code": "GEO_ALLOW_NO_RANGES",
+   "status_state": "kept",
+   "status_reason": "the GeoIP country database has no address range for the allowed countries; allow mode would drop every public source"
+  }
+ },
+ {
+  "name": "allow with no country",
+  "input": {
+   "geoblock_enabled": true,
+   "geo_mode": "allow",
+   "geo_blocked": [
+    {
+     "code": "id",
+     "blocked": true
+    },
+    {
+     "code": "SG",
+     "blocked": true
+    },
+    {
+     "code": "ID",
+     "blocked": true
+    },
+    {
+     "code": "US",
+     "blocked": false
+    },
+    {
+     "code": "IDN",
+     "blocked": true
+    }
+   ],
+   "geo_allowed": null,
+   "exemptions": true,
+   "geo_allow": true,
+   "dataset": {
+    "ranges": {
+     "ID": [
+      "10.0.0.0/8",
+      "2001:db8::/32"
+     ],
+     "SG": [
+      "11.0.0.0/8"
+     ]
+    },
+    "unreadable": false
+   },
+   "current_blocked": [
+    "CN"
+   ]
+  },
+  "expected": {
+   "apply": true,
+   "mode": "allow",
+   "blocked": [],
+   "codes": [],
+   "prefixes": [],
+   "degraded_code": "GEO_ALLOW_NO_RANGES",
+   "writes": [],
+   "status_code": "GEO_ALLOW_NO_RANGES",
+   "status_state": "kept",
+   "status_reason": "the GeoIP country database has no address range for the allowed countries; allow mode would drop every public source"
+  }
+ }
+]

@@ -1,0 +1,204 @@
+[
+ {
+  "name": "no file",
+  "input": {},
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": ""
+  }
+ },
+ {
+  "name": "only the second file",
+  "input": {
+   "second": "{\"version\":1,\"generation\":2,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "second",
+   "generation": 2,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "the higher generation wins",
+  "input": {
+   "first": "{\"version\":1,\"generation\":2,\"saved_at\":\"2025-01-02T03:04:06Z\",\"ebpf_state\":{}}",
+   "second": "{\"version\":1,\"generation\":3,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "second",
+   "generation": 3,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "then the later save",
+  "input": {
+   "first": "{\"version\":1,\"generation\":3,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}",
+   "second": "{\"version\":1,\"generation\":3,\"saved_at\":\"2025-01-02T03:04:06Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "second",
+   "generation": 3,
+   "saved_at": "2025-01-02T03:04:06Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "a tie keeps the first",
+  "input": {
+   "first": "{\"version\":1,\"generation\":3,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}",
+   "second": "{\"version\":1,\"generation\":3,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "first",
+   "generation": 3,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "a corrupt file is skipped",
+  "input": {
+   "first": "{\"version\":1,",
+   "second": "{\"version\":1,\"generation\":1,\"saved_at\":\"2025-01-02T03:04:05Z\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "second",
+   "generation": 1,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "both unusable",
+  "input": {
+   "first": "",
+   "second": "{}"
+  },
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": "$DIR/first/last-good.json: not a saved firewall record\n$DIR/second/last-good.json: not a saved firewall record"
+  }
+ },
+ {
+  "name": "unknown version",
+  "input": {
+   "first": "{\"version\":2,\"generation\":9,\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": "$DIR/first/last-good.json: not a saved firewall record"
+  }
+ },
+ {
+  "name": "no state",
+  "input": {
+   "first": "{\"version\":1,\"generation\":9}"
+  },
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": "$DIR/first/last-good.json: not a saved firewall record"
+  }
+ },
+ {
+  "name": "a wrong type",
+  "input": {
+   "first": "{\"version\":1,\"generation\":\"9\",\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": "$DIR/first/last-good.json: not a saved firewall record"
+  }
+ },
+ {
+  "name": "unknown keys are ignored",
+  "input": {
+   "first": "{\"version\":1,\"generation\":4,\"saved_at\":\"2025-01-02T03:04:05Z\",\"later_field\":true,\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "first",
+   "generation": 4,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ },
+ {
+  "name": "a parent that is a file counts as no file",
+  "input": {
+   "first_parent_is_a_file": true
+  },
+  "expected": {
+   "location": "",
+   "generation": 0,
+   "saved_at": "",
+   "endpoints": null,
+   "ebpf_state": "",
+   "error": ""
+  }
+ },
+ {
+  "name": "unusable endpoints are skipped and the rest capped",
+  "input": {
+   "first": "{\"version\":1,\"generation\":1,\"saved_at\":\"2025-01-02T03:04:05Z\",\"control_plane\":[\"192.0.2.1:9090\",\"not-an-endpoint\",\"192.0.2.2:0\",\"cp.example:9090\",\"198.51.100.1:9090\",\"198.51.100.2:9090\",\"198.51.100.3:9090\",\"198.51.100.4:9090\",\"198.51.100.5:9090\",\"198.51.100.6:9090\",\"198.51.100.7:9090\",\"198.51.100.8:9090\",\"198.51.100.9:9090\",\"198.51.100.10:9090\",\"198.51.100.11:9090\",\"198.51.100.12:9090\",\"198.51.100.13:9090\",\"198.51.100.14:9090\",\"198.51.100.15:9090\",\"198.51.100.16:9090\",\"198.51.100.17:9090\",\"198.51.100.18:9090\",\"198.51.100.19:9090\",\"198.51.100.20:9090\"],\"ebpf_state\":{}}"
+  },
+  "expected": {
+   "location": "first",
+   "generation": 1,
+   "saved_at": "2025-01-02T03:04:05Z",
+   "endpoints": [
+    "192.0.2.1:9090",
+    "198.51.100.1:9090",
+    "198.51.100.2:9090",
+    "198.51.100.3:9090",
+    "198.51.100.4:9090",
+    "198.51.100.5:9090",
+    "198.51.100.6:9090",
+    "198.51.100.7:9090",
+    "198.51.100.8:9090",
+    "198.51.100.9:9090",
+    "198.51.100.10:9090",
+    "198.51.100.11:9090",
+    "198.51.100.12:9090",
+    "198.51.100.13:9090",
+    "198.51.100.14:9090",
+    "198.51.100.15:9090"
+   ],
+   "ebpf_state": "{}",
+   "error": ""
+  }
+ }
+]

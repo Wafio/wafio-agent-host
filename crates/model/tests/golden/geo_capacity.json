@@ -1,0 +1,4 @@
+[
+{"name":"at the table capacity","blocks":{"first":"10.0.0.0/32","count":262144,"stride":2},"expected":{}},
+{"name":"one range over","blocks":{"first":"10.0.0.0/32","count":262145,"stride":2},"expected":{"code":"GEO_RANGES_EXCEED_CAPACITY","error":"the GeoIP ranges of the selected countries exceed the firewall's geo table capacity: 262145 IPv4 and 0 IPv6 ranges after merging, 262144 per family fit; choose fewer countries"}}
+]

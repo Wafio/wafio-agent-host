@@ -2196,7 +2196,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
  * verifier budget and a fresh stack (kernel 5.15).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-SEC("xdp/v4")
+SEC("xdp")
 int wafio_xdp_v4(struct xdp_md *ctx) {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
@@ -2207,7 +2207,7 @@ int wafio_xdp_v4(struct xdp_md *ctx) {
     return process_ipv4(ctx, data, data_end, &headers, parsed == -3);
 }
 
-SEC("xdp/v6")
+SEC("xdp")
 int wafio_xdp_v6(struct xdp_md *ctx) {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;

@@ -1,0 +1,381 @@
+[
+ {
+  "name": "built-ins only",
+  "input": {
+   "names": [],
+   "exe_paths": [],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "extras are added",
+  "input": {
+   "names": [
+    "my-daemon"
+   ],
+   "exe_paths": [
+    "/opt/acme/bin/agentd"
+   ],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "my-daemon",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/acme/bin/agentd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,my-daemon,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/acme/bin/agentd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "spaces and duplicates",
+  "input": {
+   "names": [
+    " b ",
+    "a",
+    "b",
+    "sshd"
+   ],
+   "exe_paths": [
+    "/opt/x ",
+    "/opt/x"
+   ],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": false,
+   "names": [
+    "a",
+    "b",
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/opt/x",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[a,b,containerd,dockerd,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/opt/x,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "names replace the built-ins",
+  "input": {
+   "names": [
+    "my-daemon"
+   ],
+   "exe_paths": [],
+   "replace_defaults": true
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": true,
+   "names": [
+    "my-daemon"
+   ],
+   "exe_paths": [],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[my-daemon] exe_paths=[] builtin_defaults=replaced"
+  }
+ },
+ {
+  "name": "paths replace the built-ins",
+  "input": {
+   "names": [],
+   "exe_paths": [
+    "/opt/acme/bin/agentd"
+   ],
+   "replace_defaults": true
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": true,
+   "names": [],
+   "exe_paths": [
+    "/opt/acme/bin/agentd"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[] exe_paths=[/opt/acme/bin/agentd] builtin_defaults=replaced"
+  }
+ },
+ {
+  "name": "replace with nothing",
+  "input": {
+   "names": [],
+   "exe_paths": [],
+   "replace_defaults": true
+  },
+  "expected": {
+   "error": "replace defaults requested but no protected process names or exe paths configured; the built-in list would be removed with nothing in its place",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "replace with only refused entries",
+  "input": {
+   "names": [
+    "a/b"
+   ],
+   "exe_paths": [
+    "relative"
+   ],
+   "replace_defaults": true
+  },
+  "expected": {
+   "error": "protected process name #1: \"a/b\": must be an executable basename, not a path (use the exe paths setting for exact paths)\nprotected exe path #1: \"relative\": must be an absolute path",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "refused names",
+  "input": {
+   "names": [
+    "",
+    ".",
+    "..",
+    "/usr/bin/x",
+    "a\\b",
+    "a\tb",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    "ok"
+   ],
+   "exe_paths": [],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "protected process name #1: empty entry\nprotected process name #2: \".\": path traversal component, not an executable name\nprotected process name #3: \"..\": path traversal component, not an executable name\nprotected process name #4: \"/usr/bin/x\": must be an executable basename, not a path (use the exe paths setting for exact paths)\nprotected process name #5: \"a\\\\b\": must be an executable basename, not a path (use the exe paths setting for exact paths)\nprotected process name #6: \"a\\tb\": contains control characters\nprotected process name #7: \"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\"...: longer than 255 bytes",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "ok",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,nginx,ok,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "refused paths",
+  "input": {
+   "names": [],
+   "exe_paths": [
+    "",
+    "relative/x",
+    "/",
+    "/opt/dir/",
+    "/opt/../x",
+    "/opt//x",
+    "/opt/./x",
+    "/a\nb"
+   ],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "protected exe path #1: empty entry\nprotected exe path #2: \"relative/x\": must be an absolute path\nprotected exe path #3: \"/\": must name an executable file, not a directory\nprotected exe path #4: \"/opt/dir/\": must name an executable file, not a directory\nprotected exe path #5: \"/opt/../x\": path traversal (\"..\") not allowed\nprotected exe path #6: \"/opt//x\": not in canonical form (use \"/opt/x\")\nprotected exe path #7: \"/opt/./x\": not in canonical form (use \"/opt/x\")\nprotected exe path #8: \"/a\\nb\": contains control characters",
+   "defaults_replaced": false,
+   "names": [
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "nginx",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [],
+   "risky_warning": "",
+   "summary": "names=[containerd,dockerd,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ },
+ {
+  "name": "shells and interpreters",
+  "input": {
+   "names": [
+    "bash",
+    "Python3.12",
+    "perl5.36",
+    "php8.2",
+    "lua5.4",
+    "ruby",
+    "nc",
+    "pythonic",
+    "php-fpm"
+   ],
+   "exe_paths": [
+    "/opt/box/busybox",
+    "/opt/app/worker"
+   ],
+   "replace_defaults": false
+  },
+  "expected": {
+   "error": "",
+   "defaults_replaced": false,
+   "names": [
+    "Python3.12",
+    "bash",
+    "containerd",
+    "dockerd",
+    "kubelet",
+    "lua5.4",
+    "nc",
+    "nginx",
+    "perl5.36",
+    "php-fpm",
+    "php8.2",
+    "pythonic",
+    "ruby",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "systemd",
+    "systemd-executor",
+    "systemd-journald"
+   ],
+   "exe_paths": [
+    "/lib/systemd/systemd-networkd",
+    "/opt/app/worker",
+    "/opt/box/busybox",
+    "/opt/wafio/wafio-waf-agent",
+    "/usr/lib/systemd/systemd-networkd",
+    "/usr/local/bin/wafio-waf-agent"
+   ],
+   "risky": [
+    "/opt/box/busybox",
+    "Python3.12",
+    "bash",
+    "lua5.4",
+    "nc",
+    "perl5.36",
+    "php8.2",
+    "ruby"
+   ],
+   "risky_warning": "WARNING protected-process set includes shells/interpreters [/opt/box/busybox,Python3.12,bash,lua5.4,nc,perl5.36,php8.2,ruby]: every process running them is exempt from Kill enforcement (any user for a path, root for a name); protect the daemon's own binary path instead",
+   "summary": "names=[Python3.12,bash,containerd,dockerd,kubelet,lua5.4,nc,nginx,perl5.36,php-fpm,php8.2,pythonic,ruby,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/app/worker,/opt/box/busybox,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+  }
+ }
+]
