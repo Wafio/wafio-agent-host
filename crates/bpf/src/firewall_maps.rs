@@ -1,13 +1,16 @@
 //! The maps of the XDP and TC objects. `None` is a map that objects of an older release lack.
 
+use aya::Ebpf;
+
 use crate::{
-    BoxMap, PerCpu,
+    BoxMap, MapError, PerCpu,
     abi::{
         AllowVal, AnomalyConfig, BandwidthState, BlockVal, ConnKey, ConnVal, CpEndpointKey,
         GeoConfig, GeoCountryVal, GeoVal, GlobalConfig, IpKey, IpListVal, MetricsVal,
         PortPolicyConfig, PortPolicyKey, PortPolicyVal, PortScanConfig, PortScanState, Prefix4Key,
         Prefix6Key, RateConfig, RateState, SynState,
     },
+    map::{Objects, array, hash, lpm, per_cpu_array},
 };
 
 pub struct FirewallMaps {
@@ -41,4 +44,43 @@ pub struct FirewallMaps {
     pub metrics: BoxMap<u32, PerCpu<MetricsVal>>,
     /// Inserts the full state maps refused. Slot 0: rate, slot 1: SYN, slot 2: port scan.
     pub state_full: Option<BoxMap<u32, PerCpu<u64>>>,
+}
+
+impl FirewallMaps {
+    /// The maps of the two loaded objects; a map both have is the XDP one, which TC was given.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
+    pub(crate) fn take(xdp: &mut Ebpf, tc: &mut Ebpf) -> Result<Self, MapError> {
+        let mut from = Objects(vec![xdp, tc]);
+        Ok(Self {
+            config: from.required("wafio_config", array)?,
+            allow4: from.optional("wafio_allow4", lpm)?,
+            allow6: from.optional("wafio_allow6", lpm)?,
+            block4: from.optional("wafio_block4", lpm)?,
+            block6: from.optional("wafio_block6", lpm)?,
+            jail: from.required("wafio_jail", hash)?,
+            rate_config: from.required("wafio_rate_config", array)?,
+            rate_state: from.required("wafio_rate_state", hash)?,
+            syn_state: from.required("wafio_syn_state", hash)?,
+            conntrack: from.required("wafio_conntrack", hash)?,
+            port_scan: from.required("wafio_portscan", hash)?,
+            port_scan_config: from.required("wafio_portscan_config", array)?,
+            anomaly_config: from.required("wafio_anomaly_config", array)?,
+            geoip: from.required("wafio_geoip", hash)?,
+            geo_blocked: from.required("wafio_geo_blocked", hash)?,
+            geo_config: from.optional("wafio_geo_config", array)?,
+            geo_cidr4: from.required("wafio_geo_cidr4", lpm)?,
+            geo_cidr6: from.required("wafio_geo_cidr6", lpm)?,
+            geo_local4: from.optional("wafio_geo_local4", lpm)?,
+            geo_local6: from.optional("wafio_geo_local6", lpm)?,
+            port_policy: from.required("wafio_port_policy", hash)?,
+            port_policy_config: from.required("wafio_port_policy_config", array)?,
+            egress_blocklist: from.required("wafio_egress_blocklist", hash)?,
+            egress_subnet4: from.optional("wafio_egress_subnet_v4", lpm)?,
+            egress_subnet6: from.optional("wafio_egress_subnet_v6", lpm)?,
+            cp_endpoints: from.optional("wafio_cp_endpoints", hash)?,
+            bandwidth: from.required("wafio_bandwidth", hash)?,
+            metrics: from.required("wafio_metrics", per_cpu_array)?,
+            state_full: from.optional("wafio_state_full", per_cpu_array)?,
+        })
+    }
 }
