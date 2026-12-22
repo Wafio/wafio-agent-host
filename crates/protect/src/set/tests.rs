@@ -1,4 +1,9 @@
-use std::fs;
+use std::{
+    fs,
+    io::ErrorKind,
+    path::Path,
+    process::{Child, Command, Stdio},
+};
 
 use wafio_host_bpf::{ProtectMaps, fake::FakeMap};
 
@@ -66,6 +71,81 @@ fn init_the_agent_and_verified_daemons_are_refused_and_nothing_else() {
     for pid in [201, 202, 203, 204, 205, 206, 999] {
         assert_eq!(reason(pid), None, "pid {pid}");
     }
+}
+
+/// A running copy of the shell that waits on its standard input, known to the tree by its real process id.
+struct Running(Child);
+
+impl Running {
+    fn start(tree: &Tree, program: &Path) -> Self {
+        let child = loop {
+            let spawned = Command::new(program)
+                .args(["-c", "read line"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .spawn();
+            match spawned {
+                // Another test may have forked while the copy was still open for writing.
+                Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => continue,
+                spawned => break spawned.unwrap(),
+            }
+        };
+        tree.link(
+            format!("/proc/{}", child.id()),
+            &format!("proc/{}", child.id()),
+        );
+        Self(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_replaced_binary_stays_protected_and_a_file_that_only_reads_as_one_does_not() {
+    let tree = Tree::over_proc();
+    let program = tree.path("sys/agentd");
+    let marked = tree.path("sys/agentd (deleted)");
+    tree.dir("sys", 0o755);
+    for copy in [&program, &marked] {
+        fs::copy("/bin/sh", copy).unwrap();
+        mode(copy, 0o755);
+    }
+    let settings = settings(&[], &[&tree.text("sys/agentd")], true);
+    let set = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
+    let real = Running::start(&tree, &program);
+    let posing = Running::start(&tree, &marked);
+    let reason = |child: &Running| set.protects(process(child.0.id(), "")).map(|p| p.reason);
+    let expected = format!("protected executable {}", program.display());
+    assert_eq!(reason(&real).as_deref(), Some(expected.as_str()));
+    assert_eq!(reason(&posing), None);
+
+    fs::remove_file(&program).unwrap();
+    assert_eq!(reason(&real), Some(expected));
+    assert_eq!(reason(&posing), None);
+}
+
+#[test]
+fn a_traced_process_is_protected_only_when_it_is_root() {
+    let tree = Tree::new();
+    let daemon = tree.file("opt/agentd", 0o755);
+    for (pid, uid, tracer) in [(200, 1000, 0), (201, 1000, 7), (202, 0, 7)] {
+        tree.process(pid, &daemon);
+        tree.write(
+            &format!("proc/{pid}/status"),
+            &format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nTracerPid:\t{tracer}\n"),
+        );
+    }
+    let settings = settings(&[], &[daemon.to_str().unwrap()], true);
+    let set = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
+    let protected = |pid| set.protects(process(pid, "")).is_some();
+    assert!(protected(200));
+    assert!(!protected(201), "its tracer can make it run anything");
+    assert!(protected(202), "only root can trace it");
 }
 
 #[test]

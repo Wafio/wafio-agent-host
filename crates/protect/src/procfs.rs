@@ -85,6 +85,14 @@ pub(crate) fn root_uids(dir: &Path) -> Check {
     uids.all(|uid| uid == "0").into()
 }
 
+/// Whoever traces a process can make it run anything. A status that cannot be read counts as traced.
+pub(crate) fn traced(dir: &Path) -> bool {
+    if head(&dir.join("status"), SMALL).is_err() {
+        return true;
+    }
+    status_line(dir, "TracerPid:").is_some_and(|tracer| tracer.trim() != "0")
+}
+
 pub(crate) fn parent_is_init(dir: &Path) -> bool {
     status_line(dir, "PPid:").is_some_and(|parent| parent.trim() == "1")
 }

@@ -60,6 +60,20 @@ fn only_four_root_uids_are_root() {
 }
 
 #[test]
+fn a_tracer_or_an_unreadable_status_counts_as_traced() {
+    let tree = Tree::new();
+    for (status, seen) in [
+        ("TracerPid:\t0\n", false),
+        ("Name:\tx\n", false),
+        ("TracerPid:\t4711\n", true),
+    ] {
+        tree.write("p/status", status);
+        assert_eq!(traced(&tree.path("p")), seen, "{status:?}");
+    }
+    assert!(traced(&tree.path("missing")));
+}
+
+#[test]
 fn reads_the_parent_the_name_and_the_task_flags() {
     let tree = Tree::new();
     tree.write("p/status", "Name:\tx\nPPid:\t1\n");

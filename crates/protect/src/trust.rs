@@ -54,12 +54,14 @@ pub(crate) struct FileInfo {
     inode: u64,
     pub uid: u32,
     pub mode: u32,
+    links: u32,
 }
 
 impl FileInfo {
     const FIELDS: StatxFlags = StatxFlags::MODE
         .union(StatxFlags::UID)
-        .union(StatxFlags::INO);
+        .union(StatxFlags::INO)
+        .union(StatxFlags::NLINK);
 
     /// Follows links, the magic link `/proc/<pid>/exe` to the running file included.
     pub fn of_path(path: &Path) -> Option<Self> {
@@ -78,11 +80,18 @@ impl FileInfo {
                 inode: st.stx_ino,
                 uid: st.stx_uid,
                 mode: u32::from(st.stx_mode),
+                links: st.stx_nlink,
             })
     }
 
     pub fn same_file(&self, other: &Self) -> bool {
         (self.device, self.inode) == (other.device, other.inode)
+    }
+
+    /// No name is left for the file. The mark in a link's text is no proof of it: a mount can show any file under
+    /// a name that ends in the mark.
+    pub fn is_unlinked(&self) -> bool {
+        self.links == 0
     }
 
     pub fn same_device(&self, other: &Self) -> bool {

@@ -41,8 +41,8 @@ pub(crate) fn check(host: &Host, dir: &Path, link: &OsStr, walk: Option<&ExeWalk
     }
 }
 
-/// A replaced image has no file at its path to compare with, so it must be on the filesystem of the directory the
-/// path names.
+/// A replaced image has no file at its path to compare with, so it must have no name at all and be on the
+/// filesystem of the directory the path names.
 fn against_path(
     host: &Host,
     running: &FileInfo,
@@ -54,7 +54,7 @@ fn against_path(
     let path = host.init_root().join(relative);
     let parent = path.parent().and_then(FileInfo::of_path).ok_or(None)?;
     let same = if exe.deleted {
-        running.same_device(&parent)
+        running.is_unlinked() && running.same_device(&parent)
     } else {
         FileInfo::of_path(&path).is_some_and(|file| file.same_file(running))
     };
@@ -82,7 +82,7 @@ fn against_walk(
         return running.same_file(&file).then_some(()).ok_or(None);
     }
     let dir = walk.dir.ok_or_else(|| walk.dir_stop.clone())?;
-    if !running.same_device(&dir) {
+    if !running.is_unlinked() || !running.same_device(&dir) {
         return Err(None);
     }
     host.trust

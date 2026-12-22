@@ -33,6 +33,7 @@ pub(crate) struct Identity {
     pub host_mnt_ns: Check,
     pub root_uids: Check,
     pub preload: bool,
+    pub traced: bool,
     pub kernel_thread: Check,
     pub cgroup: Option<String>,
     /// What an account other than root can write under the image it runs.
@@ -68,6 +69,7 @@ pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Ide
     identity.image = checked.image;
     identity.root_uids = procfs::root_uids(&dir);
     identity.preload = procfs::loader_injection(&dir);
+    identity.traced = procfs::traced(&dir);
     identity.cgroup = roster
         .units
         .get(&exe.path)

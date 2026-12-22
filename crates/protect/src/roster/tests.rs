@@ -224,6 +224,31 @@ fn every_failed_or_impossible_check_refuses() {
 }
 
 #[test]
+fn a_tracer_takes_the_protection_from_every_process_that_is_not_root() {
+    let traced =
+        |exe: &str, uids| with(daemon(exe, "x"), |i| (i.traced, i.root_uids) = (true, uids));
+    let agent = "/opt/acme/bin/agentd";
+    expect(
+        &extras(),
+        true,
+        [
+            traced(agent, Check::Yes),
+            traced("/usr/sbin/sshd", Check::Yes),
+        ],
+    );
+    expect(
+        &extras(),
+        false,
+        [traced(agent, Check::No), traced(agent, Check::Unknown)],
+    );
+    let own = "/system.slice/wafio-waf-agent.service";
+    let waf = with(service("/usr/local/bin/wafio-waf-agent", own), |i| {
+        i.traced = true
+    });
+    expect(&extras(), false, [waf]);
+}
+
+#[test]
 fn a_comm_decides_only_for_a_kernel_thread_of_the_host() {
     use Check::{No, Unknown, Yes};
     expect(

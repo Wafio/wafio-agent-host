@@ -3,7 +3,10 @@
 use std::{
     ffi::OsString,
     fs::{self, Permissions},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
 };
 
@@ -46,6 +49,14 @@ pub(crate) fn start_of(pid: u32) -> u64 {
 
 pub(crate) fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+}
+
+/// A file that has no name left, held open, and the path that still leads to it.
+pub(crate) fn unlinked(file: &Path) -> (fs::File, PathBuf) {
+    let held = fs::File::open(file).unwrap();
+    fs::remove_file(file).unwrap();
+    let path = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    (held, path)
 }
 
 /// Makes `link`, replacing what is there.

@@ -102,6 +102,10 @@ impl Roster {
         if !configured && !self.is_daemon_path(&path) || identity.preload {
             return None;
         }
+        // Only root can trace a root process. Any other may be traced by the account it runs as.
+        if identity.traced && identity.root_uids != Check::Yes {
+            return None;
+        }
         let unit = self.units.get(&path);
         // Nothing is at the path to compare with. A unit may give its process a namespace of its own, and the unit
         // check below decides for those.

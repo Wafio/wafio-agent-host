@@ -31,11 +31,11 @@ fn populate(tree: &Tree, waf: &Path, kubelet: &Path, loose: &Path) {
     run(103, &python);
     tree.write("proc/103/comm", "sshd\n");
     run(104, &dockerd);
-    // A replaced image in a mount namespace of its own.
-    let replaced = tree.file("sys/sshd (deleted)", 0o755);
-    run(105, &replaced);
+    // A file that a mount or its own name shows as replaced, in the host's mount namespace and in another.
+    let marked = tree.file("sys/sshd (deleted)", 0o755);
+    run(105, &marked);
     tree.link(OTHER_MOUNT_NS, "proc/105/ns/mnt");
-    run(107, &replaced);
+    run(107, &marked);
     run(106, &dockerd); // no stat: no kernel entry
     std::fs::remove_file(tree.path("proc/106/stat")).unwrap();
     run(AGENT, &sshd);
@@ -91,7 +91,6 @@ fn lists_the_verified_processes_and_what_others_can_write_under_them() {
         [
             (100, start_of(100), false, None),
             (104, start_of(104), false, None),
-            (107, start_of(107), false, None),
             (108, start_of(108), true, Some(UNIT)),
         ]
     );
@@ -103,7 +102,7 @@ fn lists_the_verified_processes_and_what_others_can_write_under_them() {
         .iter()
         .map(|p| p.image().unwrap().flags)
         .collect();
-    assert_eq!([images[1], images[3]], [PROTECT_ROOT, PROTECT_UNIT]);
+    assert_eq!(images[1..], [PROTECT_ROOT, PROTECT_UNIT]);
 }
 
 #[test]
