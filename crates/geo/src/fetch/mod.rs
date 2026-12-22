@@ -21,7 +21,21 @@ pub enum Profile {
     HostAgent,
 }
 
-#[derive(Clone, Default)]
+/// Takes the database name and the month.
+pub const DB_IP_URL: &str = "https://download.db-ip.com/free/dbip-%s-lite-%s.mmdb.gz";
+/// Takes the database name and the licence key.
+pub const MAXMIND_URL: &str =
+    "https://download.maxmind.com/app/geoip_download?edition_id=%s&license_key=%s&suffix=tar.gz";
+
+/// DB-IP publishes one file a month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Month {
+    pub year: u16,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+#[derive(Clone)]
 pub struct Request {
     /// The database lands in `geoip/` below it.
     pub dir: PathBuf,
@@ -31,6 +45,12 @@ pub struct Request {
     /// Downloads again when the file exists.
     pub force: bool,
     pub maxmind_key: Option<String>,
+    /// [`DB_IP_URL`] outside tests. Each `%s` is replaced in order.
+    pub db_ip_url: String,
+    /// [`MAXMIND_URL`] outside tests.
+    pub maxmind_url: String,
+    /// The month of today; the one before it is tried next.
+    pub today: Month,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

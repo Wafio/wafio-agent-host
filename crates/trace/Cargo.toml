@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Constructors without a kernel, for the tests of other crates.
+fake = ["wafio-host-bpf/fake"]
+
 [dependencies]
 rustix.workspace = true
 serde.workspace = true
@@ -22,7 +26,11 @@ wafio-host-protect.workspace = true
 wafio-host-trace-rules.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 wafio-host-bpf = { workspace = true, features = ["fake"] }
+wafio-host-golden.workspace = true
 
 [lints]
 workspace = true

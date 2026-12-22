@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 bytes.workspace = true
-getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -25,6 +24,16 @@ wafio-host-enforce.workspace = true
 wafio-host-firewall.workspace = true
 wafio-host-model.workspace = true
 wafio-host-trace.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+wafio-host-enrich.workspace = true
+wafio-host-firewall = { workspace = true, features = ["fake"] }
+wafio-host-golden.workspace = true
+wafio-host-protect.workspace = true
+wafio-host-trace = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

@@ -39,5 +39,13 @@ wafio-host-protect.workspace = true
 wafio-host-trace.workspace = true
 wafio-host-trace-rules.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+wafio-host-firewall = { workspace = true, features = ["fake"] }
+wafio-host-golden.workspace = true
+wafio-host-trace = { workspace = true, features = ["fake"] }
+
 [lints]
 workspace = true

@@ -1,6 +1,8 @@
 //! Countries of addresses from an mmdb file, and the download of that file.
 
-#![forbid(unsafe_code)]
+// One function maps the database; everything else is safe.
+#![deny(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod country;
 mod db;

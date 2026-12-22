@@ -15,5 +15,9 @@ thiserror.workspace = true
 tracing.workspace = true
 wafio-host-model.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+wafio-host-golden.workspace = true
+
 [lints]
 workspace = true

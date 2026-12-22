@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 flate2.workspace = true
-getrandom.workspace = true
 ring.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -23,6 +22,13 @@ tracing.workspace = true
 wafio-host-model.workspace = true
 wafio-host-proto.workspace = true
 wafio-host-trace-rules.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tonic = { workspace = true, features = ["server"] }
+wafio-host-golden.workspace = true
 
 [lints]
 workspace = true

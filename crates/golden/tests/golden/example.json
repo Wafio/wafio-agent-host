@@ -1,0 +1,20 @@
+[
+ {
+  "name": "as in Go",
+  "input": "$DIR/a",
+  "expected": "$DIR/b"
+ },
+ {
+  "name": "different on purpose",
+  "input": "",
+  "expected": {
+   "severity": 9
+  },
+  "differs": {
+   "reason": "the port has no such severity",
+   "expected": {
+    "severity": 0
+   }
+  }
+ }
+]

@@ -16,7 +16,12 @@ tracing.workspace = true
 wafio-host-bpf.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 wafio-host-bpf = { workspace = true, features = ["fake"] }
+wafio-host-golden.workspace = true
 
 [lints]
 workspace = true

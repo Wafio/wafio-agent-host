@@ -12,5 +12,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+wafio-host-golden.workspace = true
+
 [lints]
 workspace = true

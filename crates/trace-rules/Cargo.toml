@@ -14,5 +14,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 wafio-host-model.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+wafio-host-golden.workspace = true
+
 [lints]
 workspace = true

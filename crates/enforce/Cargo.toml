@@ -18,7 +18,10 @@ wafio-host-protect.workspace = true
 wafio-host-trace-rules.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 wafio-host-bpf = { workspace = true, features = ["fake"] }
+wafio-host-golden.workspace = true
 
 [lints]
 workspace = true
