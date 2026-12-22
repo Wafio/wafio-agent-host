@@ -5,7 +5,7 @@
 # little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
 # object.
 #
-#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
+#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
 #   LAB_TESTS='^TestKernelLSMDenies$' scripts/kernel-lab/run.sh
 #
@@ -23,7 +23,7 @@ cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
 tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
 image=wafio-kernel-lab:1
 kernels=("$@")
-[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
+[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
 . "$lab/fetch.sh"
 
