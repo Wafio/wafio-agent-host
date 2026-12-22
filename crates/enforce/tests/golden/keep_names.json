@@ -1,0 +1,380 @@
+[
+ {
+  "name": "built-in names",
+  "input": [],
+  "expected": [
+   {
+    "name": ".aws",
+    "flags": 2,
+    "hash": 1788137578956919266
+   },
+   {
+    "name": ".azure",
+    "flags": 2,
+    "hash": 6342920534178689140
+   },
+   {
+    "name": ".bash_login",
+    "flags": 1,
+    "hash": 9314438462292131153
+   },
+   {
+    "name": ".bash_profile",
+    "flags": 1,
+    "hash": 7087565006042671513
+   },
+   {
+    "name": ".bashrc",
+    "flags": 1,
+    "hash": 5899459519834808056
+   },
+   {
+    "name": ".docker",
+    "flags": 2,
+    "hash": 12142531425326846113
+   },
+   {
+    "name": ".profile",
+    "flags": 1,
+    "hash": 8422067681386442338
+   },
+   {
+    "name": ".zprofile",
+    "flags": 1,
+    "hash": 11467644083797462946
+   },
+   {
+    "name": ".zshenv",
+    "flags": 1,
+    "hash": 7782952336698731117
+   },
+   {
+    "name": ".zshrc",
+    "flags": 1,
+    "hash": 7075710816248402545
+   },
+   {
+    "name": "authorized_keys",
+    "flags": 4,
+    "hash": 6122462239723870873
+   },
+   {
+    "name": "autostart",
+    "flags": 2,
+    "hash": 16406757015423508054
+   },
+   {
+    "name": "bash.bashrc",
+    "flags": 1,
+    "hash": 13387625131204381266
+   },
+   {
+    "name": "credentials",
+    "flags": 1,
+    "hash": 12739502831557313841
+   },
+   {
+    "name": "cron",
+    "flags": 2,
+    "hash": 1330371207537429353
+   },
+   {
+    "name": "cron.d",
+    "flags": 2,
+    "hash": 16686742883533124339
+   },
+   {
+    "name": "cron.daily",
+    "flags": 2,
+    "hash": 12704284780298213790
+   },
+   {
+    "name": "cron.hourly",
+    "flags": 2,
+    "hash": 18067543481374906752
+   },
+   {
+    "name": "cron.monthly",
+    "flags": 2,
+    "hash": 13757625742541086646
+   },
+   {
+    "name": "cron.weekly",
+    "flags": 2,
+    "hash": 10651045895169956718
+   },
+   {
+    "name": "crontab",
+    "flags": 1,
+    "hash": 6304589173066664400
+   },
+   {
+    "name": "crontabs",
+    "flags": 2,
+    "hash": 1536211967462924281
+   },
+   {
+    "name": "environ",
+    "flags": 1,
+    "hash": 7802853197105433834
+   },
+   {
+    "name": "environment",
+    "flags": 1,
+    "hash": 3322936393964477818
+   },
+   {
+    "name": "group",
+    "flags": 4,
+    "hash": 15877409877253349516
+   },
+   {
+    "name": "gshadow",
+    "flags": 1,
+    "hash": 6005937875941762822
+   },
+   {
+    "name": "hostname",
+    "flags": 4,
+    "hash": 7992289610851289516
+   },
+   {
+    "name": "hosts",
+    "flags": 4,
+    "hash": 4262902767818901140
+   },
+   {
+    "name": "id_dsa",
+    "flags": 1,
+    "hash": 3069888483445107147
+   },
+   {
+    "name": "id_ecdsa",
+    "flags": 1,
+    "hash": 14588415574114931423
+   },
+   {
+    "name": "id_ecdsa_sk",
+    "flags": 1,
+    "hash": 10679739195364161510
+   },
+   {
+    "name": "id_ed25519",
+    "flags": 1,
+    "hash": 2196101175329188606
+   },
+   {
+    "name": "id_ed25519_sk",
+    "flags": 1,
+    "hash": 9913255949637293041
+   },
+   {
+    "name": "id_rsa",
+    "flags": 1,
+    "hash": 16621688155931671137
+   },
+   {
+    "name": "init.d",
+    "flags": 2,
+    "hash": 3630079259211829849
+   },
+   {
+    "name": "iptables",
+    "flags": 4,
+    "hash": 13104160604117474393
+   },
+   {
+    "name": "ld.so.conf",
+    "flags": 1,
+    "hash": 14509524462937266377
+   },
+   {
+    "name": "ld.so.conf.d",
+    "flags": 2,
+    "hash": 8457583677029789267
+   },
+   {
+    "name": "login.defs",
+    "flags": 4,
+    "hash": 17509346691738269928
+   },
+   {
+    "name": "master.passwd",
+    "flags": 1,
+    "hash": 10857346894992747929
+   },
+   {
+    "name": "mem",
+    "flags": 1,
+    "hash": 584698401186727742
+   },
+   {
+    "name": "netplan",
+    "flags": 4,
+    "hash": 15075757383268578923
+   },
+   {
+    "name": "network",
+    "flags": 4,
+    "hash": 2201793692272634501
+   },
+   {
+    "name": "networkmanager",
+    "flags": 4,
+    "hash": 10797187283789019372
+   },
+   {
+    "name": "nftables.conf",
+    "flags": 4,
+    "hash": 14495271748464888412
+   },
+   {
+    "name": "nsswitch.conf",
+    "flags": 4,
+    "hash": 4828346263692312902
+   },
+   {
+    "name": "pam.d",
+    "flags": 2,
+    "hash": 8710225181188628495
+   },
+   {
+    "name": "passwd",
+    "flags": 4,
+    "hash": 794194697431168251
+   },
+   {
+    "name": "private",
+    "flags": 2,
+    "hash": 14240694479973223660
+   },
+   {
+    "name": "privkey.pem",
+    "flags": 1,
+    "hash": 7262635412898671687
+   },
+   {
+    "name": "profile",
+    "flags": 1,
+    "hash": 10006211801933127950
+   },
+   {
+    "name": "profile.d",
+    "flags": 2,
+    "hash": 5901128331440132556
+   },
+   {
+    "name": "rc.d",
+    "flags": 2,
+    "hash": 9233578940141859488
+   },
+   {
+    "name": "rc.local",
+    "flags": 1,
+    "hash": 5201166277815571119
+   },
+   {
+    "name": "resolv.conf",
+    "flags": 4,
+    "hash": 4133373528384724732
+   },
+   {
+    "name": "secring.gpg",
+    "flags": 1,
+    "hash": 10888791542778000478
+   },
+   {
+    "name": "security",
+    "flags": 2,
+    "hash": 18155900369217558107
+   },
+   {
+    "name": "shadow",
+    "flags": 1,
+    "hash": 5231334962471012897
+   },
+   {
+    "name": "ssh_host_dsa_key",
+    "flags": 1,
+    "hash": 9833056299680297871
+   },
+   {
+    "name": "ssh_host_ecdsa_key",
+    "flags": 1,
+    "hash": 9343881354458286123
+   },
+   {
+    "name": "ssh_host_ed25519_key",
+    "flags": 1,
+    "hash": 15195132280074361494
+   },
+   {
+    "name": "ssh_host_rsa_key",
+    "flags": 1,
+    "hash": 16442823949058635309
+   },
+   {
+    "name": "sudoers",
+    "flags": 1,
+    "hash": 10463875550782617568
+   },
+   {
+    "name": "sudoers.d",
+    "flags": 2,
+    "hash": 4513944614974653418
+   },
+   {
+    "name": "systemd",
+    "flags": 4,
+    "hash": 1719290205411008072
+   },
+   {
+    "name": "wafio-waf-agent",
+    "flags": 2,
+    "hash": 15196306547394218850
+   }
+  ]
+ },
+ {
+  "name": "hash of shadow",
+  "input": "shadow",
+  "expected": {
+   "hash": 5231334962471012897
+  }
+ },
+ {
+  "name": "hash of SHADOW",
+  "input": "SHADOW",
+  "expected": {
+   "hash": 5231334962471012897
+  }
+ },
+ {
+  "name": "hash of Shadow.Bak",
+  "input": "Shadow.Bak",
+  "expected": {
+   "hash": 6910713897330704061
+  }
+ },
+ {
+  "name": "hash of ",
+  "input": "",
+  "expected": {
+   "hash": 14695981039346656037
+  }
+ },
+ {
+  "name": "hash of émile",
+  "input": "émile",
+  "expected": {
+   "hash": 4727417782032673932
+  }
+ },
+ {
+  "name": "hash of Émile",
+  "input": "Émile",
+  "expected": {
+   "hash": 9357145246759574060
+  }
+ }
+]

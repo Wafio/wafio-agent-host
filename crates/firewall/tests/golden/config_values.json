@@ -1,0 +1,721 @@
+[
+ {
+  "name": "everything on",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 1,
+    "mode": 0,
+    "log_allowed": 0,
+    "log_blocked": 1,
+    "enable_conntrack": 1,
+    "enable_synflood": 1,
+    "enable_ratelimit": 1,
+    "enable_geoblock": 1,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ns": 1000000000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "action": 1,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": 1,
+    "detect_null": 1,
+    "detect_fin_only": 1,
+    "action": 1
+   },
+   "port_scan": {
+    "window_ns": 5000000000,
+    "max_unique_ports": 20,
+    "action": 1
+   }
+  }
+ },
+ {
+  "name": "everything off",
+  "input": {
+   "global": {
+    "enabled": false,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": false,
+    "enable_conntrack": false,
+    "enable_synflood": false,
+    "enable_ratelimit": false,
+    "enable_geoblock": false,
+    "max_payload_bytes": 0
+   },
+   "rate": {
+    "window_ms": 0,
+    "max_pps": 0,
+    "max_bps": 0,
+    "max_syn_pps": 0,
+    "burst_pps": 0,
+    "burst_syn": 0,
+    "drop_on_limit": false,
+    "syn_pressure_pps": 0
+   },
+   "anomaly": {
+    "detect_xmas": false,
+    "detect_null": false,
+    "detect_fin_only": false,
+    "drop_on_detect": false
+   },
+   "port_scan": {
+    "enabled": false,
+    "window_ms": 0,
+    "max_unique_ports": 0,
+    "drop_on_detect": false
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 0,
+    "mode": 0,
+    "log_allowed": 0,
+    "log_blocked": 0,
+    "enable_conntrack": 0,
+    "enable_synflood": 0,
+    "enable_ratelimit": 0,
+    "enable_geoblock": 0,
+    "max_payload_bytes": 0
+   },
+   "rate": {
+    "window_ns": 0,
+    "max_pps": 0,
+    "max_bps": 0,
+    "max_syn_pps": 0,
+    "burst_pps": 0,
+    "burst_syn": 0,
+    "action": 2,
+    "syn_pressure_pps": 0
+   },
+   "anomaly": {
+    "detect_xmas": 0,
+    "detect_null": 0,
+    "detect_fin_only": 0,
+    "action": 2
+   },
+   "port_scan": {
+    "window_ns": 0,
+    "max_unique_ports": 0,
+    "action": 0
+   }
+  }
+ },
+ {
+  "name": "monitor only and log actions",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": true,
+    "log_allowed": true,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": false,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": false
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": false
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 1,
+    "mode": 1,
+    "log_allowed": 1,
+    "log_blocked": 1,
+    "enable_conntrack": 1,
+    "enable_synflood": 1,
+    "enable_ratelimit": 1,
+    "enable_geoblock": 1,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ns": 1000000000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "action": 2,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": 1,
+    "detect_null": 1,
+    "detect_fin_only": 1,
+    "action": 2
+   },
+   "port_scan": {
+    "window_ns": 5000000000,
+    "max_unique_ports": 20,
+    "action": 2
+   }
+  }
+ },
+ {
+  "name": "port scan off drops its values",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": false,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 1,
+    "mode": 0,
+    "log_allowed": 0,
+    "log_blocked": 1,
+    "enable_conntrack": 1,
+    "enable_synflood": 1,
+    "enable_ratelimit": 1,
+    "enable_geoblock": 1,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ns": 1000000000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "action": 1,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": 1,
+    "detect_null": 1,
+    "detect_fin_only": 1,
+    "action": 1
+   },
+   "port_scan": {
+    "window_ns": 0,
+    "max_unique_ports": 0,
+    "action": 0
+   }
+  }
+ },
+ {
+  "name": "port scan off is not checked",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": false,
+    "window_ms": 0,
+    "max_unique_ports": 99,
+    "drop_on_detect": false
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 1,
+    "mode": 0,
+    "log_allowed": 0,
+    "log_blocked": 1,
+    "enable_conntrack": 1,
+    "enable_synflood": 1,
+    "enable_ratelimit": 1,
+    "enable_geoblock": 1,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ns": 1000000000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "action": 1,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": 1,
+    "detect_null": 1,
+    "detect_fin_only": 1,
+    "action": 1
+   },
+   "port_scan": {
+    "window_ns": 0,
+    "max_unique_ports": 0,
+    "action": 0
+   }
+  }
+ },
+ {
+  "name": "default rate window",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 0,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "global": {
+    "enabled": 1,
+    "mode": 0,
+    "log_allowed": 0,
+    "log_blocked": 1,
+    "enable_conntrack": 1,
+    "enable_synflood": 1,
+    "enable_ratelimit": 1,
+    "enable_geoblock": 1,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ns": 0,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "action": 1,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": 1,
+    "detect_null": 1,
+    "detect_fin_only": 1,
+    "action": 1
+   },
+   "port_scan": {
+    "window_ns": 5000000000,
+    "max_unique_ports": 20,
+    "action": 1
+   }
+  }
+ },
+ {
+  "name": "rate window too short",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 9,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "rate window_ms must be 0 (default) or in 10..60000"
+  }
+ },
+ {
+  "name": "rate window too long",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 60001,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "rate window_ms must be 0 (default) or in 10..60000"
+  }
+ },
+ {
+  "name": "packet rate and burst overflow",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 4294967295,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "rate plus burst exceeds supported limit"
+  }
+ },
+ {
+  "name": "SYN rate and burst overflow",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 4294967295,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "rate plus burst exceeds supported limit"
+  }
+ },
+ {
+  "name": "port scan without a threshold",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 0,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "max_unique_ports must be in 1..32"
+  }
+ },
+ {
+  "name": "port scan threshold above the table",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 5000,
+    "max_unique_ports": 33,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "max_unique_ports must be in 1..32"
+  }
+ },
+ {
+  "name": "port scan window too short",
+  "input": {
+   "global": {
+    "enabled": true,
+    "monitor_only": false,
+    "log_allowed": false,
+    "log_blocked": true,
+    "enable_conntrack": true,
+    "enable_synflood": true,
+    "enable_ratelimit": true,
+    "enable_geoblock": true,
+    "max_payload_bytes": 1024
+   },
+   "rate": {
+    "window_ms": 1000,
+    "max_pps": 10000,
+    "max_bps": 16777216,
+    "max_syn_pps": 100,
+    "burst_pps": 500,
+    "burst_syn": 20,
+    "drop_on_limit": true,
+    "syn_pressure_pps": 5000
+   },
+   "anomaly": {
+    "detect_xmas": true,
+    "detect_null": true,
+    "detect_fin_only": true,
+    "drop_on_detect": true
+   },
+   "port_scan": {
+    "enabled": true,
+    "window_ms": 9,
+    "max_unique_ports": 20,
+    "drop_on_detect": true
+   }
+  },
+  "expected": {
+   "error": "port scan window_ms must be in 10..60000"
+  }
+ }
+]

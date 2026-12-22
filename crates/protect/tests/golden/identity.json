@@ -1,0 +1,1040 @@
+[
+ {
+  "name": "sshd",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected system process /usr/sbin/sshd"
+  }
+ },
+ {
+  "name": "name longer than comm",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/lib/systemd/systemd-journald",
+    "comm": "systemd-journal",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected system process /usr/lib/systemd/systemd-journald"
+  }
+ },
+ {
+  "name": "configured name",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/bin/my-daemon",
+    "comm": "my-daemon",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected system process /usr/bin/my-daemon"
+  }
+ },
+ {
+  "name": "configured path",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/opt/acme/bin/agentd",
+    "comm": "agentd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /opt/acme/bin/agentd"
+  }
+ },
+ {
+  "name": "configured path runs as any user",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/opt/acme/bin/agentd",
+    "comm": "agentd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /opt/acme/bin/agentd"
+  }
+ },
+ {
+  "name": "built-in name needs root",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "uid unknown",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "loader injection",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": true,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "image is not the host file",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "no",
+    "host_mnt_ns": "no",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "image unverified",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "replaced image in the host namespace",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd (deleted)",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected system process /usr/sbin/sshd"
+  }
+ },
+ {
+  "name": "replaced image in another namespace",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd (deleted)",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "replaced image that is not the host's",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd (deleted)",
+    "comm": "sshd",
+    "host_exe": "no",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "path with dot segments",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/sbin/../sbin/./sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected system process /usr/sbin/sshd"
+  }
+ },
+ {
+  "name": "protected name outside a system directory",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/tmp/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "comm is ignored when exe is known",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/bin/python3",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "built-ins replaced",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [],
+    "replace_defaults": true
+   },
+   "identity": {
+    "exe": "/usr/sbin/sshd",
+    "comm": "sshd",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "kernel thread by comm",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "sshd",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "yes",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": true,
+   "reason": "protected kernel thread sshd"
+  }
+ },
+ {
+  "name": "kernel thread by truncated comm",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "systemd-journal",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "yes",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": true,
+   "reason": "protected kernel thread systemd-journal"
+  }
+ },
+ {
+  "name": "comm with NUL padding",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "sshd\u0000\u0000",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "yes",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": true,
+   "reason": "protected kernel thread sshd"
+  }
+ },
+ {
+  "name": "renamed zombie leader",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "sshd",
+    "host_exe": "unknown",
+    "host_mnt_ns": "unknown",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "comm of a user process",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "dockerd",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "no",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "kernel thread with unknown namespace",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "sshd",
+    "host_exe": "unknown",
+    "host_mnt_ns": "unknown",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "yes",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "kernel thread with another comm",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "kworker/0:1",
+    "host_exe": "unknown",
+    "host_mnt_ns": "yes",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "yes",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "nothing readable",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "",
+    "comm": "",
+    "host_exe": "unknown",
+    "host_mnt_ns": "unknown",
+    "root_uids": "unknown",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "WAF agent in its unit",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /usr/local/bin/wafio-waf-agent"
+  }
+ },
+ {
+  "name": "bundle WAF agent in its unit",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/opt/wafio/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /opt/wafio/wafio-waf-agent"
+  }
+ },
+ {
+  "name": "replaced WAF agent in its unit needs no namespace",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent (deleted)",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /usr/local/bin/wafio-waf-agent"
+  }
+ },
+ {
+  "name": "WAF agent in a session scope",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/user.slice/user-1000.slice/session-3.scope"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "WAF agent in a sub-cgroup",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service/sub"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "WAF agent with no cgroup",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": ""
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "WAF agent copy in tmp",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/tmp/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "no",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service"
+   }
+  },
+  "expected": {
+   "candidate": false,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "networkd in its unit",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/lib/systemd/systemd-networkd",
+    "comm": "systemd-network",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/systemd-networkd.service"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /lib/systemd/systemd-networkd"
+  }
+ },
+ {
+  "name": "networkd outside its unit",
+  "input": {
+   "config": {
+    "names": [
+     "my-daemon"
+    ],
+    "exe_paths": [
+     "/opt/acme/bin/agentd"
+    ],
+    "replace_defaults": false
+   },
+   "identity": {
+    "exe": "/lib/systemd/systemd-networkd",
+    "comm": "systemd-network",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/user.slice/user-1000.slice/session-3.scope"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "a listed built-in path keeps its unit",
+  "input": {
+   "config": {
+    "names": [],
+    "exe_paths": [
+     "/usr/local/bin/wafio-waf-agent"
+    ],
+    "replace_defaults": true
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "yes",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/user.slice/user-1000.slice/session-3.scope"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": false,
+   "reason": ""
+  }
+ },
+ {
+  "name": "a listed built-in path in its unit",
+  "input": {
+   "config": {
+    "names": [],
+    "exe_paths": [
+     "/usr/local/bin/wafio-waf-agent"
+    ],
+    "replace_defaults": true
+   },
+   "identity": {
+    "exe": "/usr/local/bin/wafio-waf-agent",
+    "comm": "wafio-waf-agent",
+    "host_exe": "yes",
+    "host_mnt_ns": "yes",
+    "root_uids": "no",
+    "preload": false,
+    "kthread": "unknown",
+    "cgroup": "/system.slice/wafio-waf-agent.service"
+   }
+  },
+  "expected": {
+   "candidate": true,
+   "protected": true,
+   "reason": "protected executable /usr/local/bin/wafio-waf-agent"
+  }
+ }
+]

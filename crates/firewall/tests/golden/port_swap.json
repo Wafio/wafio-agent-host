@@ -1,0 +1,409 @@
+[
+ {
+  "name": "first push writes allow rules first",
+  "input": {
+   "live": [],
+   "desired": [
+    {
+     "port": 5432,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    },
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "add",
+     "rule": {
+      "port": 80,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "add",
+     "rule": {
+      "port": 5432,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "drop"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "same set is written in place",
+  "input": {
+   "live": [
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 5432,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    }
+   ],
+   "desired": [
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 5432,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "add",
+     "rule": {
+      "port": 5432,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "drop"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "stale deny rules go before stale allow rules",
+  "input": {
+   "live": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 5432,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    },
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ],
+   "desired": [
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 443,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "add",
+     "rule": {
+      "port": 443,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "remove",
+     "rule": {
+      "port": 5432,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": ""
+     }
+    },
+    {
+     "op": "remove",
+     "rule": {
+      "port": 80,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": ""
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "a changed action is one write",
+  "input": {
+   "live": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ],
+   "desired": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 80,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "drop"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "a key that changes is added before the old one goes",
+  "input": {
+   "live": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ],
+   "desired": [
+    {
+     "port": 80,
+     "proto": "any",
+     "direction": "both",
+     "action": "allow"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 80,
+      "proto": "any",
+      "direction": "both",
+      "action": "allow"
+     }
+    },
+    {
+     "op": "remove",
+     "rule": {
+      "port": 80,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": ""
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "the last rule of one key wins",
+  "input": {
+   "live": [],
+   "desired": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "log"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 80,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": "log"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "protocol left out is any",
+  "input": {
+   "live": [
+    {
+     "port": 80,
+     "proto": "any",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ],
+   "desired": [
+    {
+     "port": 80,
+     "proto": "",
+     "direction": "",
+     "action": "drop"
+    }
+   ]
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "add",
+     "rule": {
+      "port": 80,
+      "proto": "",
+      "direction": "",
+      "action": "drop"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "empty set removes everything",
+  "input": {
+   "live": [
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 5432,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "drop"
+    }
+   ],
+   "desired": []
+  },
+  "expected": {
+   "writes": [
+    {
+     "op": "remove",
+     "rule": {
+      "port": 5432,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": ""
+     }
+    },
+    {
+     "op": "remove",
+     "rule": {
+      "port": 22,
+      "proto": "tcp",
+      "direction": "ingress",
+      "action": ""
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "one bad rule writes nothing",
+  "input": {
+   "live": [
+    {
+     "port": 22,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ],
+   "desired": [
+    {
+     "port": 80,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    },
+    {
+     "port": 0,
+     "proto": "tcp",
+     "direction": "ingress",
+     "action": "allow"
+    }
+   ]
+  },
+  "expected": {
+   "error": "invalid port rule: port rule 0/tcp/ingress: port must be 1-65535"
+  }
+ }
+]

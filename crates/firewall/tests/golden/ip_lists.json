@@ -1,0 +1,970 @@
+[
+ {
+  "name": "first push",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "192.0.2.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "198.51.100.1"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "203.0.113.1"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "192.0.2.1"
+      }
+     ]
+    },
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "198.51.100.1"
+      }
+     ]
+    },
+    {
+     "op": "put",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "203.0.113.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "same lists write nothing",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "192.0.2.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "198.51.100.1"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "203.0.113.1"
+     }
+    ]
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "192.0.2.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "198.51.100.1"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "203.0.113.1"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "groups": []
+  }
+ },
+ {
+  "name": "null lists are left alone",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "192.0.2.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "198.51.100.1"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "203.0.113.1"
+     }
+    ]
+   },
+   "desired": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": []
+  }
+ },
+ {
+  "name": "empty lists clear",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "192.0.2.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "198.51.100.1"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "203.0.113.1"
+     }
+    ]
+   },
+   "desired": {
+    "allow": [],
+    "block": [],
+    "egress": []
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "del",
+     "list": "block",
+     "keys": [
+      {
+       "key": "198.51.100.1"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "203.0.113.1"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "192.0.2.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "writes before removals, allowlist removals last",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "10.0.0.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "10.0.0.2"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "10.0.0.3"
+     }
+    ]
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.1.0.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "10.1.0.2"
+     }
+    ],
+    "egress": [
+     {
+      "ip": "10.1.0.3"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "10.1.0.1"
+      }
+     ]
+    },
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.1.0.2"
+      }
+     ]
+    },
+    {
+     "op": "put",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "10.1.0.3"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.0.0.2"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "10.0.0.3"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "10.0.0.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "a deadline within a second is the same",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-01-01T00:00:00.4Z"
+     }
+    ],
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-01-01T00:00:00Z"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": []
+  }
+ },
+ {
+  "name": "a moved deadline is rewritten",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-01-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.2"
+     },
+     {
+      "ip": "10.0.0.3",
+      "expires_at": "2100-01-01T00:00:00Z"
+     }
+    ],
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-06-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.2",
+      "expires_at": "2100-01-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.3"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.0.0.1",
+       "expires_at": "2100-06-01T00:00:00Z"
+      },
+      {
+       "key": "10.0.0.2",
+       "expires_at": "2100-01-01T00:00:00Z"
+      },
+      {
+       "key": "10.0.0.3"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "a lapsed desired entry removes the live one",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1"
+     }
+    ],
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2000-01-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.2",
+      "expires_at": "2000-01-01T00:00:00Z"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "del",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.0.0.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "new ports rewrite the entry",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22,
+        "to": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 2222,
+        "to": 2222
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "10.0.0.1",
+       "ports": [
+        {
+         "proto": "tcp",
+         "from": 2222,
+         "to": 2222
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "same ports in another spelling write nothing",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22,
+        "to": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": " TCP ",
+        "from": 22
+       },
+       {
+        "proto": "tcp",
+        "from": 22,
+        "to": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": []
+  }
+ },
+ {
+  "name": "dropping the ports rewrites the entry",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22,
+        "to": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.1"
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "10.0.0.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "permanent wins over expiring",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-01-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.1"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.0.0.1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "the latest deadline wins",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "10.0.0.1",
+      "expires_at": "2100-06-01T00:00:00Z"
+     },
+     {
+      "ip": "10.0.0.1/32",
+      "expires_at": "2100-01-01T00:00:00Z"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "10.0.0.1",
+       "expires_at": "2100-06-01T00:00:00Z"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "a range becomes prefixes",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "192.0.2.1-192.0.2.6"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "192.0.2.1"
+      },
+      {
+       "key": "192.0.2.2/31"
+      },
+      {
+       "key": "192.0.2.4/31"
+      },
+      {
+       "key": "192.0.2.6"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "mapped and IPv6 entries",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": null,
+    "block": [
+     {
+      "ip": "::ffff:192.0.2.1"
+     },
+     {
+      "ip": "2001:db8::7/64"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "block",
+     "keys": [
+      {
+       "key": "192.0.2.1"
+      },
+      {
+       "key": "2001:db8::/64"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "one prefix with the same ports twice",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.0/24",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 443
+       }
+      ]
+     },
+     {
+      "ip": "10.0.0.9/24",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 443
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "allow",
+     "keys": [
+      {
+       "key": "10.0.0.0/24",
+       "ports": [
+        {
+         "proto": "tcp",
+         "from": 443,
+         "to": 443
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "one prefix with different ports",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.0/24",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 443
+       }
+      ]
+     },
+     {
+      "ip": "10.0.0.9/24",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "error": "invalid allowlist ports: 10.0.0.0/24 is named by two allowlist entries with different ports"
+  }
+ },
+ {
+  "name": "ports on every address",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "0.0.0.0/0",
+      "ports": [
+       {
+        "proto": "tcp",
+        "from": 22
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "error": "0.0.0.0/0 and ::/0 cannot be scoped to ports; use a port rule to open a port to every source"
+  }
+ },
+ {
+  "name": "unknown protocol",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.1",
+      "ports": [
+       {
+        "proto": "icmp",
+        "from": 1
+       }
+      ]
+     }
+    ],
+    "block": null,
+    "egress": null
+   }
+  },
+  "expected": {
+   "error": "10.0.0.1: invalid allowlist ports: protocol must be tcp, udp or any (got \"icmp\")"
+  }
+ },
+ {
+  "name": "one bad entry writes nothing",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": null
+   },
+   "desired": {
+    "allow": [
+     {
+      "ip": "10.0.0.1"
+     }
+    ],
+    "block": [
+     {
+      "ip": "bad"
+     }
+    ],
+    "egress": null
+   }
+  },
+  "expected": {
+   "error": "invalid IP list entry: invalid address \"bad\""
+  }
+ },
+ {
+  "name": "egress addresses and prefixes",
+  "input": {
+   "now": "2026-01-01T00:00:00Z",
+   "live": {
+    "allow": null,
+    "block": null,
+    "egress": [
+     {
+      "ip": "10.9.0.0/16"
+     }
+    ]
+   },
+   "desired": {
+    "allow": null,
+    "block": null,
+    "egress": [
+     {
+      "ip": "0.0.0.0/0"
+     },
+     {
+      "ip": "203.0.113.5"
+     },
+     {
+      "ip": "198.51.100.0/24"
+     },
+     {
+      "ip": "2001:db8::/32"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "groups": [
+    {
+     "op": "put",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "0.0.0.0/0"
+      },
+      {
+       "key": "198.51.100.0/24"
+      },
+      {
+       "key": "2001:db8::/32"
+      },
+      {
+       "key": "203.0.113.5"
+      }
+     ]
+    },
+    {
+     "op": "del",
+     "list": "egress",
+     "keys": [
+      {
+       "key": "10.9.0.0/16"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

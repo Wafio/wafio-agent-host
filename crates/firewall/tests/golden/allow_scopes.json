@@ -1,0 +1,533 @@
+[
+ {
+  "name": "no ports allows everything",
+  "input": [],
+  "expected": {
+   "normalized": [],
+   "key": "",
+   "flags": 1,
+   "scopes": []
+  }
+ },
+ {
+  "name": "one port",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 22
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 22,
+     "to": 22
+    }
+   ],
+   "key": "22/tcp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 22,
+     "hi": 22,
+     "proto": 6
+    }
+   ]
+  }
+ },
+ {
+  "name": "adjacent ranges merge",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 81,
+    "to": 90
+   },
+   {
+    "proto": "tcp",
+    "from": 80,
+    "to": 80
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 80,
+     "to": 90
+    }
+   ],
+   "key": "80-90/tcp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 80,
+     "hi": 90,
+     "proto": 6
+    }
+   ]
+  }
+ },
+ {
+  "name": "overlapping ranges merge",
+  "input": [
+   {
+    "proto": "udp",
+    "from": 10,
+    "to": 30
+   },
+   {
+    "proto": "udp",
+    "from": 20,
+    "to": 25
+   },
+   {
+    "proto": "udp",
+    "from": 29,
+    "to": 40
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "udp",
+     "from": 10,
+     "to": 40
+    }
+   ],
+   "key": "10-40/udp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 10,
+     "hi": 40,
+     "proto": 17
+    }
+   ]
+  }
+ },
+ {
+  "name": "protocols stay apart",
+  "input": [
+   {
+    "proto": "udp",
+    "from": 53
+   },
+   {
+    "proto": "tcp",
+    "from": 53
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 53,
+     "to": 53
+    },
+    {
+     "proto": "udp",
+     "from": 53,
+     "to": 53
+    }
+   ],
+   "key": "53/tcp,53/udp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 53,
+     "hi": 53,
+     "proto": 6
+    },
+    {
+     "lo": 53,
+     "hi": 53,
+     "proto": 17
+    }
+   ]
+  }
+ },
+ {
+  "name": "any swallows ranges inside it",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 80,
+    "to": 85
+   },
+   {
+    "proto": "any",
+    "from": 70,
+    "to": 90
+   },
+   {
+    "proto": "udp",
+    "from": 90
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "any",
+     "from": 70,
+     "to": 90
+    }
+   ],
+   "key": "70-90/any",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 70,
+     "hi": 90,
+     "proto": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "a wider range than any stays",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 60,
+    "to": 100
+   },
+   {
+    "proto": "any",
+    "from": 70,
+    "to": 90
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 60,
+     "to": 100
+    },
+    {
+     "proto": "any",
+     "from": 70,
+     "to": 90
+    }
+   ],
+   "key": "60-100/tcp,70-90/any",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 60,
+     "hi": 100,
+     "proto": 6
+    },
+    {
+     "lo": 70,
+     "hi": 90,
+     "proto": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "sorted by port then protocol",
+  "input": [
+   {
+    "proto": "udp",
+    "from": 9000
+   },
+   {
+    "proto": " Any ",
+    "from": 443
+   },
+   {
+    "proto": "TCP",
+    "from": 22
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 22,
+     "to": 22
+    },
+    {
+     "proto": "any",
+     "from": 443,
+     "to": 443
+    },
+    {
+     "proto": "udp",
+     "from": 9000,
+     "to": 9000
+    }
+   ],
+   "key": "22/tcp,443/any,9000/udp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 22,
+     "hi": 22,
+     "proto": 6
+    },
+    {
+     "lo": 443,
+     "hi": 443,
+     "proto": 0
+    },
+    {
+     "lo": 9000,
+     "hi": 9000,
+     "proto": 17
+    }
+   ]
+  }
+ },
+ {
+  "name": "highest port",
+  "input": [
+   {
+    "proto": "any",
+    "from": 1,
+    "to": 65535
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "any",
+     "from": 1,
+     "to": 65535
+    }
+   ],
+   "key": "1-65535/any",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 1,
+     "hi": 65535,
+     "proto": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "as many ranges as an entry holds",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 100
+   },
+   {
+    "proto": "tcp",
+    "from": 110
+   },
+   {
+    "proto": "tcp",
+    "from": 120
+   },
+   {
+    "proto": "tcp",
+    "from": 130
+   },
+   {
+    "proto": "tcp",
+    "from": 140
+   },
+   {
+    "proto": "tcp",
+    "from": 150
+   },
+   {
+    "proto": "tcp",
+    "from": 160
+   },
+   {
+    "proto": "tcp",
+    "from": 170
+   }
+  ],
+  "expected": {
+   "normalized": [
+    {
+     "proto": "tcp",
+     "from": 100,
+     "to": 100
+    },
+    {
+     "proto": "tcp",
+     "from": 110,
+     "to": 110
+    },
+    {
+     "proto": "tcp",
+     "from": 120,
+     "to": 120
+    },
+    {
+     "proto": "tcp",
+     "from": 130,
+     "to": 130
+    },
+    {
+     "proto": "tcp",
+     "from": 140,
+     "to": 140
+    },
+    {
+     "proto": "tcp",
+     "from": 150,
+     "to": 150
+    },
+    {
+     "proto": "tcp",
+     "from": 160,
+     "to": 160
+    },
+    {
+     "proto": "tcp",
+     "from": 170,
+     "to": 170
+    }
+   ],
+   "key": "100/tcp,110/tcp,120/tcp,130/tcp,140/tcp,150/tcp,160/tcp,170/tcp",
+   "flags": 0,
+   "scopes": [
+    {
+     "lo": 100,
+     "hi": 100,
+     "proto": 6
+    },
+    {
+     "lo": 110,
+     "hi": 110,
+     "proto": 6
+    },
+    {
+     "lo": 120,
+     "hi": 120,
+     "proto": 6
+    },
+    {
+     "lo": 130,
+     "hi": 130,
+     "proto": 6
+    },
+    {
+     "lo": 140,
+     "hi": 140,
+     "proto": 6
+    },
+    {
+     "lo": 150,
+     "hi": 150,
+     "proto": 6
+    },
+    {
+     "lo": 160,
+     "hi": 160,
+     "proto": 6
+    },
+    {
+     "lo": 170,
+     "hi": 170,
+     "proto": 6
+    }
+   ]
+  }
+ },
+ {
+  "name": "one range too many",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 100
+   },
+   {
+    "proto": "tcp",
+    "from": 110
+   },
+   {
+    "proto": "tcp",
+    "from": 120
+   },
+   {
+    "proto": "tcp",
+    "from": 130
+   },
+   {
+    "proto": "tcp",
+    "from": 140
+   },
+   {
+    "proto": "tcp",
+    "from": 150
+   },
+   {
+    "proto": "tcp",
+    "from": 160
+   },
+   {
+    "proto": "tcp",
+    "from": 170
+   },
+   {
+    "proto": "tcp",
+    "from": 180
+   }
+  ],
+  "expected": {
+   "error": "an allowlist entry holds at most 8 port ranges (9 after merging)"
+  }
+ },
+ {
+  "name": "unknown protocol",
+  "input": [
+   {
+    "proto": "sctp",
+    "from": 22
+   }
+  ],
+  "expected": {
+   "error": "invalid allowlist ports: protocol must be tcp, udp or any (got \"sctp\")"
+  }
+ },
+ {
+  "name": "port zero",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 0
+   }
+  ],
+  "expected": {
+   "error": "invalid allowlist ports: ports must be 1-65535 (got 0-0)"
+  }
+ },
+ {
+  "name": "port too high",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 1,
+    "to": 65536
+   }
+  ],
+  "expected": {
+   "error": "invalid allowlist ports: ports must be 1-65535 (got 1-65536)"
+  }
+ },
+ {
+  "name": "range ending before it starts",
+  "input": [
+   {
+    "proto": "tcp",
+    "from": 90,
+    "to": 80
+   }
+  ],
+  "expected": {
+   "error": "invalid allowlist ports: range 90-80 ends before it starts"
+  }
+ }
+]

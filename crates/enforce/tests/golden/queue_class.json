@@ -1,0 +1,526 @@
+[
+ {
+  "name": "plain read",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/var/log/app.log",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "plain connect",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 4,
+    "event_name": "connect",
+    "category": "network",
+    "severity": 0,
+    "filename": "",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "medium severity",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 2,
+    "filename": "/var/log/app.log",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": false
+  }
+ },
+ {
+  "name": "high severity is urgent",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 3,
+    "filename": "/var/log/app.log",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": true
+  }
+ },
+ {
+  "name": "low severity",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 1,
+    "filename": "/var/log/app.log",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "alerted",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/var/log/app.log",
+    "flags": 0,
+    "action": 1,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": true
+  }
+ },
+ {
+  "name": "outcome update",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 4,
+    "event_name": "connect",
+    "category": "network",
+    "severity": 0,
+    "filename": "",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": true
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": true
+  }
+ },
+ {
+  "name": "process category",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 1,
+    "event_name": "execve",
+    "category": "process",
+    "severity": 0,
+    "filename": "",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": false
+  }
+ },
+ {
+  "name": "category holding security",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 4,
+    "event_name": "connect",
+    "category": "network,security",
+    "severity": 0,
+    "filename": "",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "significant",
+   "urgent": false
+  }
+ },
+ {
+  "name": "read of a credential file",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/shadow",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "name in upper case",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/SHADOW",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "name as a middle component of a read",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/srv/shadow/x",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "directory name keeps a read",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/cron.d/x",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "read of the account list",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/passwd",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "write of the account list",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/passwd",
+    "flags": 1,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "truncating open",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/hosts",
+    "flags": 512,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "write of an unlisted file",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/var/log/app.log",
+    "flags": 1,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "relative write",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "notes.txt",
+    "flags": 2,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "relative read",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "notes.txt",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "open without a path",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "",
+    "flags": 1,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "unlink of a listed name",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 9,
+    "event_name": "unlink",
+    "category": "file",
+    "severity": 0,
+    "filename": "/etc/shadow",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ },
+ {
+  "name": "policy file name",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/srv/app/secrets.yml,/srv/keys/",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/srv/app/secrets.yml",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "policy directory",
+  "input": {
+   "policies": [
+    {
+     "id": 1,
+     "name": "policy",
+     "description": "",
+     "enabled": true,
+     "event_types": null,
+     "min_severity": "",
+     "match_comm": "",
+     "match_comm_mode": "",
+     "match_filename": "/srv/app/secrets.yml,/srv/keys/",
+     "match_uid": null,
+     "match_dest_port": "",
+     "action": "alert",
+     "kernel_enforce": false,
+     "kernel_enforce_requested": false,
+     "auto_downgraded": false,
+     "enforcement_mode": "",
+     "created_at": "",
+     "updated_at": "",
+     "hit_count": 0
+    }
+   ],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/srv/keys/a/b",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "watched",
+   "urgent": false
+  }
+ },
+ {
+  "name": "the same file without the policy",
+  "input": {
+   "policies": [],
+   "event": {
+    "event_type": 3,
+    "event_name": "openat",
+    "category": "file",
+    "severity": 0,
+    "filename": "/srv/app/secrets.yml",
+    "flags": 0,
+    "action": 0,
+    "outcome_update": false
+   }
+  },
+  "expected": {
+   "class": "noise",
+   "urgent": false
+  }
+ }
+]
