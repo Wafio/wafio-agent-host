@@ -1,0 +1,24 @@
+[package]
+name = "wafio-host-enforce"
+description = "Matches trace policies and kills or denies what they name"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wafio-host-bpf.workspace = true
+wafio-host-model.workspace = true
+wafio-host-protect.workspace = true
+wafio-host-trace-rules.workspace = true
+
+[dev-dependencies]
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

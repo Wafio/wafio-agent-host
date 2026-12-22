@@ -1,0 +1,22 @@
+[package]
+name = "wafio-host-protect"
+description = "The set of processes that enforcement never kills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+wafio-host-bpf.workspace = true
+
+[dev-dependencies]
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

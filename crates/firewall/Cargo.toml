@@ -1,0 +1,25 @@
+[package]
+name = "wafio-host-firewall"
+description = "Applies the desired firewall state to the BPF maps and reads it back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+wafio-host-bpf.workspace = true
+wafio-host-geo.workspace = true
+wafio-host-model.workspace = true
+
+[dev-dependencies]
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

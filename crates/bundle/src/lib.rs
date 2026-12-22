@@ -1,0 +1,17 @@
+//! Applies a host bundle as one transaction over the firewall, the trace config and the policies.
+//!
+//! A failed part puts all three back. The last good firewall state survives a restart on disk.
+
+#![forbid(unsafe_code)]
+
+mod bundles;
+mod last_good;
+mod policy_source;
+mod relax;
+mod sections;
+mod targets;
+
+pub use bundles::{Bundles, RestoreOutcome};
+pub use last_good::{LastGood, LastGoodError, LastGoodPaths};
+pub use policy_source::{PolicyOrigin, PolicySource};
+pub use targets::{FirewallTarget, PolicyTarget, TargetError, TraceConfigTarget};

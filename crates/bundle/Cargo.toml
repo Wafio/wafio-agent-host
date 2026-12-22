@@ -1,0 +1,19 @@
+[package]
+name = "wafio-host-bundle"
+description = "Applies a host bundle as one transaction and keeps the last good firewall"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wafio-host-model.workspace = true
+
+[lints]
+workspace = true

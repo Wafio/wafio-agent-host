@@ -1,0 +1,28 @@
+[package]
+name = "wafio-host-trace"
+description = "The trace event pipeline from the kernel rings to the send queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+wafio-host-bpf.workspace = true
+wafio-host-enforce.workspace = true
+wafio-host-enrich.workspace = true
+wafio-host-model.workspace = true
+wafio-host-protect.workspace = true
+wafio-host-trace-rules.workspace = true
+
+[dev-dependencies]
+wafio-host-bpf = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true
