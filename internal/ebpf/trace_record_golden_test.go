@@ -41,6 +41,8 @@ type recordSpec struct {
 	length int // 0: the whole record
 	cwd    string
 	fds    map[uint32]string
+	// differs makes the event of the Rust agent from the one of this decoder.
+	differs func(*TraceEvent) (reason string)
 }
 
 type recordInput struct {
@@ -130,7 +132,12 @@ func (s recordSpec) decode(t *testing.T) golden.Case {
 		t.Fatal(err)
 	}
 	event.Timestamp = at.UTC().Format(time.RFC3339Nano)
-	return golden.Case{Name: s.name, Input: in, Expected: recordExpected{event.MonotonicNs, event}}
+	c := golden.Case{Name: s.name, Input: in, Expected: recordExpected{event.MonotonicNs, event}}
+	if s.differs != nil {
+		reason := s.differs(&event)
+		c.Differs = &golden.Difference{Reason: reason, Expected: recordExpected{event.MonotonicNs, event}}
+	}
+	return c
 }
 
 func checkRecords(t *testing.T, file string, specs []recordSpec) {

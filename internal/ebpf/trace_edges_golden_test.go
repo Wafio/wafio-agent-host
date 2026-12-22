@@ -21,6 +21,12 @@ func shapeRecords() []recordSpec {
 		s.name, s.length = name, n
 		return s
 	}
+	unknown := rec("unknown event type, severity and action", 99, severity(9), verdict(7, 0), file("/etc/shadow"))
+	unknown.differs = func(e *TraceEvent) string {
+		e.Severity, e.SeverityName = SevInfo, "info"
+		e.Action = ActionMonitor
+		return "it has no value for a severity or an action the objects do not define: info and monitor"
+	}
 	return []recordSpec{
 		length("empty record", -1),
 		length("one byte short of the oldest record", TraceEventSize-1),
@@ -28,7 +34,7 @@ func shapeRecords() []recordSpec {
 		length("identity flags cut in half", TraceEventSize+4),
 		length("whole record of a protected process", 0),
 		length("bytes after the record are ignored", TraceEventSizeWithIdentity+8),
-		rec("unknown event type, severity and action", 99, severity(9), verdict(7, 0), file("/etc/shadow")),
+		unknown,
 	}
 }
 

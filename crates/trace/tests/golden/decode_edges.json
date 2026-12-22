@@ -213,6 +213,35 @@
     "parent_comm": "sshd",
     "grandparent_comm": "systemd"
    }
+  },
+  "differs": {
+   "reason": "it has no value for a severity or an action the objects do not define: info and monitor",
+   "expected": {
+    "monotonic_ns": 5123456789,
+    "event": {
+     "event_id": "host-a:5123456789:4243:99",
+     "process_start_ns": "1234567890",
+     "activity_outcome": "attempt",
+     "timestamp": "2023-11-14T22:13:25.123456789Z",
+     "timestamp_ns": 1700000005123456789,
+     "cgroup_id": 7001,
+     "pid": 4242,
+     "tid": 4243,
+     "ppid": 1000,
+     "uid": 1000,
+     "gid": 1000,
+     "event_type": 99,
+     "event_name": "",
+     "category": "unknown",
+     "severity": 0,
+     "severity_name": "info",
+     "comm": "bash",
+     "action": 0,
+     "action_name": "monitor",
+     "parent_comm": "sshd",
+     "grandparent_comm": "systemd"
+    }
+   }
   }
  },
  {

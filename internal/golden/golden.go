@@ -18,6 +18,14 @@ type Case struct {
 	Name     string `json:"name"`
 	Input    any    `json:"input"`
 	Expected any    `json:"expected"`
+	// Differs is set where the Rust agent gives something else on purpose.
+	Differs *Difference `json:"differs,omitempty"`
+}
+
+// Difference is what the Rust agent gives instead of Expected.
+type Difference struct {
+	Reason   string `json:"reason"`
+	Expected any    `json:"expected"`
 }
 
 // Check compares cases with crates/<crate>/tests/golden/<file>.json, or writes that file with -update. The calling
