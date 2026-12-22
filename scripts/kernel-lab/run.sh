@@ -25,40 +25,7 @@ image=wafio-kernel-lab:1
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
 
-# fetch <name>: the newest generic kernel image of a release, from its own archive.
-fetch() {
-  local name=$1 base
-  case $name in
-    debian11) base=debian:11 ;;
-    ubuntu2204) base=ubuntu:22.04 ;;
-    debian12) base=debian:12-slim ;;
-    ubuntu2404) base=ubuntu:24.04 ;;
-    debian13) base=debian:13-slim ;;
-    *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
-  esac
-  [ -s "$cache/$name/vmlinuz" ] && return 0
-  mkdir -p "$cache/$name"
-  echo "kernel-lab: fetching the $name kernel" >&2
-  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
-    set -euo pipefail
-    export DEBIAN_FRONTEND=noninteractive
-    # Debian 11 left the main mirrors at the end of its LTS.
-    if [ "$NAME" = debian11 ]; then
-      printf "deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n" > /etc/apt/sources.list
-      rm -f /etc/apt/sources.list.d/*
-      apt-get -o Acquire::Check-Valid-Until=false update -q >/dev/null
-    else
-      apt-get update -q >/dev/null
-    fi
-    case $NAME in ubuntu*) meta=linux-image-generic ;; *) meta=linux-image-amd64 ;; esac
-    pkg=$(apt-cache depends "$meta" | awk "/Depends: linux-image-[0-9]/{print \$2; exit}")
-    [ -n "$pkg" ] || { echo "no kernel package behind $meta" >&2; exit 1; }
-    mkdir -p /tmp/dl && cd /tmp/dl && apt-get download "$pkg" >/dev/null 2>&1
-    dpkg-deb -f ./*.deb Package Version > /out/package.txt
-    dpkg-deb -x ./*.deb /tmp/x
-    cp /tmp/x/boot/vmlinuz-* /out/vmlinuz
-    chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
-}
+. "$lab/fetch.sh"
 
 cd "$root"
 echo "kernel-lab: building the objects and the test binary" >&2
