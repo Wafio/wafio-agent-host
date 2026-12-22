@@ -7,6 +7,7 @@
 mod country;
 mod db;
 pub mod fetch;
+mod names;
 
 pub use country::{CountryCode, InvalidCountryCode};
 pub use db::{CountryDb, GeoError};
