@@ -1,0 +1,12 @@
+[
+{"name":"nothing","prefixes":[],"expected":{"v4":[],"v6":[]}},
+{"name":"host bits are masked","prefixes":["10.1.2.3/8"],"expected":{"v4":["10.0.0.0/8"],"v6":[]}},
+{"name":"duplicates and nested prefixes go","prefixes":["10.0.0.0/8","10.0.0.0/8","10.1.0.0/16"],"expected":{"v4":["10.0.0.0/8"],"v6":[]}},
+{"name":"siblings become their parent","prefixes":["10.0.1.0/24","10.0.0.0/24"],"expected":{"v4":["10.0.0.0/23"],"v6":[]}},
+{"name":"a merge cascades","prefixes":["10.0.0.0/26","10.0.0.64/26","10.0.0.128/25"],"expected":{"v4":["10.0.0.0/24"],"v6":[]}},
+{"name":"neighbours that are not siblings stay","prefixes":["10.0.1.0/24","10.0.2.0/24"],"expected":{"v4":["10.0.1.0/24","10.0.2.0/24"],"v6":[]}},
+{"name":"two halves of everything","prefixes":["128.0.0.0/1","0.0.0.0/1"],"expected":{"v4":["0.0.0.0/0"],"v6":[]}},
+{"name":"families stay apart and sorted","prefixes":["2001:db8:1::/48","192.0.2.0/24","2001:db8::/48","10.0.0.0/8"],"expected":{"v4":["10.0.0.0/8","192.0.2.0/24"],"v6":["2001:db8::/47"]}},
+{"name":"mapped ipv4 counts as ipv4","prefixes":["::ffff:10.0.0.0/104","10.0.0.0/8"],"expected":{"v4":["10.0.0.0/8"],"v6":[]}},
+{"name":"a short mapped prefix is dropped","prefixes":["::ffff:0:0/95","2001:db8::/32"],"expected":{"v4":[],"v6":["2001:db8::/32"]}}
+]

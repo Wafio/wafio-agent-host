@@ -1,0 +1,7 @@
+[
+{"name":"empty list","entries":[],"capacity":0,"expected":{"count":0}},
+{"name":"duplicates count once","entries":["192.0.2.1","192.0.2.1/32","::ffff:192.0.2.1"],"capacity":1,"expected":{"count":1}},
+{"name":"a range counts its prefixes","entries":["10.0.0.1-10.0.0.4"],"capacity":3,"expected":{"count":3}},
+{"name":"one prefix too many","entries":["10.0.0.1-10.0.0.4"],"capacity":2,"expected":{"code":"IP_LIST_FULL","error":"IP list exceeds map capacity: more than 2 entries","count":0}},
+{"name":"an invalid entry wins over the count","entries":["192.0.2.1","nonsense"],"capacity":5,"expected":{"code":"INVALID_IP","error":"invalid IP list entry: invalid address \"nonsense\"","count":0}}
+]

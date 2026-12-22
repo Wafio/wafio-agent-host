@@ -1,0 +1,9 @@
+[
+{"name":"backoff_min_ms","expected":1000},
+{"name":"backoff_max_ms","expected":30000},
+{"name":"backoff_healthy_after_ms","expected":60000},
+{"name":"backoff_jitter","expected":0.2},
+{"name":"keepalive_time_ms","expected":30000},
+{"name":"keepalive_timeout_ms","expected":10000},
+{"name":"max_control_plane_endpoints","expected":16}
+]

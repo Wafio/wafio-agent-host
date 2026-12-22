@@ -1,0 +1,6 @@
+[
+{"name":"ipv4 network","ip":"192.0.2.77","mask_ones":24,"mask_bits":32,"expected":"192.0.2.0/24"},
+{"name":"ipv6 network","ip":"2001:db8::1","mask_ones":32,"mask_bits":128,"expected":"2001:db8::/32"},
+{"name":"mapped ipv4 network","ip":"::ffff:192.0.2.77","mask_ones":120,"mask_bits":128,"expected":"192.0.2.0/24"},
+{"name":"mapped network shorter than the mapping","ip":"::ffff:0:0","mask_ones":95,"mask_bits":128,"expected":""}
+]

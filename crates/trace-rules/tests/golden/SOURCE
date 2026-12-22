@@ -1,0 +1,14 @@
+# Copies of files that go test -update writes in the control plane's shared module.
+# Do not edit them here: change the Go test, run it and copy the files again.
+repo: Wafio/wafio-cp-backend
+version: shared/v0.5.0
+commit: 6269dad41e6eb26f782568d9882c066161c46ffb
+path: shared/testdata/hostagent/tracefilter
+file: classify.json 3b7cf89521f481ae53611a6f0a4550979dd9744b8105a3cbd0b3f2dc46d96dae
+file: correlation_messages.json e85854bb321e9b7c5add4600c3fe81878efe06d4a4c1dab0d627de5723c84aa7
+file: forward_filters.json 0a8dc878a5a8fda3704ad7216a1a404ac979d3df5d7c3f0c13e8081af86cb76d
+file: forward_messages.json fdd34b080e2f08784f97fe3ade9d9979007abdd338f3c825b371238b4a9c9da0
+file: kill_chains.json 5bf1c653b39168ff1436a4e4471ed68d61b28e97c74cdca93879d2e913b1eaf6
+file: new_host_events.json 2fdd5c83c579f8c5c664cd519c89afe24ec6a18d401636e5790f0b893302fc2b
+file: new_host_forward_filter.json 12315df3b43d6dd277dd3fae41b104d65cbb4b68f9e9948c3fc32815645d71c1
+file: tables.json b0f3268dadde18cb43e1eed90042330f89371738fa4461e1b97b15481ce9aafd

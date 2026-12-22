@@ -1,0 +1,6 @@
+[
+{"name":"doubles up to the limit","stream_lived_ms":[0,0,0,0,0,0,0],"expected_wait_ms":[1000,2000,4000,8000,16000,30000,30000]},
+{"name":"a healthy stream starts over","stream_lived_ms":[0,0,0,60000,0],"expected_wait_ms":[1000,2000,4000,1000,2000]},
+{"name":"a stream just short of healthy does not","stream_lived_ms":[0,0,59999],"expected_wait_ms":[1000,2000,4000]},
+{"name":"a healthy first stream","stream_lived_ms":[3600000,0],"expected_wait_ms":[1000,2000]}
+]
