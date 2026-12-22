@@ -1,0 +1,34 @@
+//! Loads the agent's BPF objects, attaches them, and gives typed access to their maps, rings and perf buffers.
+//!
+//! The API blocks. Unsafe code of the agent lives here only: the C layouts in [`abi`].
+
+pub mod abi;
+mod batch;
+mod error;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
+mod firewall_maps;
+mod firewall_program;
+mod loader;
+mod lsm_maps;
+mod map;
+mod netlink;
+mod probes;
+mod reader;
+mod sizing;
+mod trace_maps;
+mod trace_program;
+
+pub use error::{AttachError, DetachError, LoadError, MapError, ReadError, SizingError};
+pub use firewall_maps::FirewallMaps;
+pub use firewall_program::{
+    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, XdpMode,
+};
+pub use lsm_maps::LsmMaps;
+pub use map::{BoxMap, Map, PerCpu};
+pub use reader::{PerfReader, RingReader, Stop};
+pub use sizing::{HostMemory, MapScale, MapSizes, MemorySource, ScaleSource, SizedMap};
+pub use trace_maps::{EnforceMaps, ProtectMaps, RuntimeMaps, TraceMaps};
+pub use trace_program::{
+    DroppedProgram, KprobeTwins, LoadReport, TraceAttachReport, TraceLinks, TraceProgram,
+};
