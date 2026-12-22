@@ -1,0 +1,18 @@
+[package]
+name = "wafio-host-trace-rules"
+description = "Event classification, detection rules, forward filter and kill chains"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+wafio-host-model.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,145 @@
+//! Refuses a policy that would cut SSH or the link to the control plane when the dataplane enforces it as written.
+//!
+//! The control plane runs the same checks before it stores a state.
+
+#![allow(
+    unused_variables,
+    dead_code,
+    reason = "stub: remove with the first real body"
+)]
+
+use serde::{Serialize, Serializer};
+
+use super::{DesiredState, ListChange};
+use crate::Timestamp;
+
+/// What the check needs to know about the running host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostFacts {
+    /// Ports sshd listens on.
+    pub ssh_ports: Vec<u16>,
+    /// `false`: no listener was found and port 22 is assumed.
+    pub ssh_ports_known: bool,
+    /// Connection tracking runs now; a state with `config` decides it anew.
+    pub conntrack: bool,
+    pub features: FeatureSet,
+    /// 0 is the default port, 9090.
+    pub control_plane_port: u16,
+    /// A control plane is configured and none of its addresses is in the dataplane yet.
+    pub control_plane_unpinned: bool,
+    /// Entries that have expired by now do not count.
+    pub now: Timestamp,
+}
+
+/// What the loaded objects can enforce.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeatureSet {
+    /// Replies and the control plane pass before the broad denies.
+    pub lockout_exemptions: bool,
+    pub geo_allow: bool,
+    pub allowlist_ports: bool,
+    pub egress_ipv6: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GuardFinding {
+    pub code: GuardCode,
+    #[serde(rename = "message")]
+    pub detail: String,
+}
+
+/// Stable codes the dashboard keys on: the refusals first, then the warnings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GuardCode {
+    ConntrackRequired,
+    SshAllowRequired,
+    WildcardBlockNeedsAllowlist,
+    EgressBlockTooBroad,
+    PortPolicyInvalid,
+    DataplaneOutdated,
+    ControlPlaneUnpinned,
+    InvalidIp,
+    AllowlistNestingTooDeep,
+    AllowlistWildcardScoped,
+    AllowlistPortsTooMany,
+    InvalidPorts,
+    AllowlistPortsUnsupported,
+    BlocklistNestingTooDeep,
+    IpListFull,
+    IpListBatch,
+    GeoModeInvalid,
+    GeoCountryInvalid,
+    GeoAllowEmpty,
+    GeoAllowUnacknowledged,
+    GeoAllowUnsupported,
+    GeoAllowNoDataset,
+    GeoAllowNoRanges,
+    GeoRangesExceedCapacity,
+
+    EgressControlPlaneRuleMissing,
+    EgressDnsRuleMissing,
+    EgressWildcardBlock,
+    SshPortAssumed,
+    GeoAllowActive,
+    GeoAllowNoEscape,
+}
+
+impl GuardCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConntrackRequired => "CONNTRACK_REQUIRED",
+            Self::SshAllowRequired => "SSH_ALLOW_REQUIRED",
+            Self::WildcardBlockNeedsAllowlist => "WILDCARD_BLOCK_NEEDS_ALLOWLIST",
+            Self::EgressBlockTooBroad => "EGRESS_BLOCK_TOO_BROAD",
+            Self::PortPolicyInvalid => "PORT_POLICY_INVALID",
+            Self::DataplaneOutdated => "FIREWALL_DATAPLANE_OUTDATED",
+            Self::ControlPlaneUnpinned => "CONTROL_PLANE_UNPINNED",
+            Self::InvalidIp => "INVALID_IP",
+            Self::AllowlistNestingTooDeep => "ALLOWLIST_NESTING_TOO_DEEP",
+            Self::AllowlistWildcardScoped => "ALLOWLIST_WILDCARD_SCOPED",
+            Self::AllowlistPortsTooMany => "ALLOWLIST_PORTS_TOO_MANY",
+            Self::InvalidPorts => "INVALID_PORTS",
+            Self::AllowlistPortsUnsupported => "ALLOWLIST_PORTS_UNSUPPORTED",
+            Self::BlocklistNestingTooDeep => "BLOCKLIST_NESTING_TOO_DEEP",
+            Self::IpListFull => "IP_LIST_FULL",
+            Self::IpListBatch => "IP_LIST_BATCH",
+            Self::GeoModeInvalid => "GEO_MODE_INVALID",
+            Self::GeoCountryInvalid => "GEO_COUNTRY_INVALID",
+            Self::GeoAllowEmpty => "GEO_ALLOW_EMPTY",
+            Self::GeoAllowUnacknowledged => "GEO_ALLOW_UNACKNOWLEDGED",
+            Self::GeoAllowUnsupported => "GEO_ALLOW_UNSUPPORTED",
+            Self::GeoAllowNoDataset => "GEO_ALLOW_NO_DATASET",
+            Self::GeoAllowNoRanges => "GEO_ALLOW_NO_RANGES",
+            Self::GeoRangesExceedCapacity => "GEO_RANGES_EXCEED_CAPACITY",
+            Self::EgressControlPlaneRuleMissing => "EGRESS_CONTROL_PLANE_RULE_MISSING",
+            Self::EgressDnsRuleMissing => "EGRESS_DNS_RULE_MISSING",
+            Self::EgressWildcardBlock => "EGRESS_WILDCARD_BLOCK",
+            Self::SshPortAssumed => "SSH_PORT_ASSUMED",
+            Self::GeoAllowActive => "GEO_ALLOW_ACTIVE",
+            Self::GeoAllowNoEscape => "GEO_ALLOW_NO_ESCAPE",
+        }
+    }
+}
+
+impl Serialize for GuardCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// `Ok` holds the warnings about a state that is accepted, `Err` every reason to refuse it.
+pub fn check_lockout(
+    state: &DesiredState,
+    host: &HostFacts,
+) -> Result<Vec<GuardFinding>, Vec<GuardFinding>> {
+    todo!()
+}
+
+/// As [`check_lockout`] for the state on the host after one local change. `state` is the state before it.
+pub fn check_local_change(
+    change: &ListChange,
+    state: &DesiredState,
+    host: &HostFacts,
+) -> Result<Vec<GuardFinding>, GuardFinding> {
+    todo!()
+}
