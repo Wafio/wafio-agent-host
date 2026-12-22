@@ -1,11 +1,5 @@
 //! The part of an event that chain conditions read.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
-
 use std::{borrow::Cow, net::IpAddr};
 
 use wafio_host_model::{
@@ -32,6 +26,23 @@ pub struct ChainEvent<'a> {
 impl<'a> ChainEvent<'a> {
     /// The event as the kernel reported it, without classification.
     pub fn unclassified(event: &'a TraceEvent) -> Self {
-        todo!()
+        Self::new(event, event.severity, Cow::Borrowed(&event.filename))
+    }
+
+    pub(crate) fn new(event: &'a TraceEvent, severity: Severity, filename: Cow<'a, str>) -> Self {
+        Self {
+            name: event.name,
+            category: event.category,
+            severity,
+            comm: &event.comm,
+            parent_comm: &event.parent_comm,
+            filename,
+            address: event.address,
+            exe_verified: event.exe_verified,
+            pid: event.pid,
+            process_start_ns: event.process_start_ns,
+            cgroup_id: event.cgroup_id,
+            timestamp: event.timestamp,
+        }
     }
 }
