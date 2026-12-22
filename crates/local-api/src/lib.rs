@@ -3,9 +3,11 @@
 //! Every route but `/healthz` needs the token of this run, which only root and one group can read.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod error;
-mod firewall_routes;
+mod firewall_changes;
+mod firewall_reads;
 mod request;
 mod response;
 mod router;

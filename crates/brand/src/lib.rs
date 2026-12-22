@@ -4,6 +4,7 @@
 //! constant or a clap attribute.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 macro_rules! names {
     ($dollar:tt $($(#[$doc:meta])* $constant:ident $name:ident $value:literal;)*) => {

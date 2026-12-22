@@ -8,8 +8,9 @@ use wafio_host_trace_rules::StreamFilter;
 use crate::{BatchCounts, FastBatch, SlowBatch};
 
 pub trait TelemetrySource: Send + Sync {
-    /// Takes at most `limit` events of each kind from the send queues, with the forward report.
-    fn fill_fast(&self, batch: &mut FastBatch, limit: usize);
+    /// Takes at most `limit` events of each kind from the send queues, with the forward report. `metrics` adds the counters.
+    /// The stream decides when: every second, every 30 seconds while nobody watches, never in the last batch.
+    fn fill_fast(&self, batch: &mut FastBatch, limit: usize, metrics: bool);
     /// `snapshots` adds the connections, the bandwidth and the trace counters, which only a watched dashboard needs.
     fn fill_slow(&self, batch: &mut SlowBatch, snapshots: bool);
     /// Something waits that should not wait for the next tick.
@@ -25,11 +26,13 @@ pub trait TelemetrySource: Send + Sync {
 pub trait BundleSink: Send + Sync {
     fn apply(&self, command_id: &str, generation: i64, body: &[u8]) -> Result<(), Refusal>;
     fn kill_chains(&self, body: &[u8]);
-    /// Called with [`StreamFilter::Off`] when a stream opens, then for each filter it carries.
+    /// Called with [`StreamFilter::Off`] when a stream ends, and before the last batch of a stop, then for each filter a
+    /// stream carries.
     fn forward_filter(&self, filter: StreamFilter);
     /// The report about the policy in force, as JSON.
     fn policy_source(&self) -> Vec<u8>;
-    /// Returns the endpoints pinned, the only ones the stream may dial.
+    /// Returns the endpoints pinned; the stream dials only these. Empty input returns those pinned before; an empty result
+    /// means no pass-through, and the stream dials what the name resolves to.
     fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr>;
 }
 

@@ -9,7 +9,7 @@ use crate::{trace::TraceConfig, wire};
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DesiredState {
-    /// Absent resets the host to [`FullConfig::startup`].
+    /// Absent leaves the host's config as it is. The lockout check then counts connection tracking as off.
     pub config: Option<FullConfig>,
     pub blocklist: Option<Vec<BlocklistEntry>>,
     pub allowlist: Option<Vec<AllowlistEntry>>,

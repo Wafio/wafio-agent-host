@@ -64,3 +64,8 @@ impl Link {
 fn is_zero(count: &u64) -> bool {
     *count == 0
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Link>();
+};

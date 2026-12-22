@@ -19,6 +19,9 @@ pub enum ApplyError {
     /// No map was changed.
     #[error("{}", first_detail(.0))]
     Refused(Vec<GuardFinding>),
+    /// A value the maps cannot hold; no map was changed.
+    #[error("{0}")]
+    Invalid(String),
     /// Some maps may hold the new state: the caller restores its snapshot.
     #[error("{part}: {source}")]
     Map {
@@ -37,6 +40,9 @@ pub enum ApplyError {
 pub enum LocalError {
     #[error("{}", .0.detail)]
     Refused(GuardFinding),
+    /// A value the maps cannot hold; no map was changed.
+    #[error("{0}")]
+    Invalid(String),
     /// Would block an address of this host, or the loopback.
     #[error("{0}")]
     LocalAddress(String),
@@ -56,7 +62,7 @@ pub enum StopError {
 }
 
 impl ApplyError {
-    /// The code of the first refusal.
+    /// The code of the first refusal; [`Invalid`](Self::Invalid) has none.
     pub fn code(&self) -> Option<GuardCode> {
         match self {
             Self::Refused(findings) => findings.first().map(|finding| finding.code),

@@ -3,6 +3,7 @@
 //! A failed part puts all three back. The last good firewall state survives a restart on disk.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod bundles;
 mod last_good;

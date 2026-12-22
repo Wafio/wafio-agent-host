@@ -65,7 +65,9 @@ pub struct TraceStatus {
     pub priority_events_lost: u64,
     /// Held back on purpose, unlike `kernel_events_dropped`.
     pub kernel_events_shed: u64,
-    pub forward_filter: FilterState,
+    /// For the control plane; the local API leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_filter: Option<FilterState>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub forward_filter_digest: String,
     /// Events not sent because the control plane would discard them; not a loss.

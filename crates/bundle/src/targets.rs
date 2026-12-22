@@ -28,7 +28,7 @@ pub trait FirewallTarget: Send + Sync {
     fn snapshot(&self) -> Result<FirewallSnapshot, TargetError>;
     fn restore(&self, snapshot: FirewallSnapshot) -> Result<(), TargetError>;
     fn apply_state(&self, state: &DesiredState) -> Result<ApplyReport, TargetError>;
-    /// Returns the endpoints pinned.
+    /// Returns the endpoints pinned: none when the object lacks the map.
     fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Result<Vec<SocketAddr>, TargetError>;
 }
 

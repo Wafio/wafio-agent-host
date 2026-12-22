@@ -61,3 +61,8 @@ impl ProtectedSet {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<ProtectedSet>();
+};

@@ -5,7 +5,10 @@
     reason = "stub: remove with the first real body"
 )]
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use wafio_host_bpf::{FirewallMaps, FirewallProgram, MapError};
 use wafio_host_geo::CountryDb;
@@ -29,15 +32,16 @@ pub struct Firewall {
 }
 
 struct Inner {
-    /// `None` in tests, which drive the maps without a kernel.
-    program: Option<FirewallProgram>,
-    maps: FirewallMaps,
+    /// `None` once stopped, and in tests, which drive the maps without a kernel.
+    program: Mutex<Option<FirewallProgram>>,
+    maps: Mutex<FirewallMaps>,
     settings: Settings,
     geo: Option<CountryDb>,
 }
 
 impl Firewall {
-    /// Attaches the program, writes [`FullConfig::startup`] and starts the reader and the jobs, which need a tokio runtime.
+    /// Attaches the program, writes [`FullConfig::startup`] and starts the reader and the jobs, which need a tokio
+    /// runtime. Call from `spawn_blocking`, never from an async task.
     pub fn start(
         program: FirewallProgram,
         settings: Settings,
@@ -46,7 +50,20 @@ impl Firewall {
         todo!()
     }
 
-    /// Returns the endpoints pinned.
+    /// A firewall that is not attached and runs no job.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn from_maps(maps: FirewallMaps, settings: Settings, geo: Option<CountryDb>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                program: Mutex::new(None),
+                maps: Mutex::new(maps),
+                settings,
+                geo,
+            }),
+        }
+    }
+
+    /// Returns the endpoints pinned: none when the object lacks the map.
     pub fn pin_control_plane(
         &self,
         endpoints: &[SocketAddr],
@@ -143,8 +160,16 @@ impl Firewall {
         todo!()
     }
 
-    /// Detaches the programs. Other clones keep their reads until they drop.
+    /// Detaches the programs. Other clones keep their reads until they drop. Call from `spawn_blocking`, never from an
+    /// async task: it waits for the jobs with `Handle::current().block_on(..)`.
     pub fn stop(self, background: Background) -> Result<(), StopError> {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    const fn sent<T: Send>() {}
+    shared::<Firewall>();
+    sent::<Background>();
+};

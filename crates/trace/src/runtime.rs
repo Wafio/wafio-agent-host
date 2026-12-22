@@ -50,6 +50,18 @@ impl TraceRuntime {
         todo!()
     }
 
+    /// A pipeline without the kernel's rings: no thread runs and no event arrives.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn without_rings(
+        maps: RuntimeMaps,
+        enforcer: Enforcer,
+        protect: ProtectedSet,
+        containers: Containers,
+        settings: TraceSettings,
+    ) -> Self {
+        todo!()
+    }
+
     /// Takes events to send, oldest first. Those the stream's filter holds back do not count against `limit`.
     pub fn drain(&self, limit: usize, out: &mut Vec<QueuedEvent>) {
         todo!()
@@ -74,12 +86,14 @@ impl TraceRuntime {
         todo!()
     }
 
-    /// For the stream that is open now. An event queued under another filter is decided again at the drain.
+    /// Called with [`StreamFilter::Off`] when a stream ends, and before the last batch of a stop, then for each filter a
+    /// stream carries. An event queued under another filter is decided again at the drain.
     pub fn set_forward_filter(&self, filter: StreamFilter) {
         todo!()
     }
 
-    /// The hits since the last call.
+    /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the digest
+    /// and keeps the hits.
     pub fn take_forward_report(&self) -> ForwardReport {
         todo!()
     }
@@ -104,8 +118,16 @@ impl TraceRuntime {
         todo!()
     }
 
-    /// Ends the threads and detaches the programs. Other clones keep their reads until they drop.
+    /// Ends the threads and detaches the programs. Other clones keep their reads until they drop. Call from
+    /// `spawn_blocking`, never from an async task.
     pub fn stop(self, readers: Readers) -> Result<(), StopError> {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    const fn sent<T: Send>() {}
+    shared::<TraceRuntime>();
+    sent::<Readers>();
+};

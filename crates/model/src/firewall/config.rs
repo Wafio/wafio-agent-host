@@ -64,7 +64,7 @@ pub struct PortScanConfig {
 }
 
 impl FullConfig {
-    /// What a started agent runs until it has a policy, and what a desired state without `config` means: log, never drop.
+    /// What a started agent runs until it has a policy: log, never drop.
     pub fn startup() -> Self {
         Self {
             global: GlobalConfig {

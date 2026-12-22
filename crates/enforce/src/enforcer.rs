@@ -113,3 +113,8 @@ impl Enforcer {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Enforcer>();
+};

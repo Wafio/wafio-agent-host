@@ -1,6 +1,7 @@
 //! Matches runtime policies in the agent, tells the kernel which ones it enforces, and ends processes.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod chains;
 mod deferred;

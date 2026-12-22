@@ -1,6 +1,7 @@
 //! Generated types, client and server of the agent control protocol (`proto/agent/v1/agent_control.proto`).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod redact;
 

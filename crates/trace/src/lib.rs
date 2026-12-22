@@ -3,6 +3,7 @@
 //! A reader thread never waits for the network: a full queue drops events by class and counts them.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod chains;
 mod config;

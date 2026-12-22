@@ -1,6 +1,7 @@
 //! The host agent: the host firewall and runtime security of one Linux server.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod adapters;
 mod cli;

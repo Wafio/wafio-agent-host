@@ -3,6 +3,7 @@
 //! A process earns the protection by the file it runs, never by its name alone.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod background;
 mod defaults;

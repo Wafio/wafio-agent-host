@@ -20,8 +20,6 @@ pub struct HostFacts {
     pub ssh_ports: Vec<u16>,
     /// `false`: no listener was found and port 22 is assumed.
     pub ssh_ports_known: bool,
-    /// Connection tracking runs now; a state with `config` decides it anew.
-    pub conntrack: bool,
     pub features: FeatureSet,
     /// 0 is the default port, 9090.
     pub control_plane_port: u16,
@@ -135,7 +133,8 @@ pub fn check_lockout(
     todo!()
 }
 
-/// As [`check_lockout`] for the state on the host after one local change. `state` is the state before it.
+/// As [`check_lockout`] for the state on the host after one local change. `state` is the state before it, with the
+/// `config` the host runs now.
 pub fn check_local_change(
     change: &ListChange,
     state: &DesiredState,

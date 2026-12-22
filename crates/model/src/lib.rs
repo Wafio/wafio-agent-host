@@ -3,6 +3,7 @@
 //! No I/O, no threads, no clock: a check that depends on the time takes it as a value.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod firewall;
 pub mod ip;

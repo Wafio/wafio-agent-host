@@ -52,6 +52,8 @@ impl Bundles {
         }
     }
 
+    /// Parses and checks every section first. Then applies the firewall, whose refusal comes before any write, then the
+    /// trace config, then the policies.
     pub fn apply(&self, generation: i64, body: &[u8]) -> Result<ApplyReport, Refusal> {
         todo!()
     }
@@ -61,8 +63,10 @@ impl Bundles {
         todo!()
     }
 
-    /// Applies a relaxed state as it was saved, once the endpoints are pinned. Does nothing otherwise.
-    pub fn reapply_unrelaxed(&self) {
+    /// Pins through the firewall, keeps the endpoints for the next save, rewrites the saved record when they changed, then
+    /// applies a relaxed state as it was saved. An empty list changes nothing and returns the ones pinned before, and so
+    /// does a failed write. Returns none when the firewall does not run or its object lacks the map.
+    pub fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
         todo!()
     }
 
@@ -70,3 +74,8 @@ impl Bundles {
         todo!()
     }
 }
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Bundles>();
+};
