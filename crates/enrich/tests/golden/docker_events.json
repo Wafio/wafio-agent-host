@@ -1,0 +1,132 @@
+[
+ {
+  "name": "a start inspects and adds",
+  "input": {
+   "events": [
+    {
+     "action": "start",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+   ],
+   "responses": {
+    "/containers/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3/json": {
+     "status": 200,
+     "body": "{\"Name\":\"/job\",\"Config\":{\"Image\":\"alpine\",\"Labels\":{}},\"HostConfig\":{\"Privileged\":false},\"State\":{\"Pid\":0}}"
+    },
+    "/events": {
+     "status": 200,
+     "body": "{\"Action\":\"start\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n"
+    }
+   }
+  },
+  "expected": {
+   "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "image": "alpine",
+   "name": "job",
+   "privileged": false,
+   "k8s_pod": "",
+   "k8s_namespace": "",
+   "labels": {}
+  }
+ },
+ {
+  "name": "a die removes",
+  "input": {
+   "events": [
+    {
+     "action": "start",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    },
+    {
+     "action": "die",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+   ],
+   "responses": {
+    "/containers/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3/json": {
+     "status": 200,
+     "body": "{\"Name\":\"/job\",\"Config\":{\"Image\":\"alpine\",\"Labels\":{}},\"HostConfig\":{\"Privileged\":false},\"State\":{\"Pid\":0}}"
+    },
+    "/events": {
+     "status": 200,
+     "body": "{\"Action\":\"start\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n{\"Action\":\"die\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n"
+    }
+   }
+  },
+  "expected": null
+ },
+ {
+  "name": "other actions change nothing",
+  "input": {
+   "events": [
+    {
+     "action": "start",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    },
+    {
+     "action": "pause",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+   ],
+   "responses": {
+    "/containers/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3/json": {
+     "status": 200,
+     "body": "{\"Name\":\"/job\",\"Config\":{\"Image\":\"alpine\",\"Labels\":{}},\"HostConfig\":{\"Privileged\":false},\"State\":{\"Pid\":0}}"
+    },
+    "/events": {
+     "status": 200,
+     "body": "{\"Action\":\"start\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n{\"Action\":\"pause\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n"
+    }
+   }
+  },
+  "expected": {
+   "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "image": "alpine",
+   "name": "job",
+   "privileged": false,
+   "k8s_pod": "",
+   "k8s_namespace": "",
+   "labels": {}
+  }
+ },
+ {
+  "name": "a container already gone adds nothing",
+  "input": {
+   "events": [
+    {
+     "action": "start",
+     "id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+   ],
+   "responses": {
+    "/events": {
+     "status": 200,
+     "body": "{\"Action\":\"start\",\"Actor\":{\"ID\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\"}}\n"
+    }
+   }
+  },
+  "expected": null
+ },
+ {
+  "name": "an id shorter than twelve is ignored",
+  "input": {
+   "events": [
+    {
+     "action": "start",
+     "id": "c3c3"
+    }
+   ],
+   "responses": {
+    "/containers/c3c3/json": {
+     "status": 200,
+     "body": "{\"Name\":\"/job\",\"Config\":{\"Image\":\"alpine\",\"Labels\":{}},\"HostConfig\":{\"Privileged\":false},\"State\":{\"Pid\":0}}"
+    },
+    "/events": {
+     "status": 200,
+     "body": "{\"Action\":\"start\",\"Actor\":{\"ID\":\"c3c3\"}}\n"
+    }
+   }
+  },
+  "expected": null
+ }
+]

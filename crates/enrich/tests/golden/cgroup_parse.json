@@ -1,0 +1,32 @@
+[
+ {
+  "name": "unified hierarchy",
+  "input": "0::/system.slice/docker-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope\n",
+  "expected": "/system.slice/docker-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.scope"
+ },
+ {
+  "name": "hybrid lists v1 first",
+  "input": "12:pids:/docker/x\n1:name=systemd:/docker/x\n0::/docker/x\n",
+  "expected": "/docker/x"
+ },
+ {
+  "name": "removed cgroup",
+  "input": "0::/docker/x (deleted)\n",
+  "expected": ""
+ },
+ {
+  "name": "v1 only",
+  "input": "4:memory:/docker/x\n",
+  "expected": ""
+ },
+ {
+  "name": "not absolute",
+  "input": "0::docker/x\n",
+  "expected": ""
+ },
+ {
+  "name": "empty",
+  "input": "",
+  "expected": ""
+ }
+]
