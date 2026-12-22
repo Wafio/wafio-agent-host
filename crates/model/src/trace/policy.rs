@@ -1,18 +1,18 @@
 //! A runtime policy: which events it matches and what it does to their process.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+mod check;
+mod narrowing;
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use super::{Action, Severity};
 use crate::wire;
+
+pub use check::{PolicyError, check_policy};
+pub(super) use check::{check_event_types, check_min_severity};
+pub use narrowing::match_terms;
 
 /// How a term of `match_comm` compares with the process name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,10 +73,6 @@ pub struct EnforcementPolicy {
     pub hit_count: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
-#[error("{0}")]
-pub struct PolicyError(pub String);
-
 impl EnforcementPolicy {
     pub fn parsed_action(&self) -> Action {
         Action::from_policy_text(&self.action)
@@ -89,39 +85,70 @@ impl EnforcementPolicy {
 
     /// An empty mode is what policies older than the field meant: substring.
     pub fn comm_match(&self) -> CommMatch {
-        todo!()
+        match self.match_comm_mode.as_str() {
+            "exact" => CommMatch::Exact,
+            "word" => CommMatch::Word,
+            _ => CommMatch::Substring,
+        }
     }
 
+    /// The ports of `match_dest_port`. A term that is no port is left out, so a criterion can be set and name none.
     pub fn destination_ports(&self) -> Vec<u16> {
-        todo!()
+        self.match_dest_port
+            .split(',')
+            .filter_map(parse_port)
+            .collect()
     }
 
+    /// The address of `match_dest_ip`, an IPv4-mapped one as IPv4; `None` also for a text that is no such address.
     pub fn destination_ip(&self) -> Option<Ipv4Addr> {
-        todo!()
-    }
-
-    /// Whether a `match_` field selects some processes instead of nearly all of them.
-    pub fn narrows(&self) -> bool {
-        todo!()
-    }
-
-    /// Turns a kill that hits nearly every process, and that nobody confirmed, into an alert. `true` when it did.
-    pub fn downgrade_unacknowledged_kill(&mut self) -> bool {
-        todo!()
+        match self.match_dest_ip.trim().parse().ok()? {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(address) => address.to_ipv4_mapped(),
+        }
     }
 
     /// Sets the fields that say whether the kernel or the agent enforces the policy.
     pub fn resolve_enforcement_mode(&mut self) {
-        todo!()
+        self.kernel_enforce_requested = self.kernel_enforce;
+        // Older control planes send `block`, which the agent carries out as an alert.
+        if self.action.eq_ignore_ascii_case("block") {
+            self.action = Action::Alert.name().into();
+        }
+        // The kernel matches an event kind and a severity only, and it has no dry run.
+        self.auto_downgraded = self.kernel_enforce
+            && (self.parsed_action() == Action::Simulate || self.has_criteria());
+        self.kernel_enforce &= !self.auto_downgraded;
+        let mode = match (self.kernel_enforce, self.auto_downgraded) {
+            (true, _) => "kernel",
+            (false, true) => "downgraded",
+            (false, false) => "userspace",
+        };
+        self.enforcement_mode = mode.into();
+    }
+
+    fn has_criteria(&self) -> bool {
+        self.match_uid.is_some()
+            || [
+                &self.match_comm,
+                &self.match_filename,
+                &self.match_dest_port,
+                &self.match_dest_ip,
+            ]
+            .iter()
+            .any(|text| !text.is_empty())
     }
 }
 
-/// Refuses a value whose fallback would widen the policy.
-pub fn check_policy(policy: &EnforcementPolicy) -> Result<(), PolicyError> {
-    todo!()
+/// One term of `match_dest_port`.
+fn parse_port(term: &str) -> Option<u16> {
+    let term = term.trim();
+    // `parse` alone would take "+80".
+    if !term.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    term.parse().ok().filter(|port| *port != 0)
 }
 
-/// The terms of a comma-separated criterion, trimmed and in lower case.
-pub fn match_terms(list: &str) -> Vec<String> {
-    todo!()
-}
+#[cfg(test)]
+mod tests;

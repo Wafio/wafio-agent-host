@@ -1,14 +1,12 @@
 //! Which events the trace pipeline reports.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::{
+    kind::kind_named,
+    policy::{check_event_types, check_min_severity},
+};
 use crate::wire;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,11 +30,27 @@ pub struct TraceConfigError(pub String);
 
 impl TraceConfig {
     pub fn check(&self) -> Result<(), TraceConfigError> {
-        todo!()
+        if !self.filtered_pids.is_empty() {
+            return Err(TraceConfigError(
+                "filtered_pids config is unsupported; use explicit PID filter operations".into(),
+            ));
+        }
+        check_min_severity(&self.min_severity)
+            .and_then(|()| check_event_types(&self.event_types))
+            .map_err(|refused| TraceConfigError(refused.0))
     }
 
-    /// The bit of each enabled kind, by its id.
+    /// Bit `id - 1` for each enabled kind; every bit when no kind is named. An unknown name sets none.
     pub fn event_mask(&self) -> u32 {
-        todo!()
+        if self.event_types.is_empty() {
+            return u32::MAX;
+        }
+        self.event_types
+            .iter()
+            .filter_map(|name| kind_named(name))
+            .fold(0, |mask, kind| mask | 1 << (kind.id - 1))
     }
 }
+
+#[cfg(test)]
+mod tests;

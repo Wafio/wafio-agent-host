@@ -216,3 +216,10 @@ pub static EVENT_KINDS: [EventKind; 31] = [
 pub fn event_kind(id: u32) -> Option<&'static EventKind> {
     EVENT_KINDS.get(usize::try_from(id).ok()?.checked_sub(1)?)
 }
+
+/// By its name in any case, as policies and the trace config write it.
+pub(super) fn kind_named(name: &str) -> Option<&'static EventKind> {
+    EVENT_KINDS
+        .iter()
+        .find(|kind| name.eq_ignore_ascii_case(kind.name))
+}
