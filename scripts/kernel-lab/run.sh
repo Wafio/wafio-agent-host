@@ -30,7 +30,8 @@ kernels=("$@")
 
 # fetch <name>: the newest generic kernel image of a release, from its own
 # archive, with the modules the scenarios need (veth, TC before 6.6, address
-# translation, bridge, bond) and order.txt, which names them dependencies first.
+# translation, bridge, bond), can_raw for a second raw_sendmsg beside the kernel's,
+# and order.txt, which names them dependencies first.
 fetch() {
   local name=$1 base
   case $name in
@@ -42,7 +43,7 @@ fetch() {
     ubuntu2604) base=ubuntu:26.04 ;;
     *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && grep -qs bonding "$cache/$name/modules/order.txt" && return 0
+  [ -s "$cache/$name/vmlinuz" ] && grep -qs can-raw "$cache/$name/modules/order.txt" && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
   docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
@@ -70,7 +71,7 @@ fetch() {
     release=$(ls /tmp/x/lib/modules)
     depmod -b /tmp/x "$release"
     mkdir -p /out/modules
-    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy; do
+    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy can_raw; do
       modprobe -d /tmp/x -S "$release" --show-depends "$m"
     done > /tmp/depends
     awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
