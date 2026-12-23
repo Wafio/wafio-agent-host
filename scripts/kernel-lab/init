@@ -12,9 +12,15 @@ mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
 ip link set lo up
 ulimit -n 65536
+# clsact and BPF filters are modules; wafio_lab_kernel comes from the kernel command line.
+for m in $(cat "/modules/$wafio_lab_kernel/order.txt"); do
+  insmod "/modules/$wafio_lab_kernel/$m" || echo "LAB-INFO insmod $m failed"
+done
 echo "LAB-BEGIN kernel=$(uname -r) lsm=$(cat /sys/kernel/security/lsm 2>&1)"
 tests=$(cat /lab-tests)
 WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-kernel.test \
   -test.count=1 -test.v -test.timeout=10m -test.run "$tests" 2>&1 | grep -v '^=== '
+WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-lab.test --ignored --nocapture --test-threads=1 2>&1
+echo "LAB-RUST-EXIT $?"
 echo "LAB-END"
 poweroff -f
