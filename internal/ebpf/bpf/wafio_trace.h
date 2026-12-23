@@ -218,6 +218,9 @@ struct trace_open_ctl {
 #define TRACE_SHED_ALL_EIGHTHS   7
 #define TRACE_SHED_SHARE         0  /* trace_shed_stats index; no event type is 0 */
 #define TRACE_SHARE_PER_SEC      1024
+/* Addressed sends, sendto(2) apart, a process may export per second: a DNS or
+ * QUIC server names a destination in every reply. */
+#define TRACE_SENDMSG_PER_SEC    32
 /* openat, connect, accept, unlink, rename, bind, socket, listen, sendto,
  * connect_exit: categories file/network only (TestTraceNoiseTypesMatchIngest). */
 #define TRACE_NOISE_TYPES ((1u << 3) | (1u << 4) | (1u << 5) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 28) | (1u << 31))
@@ -327,6 +330,7 @@ struct wafio_event {
 #define TRACE_CALL_SETREGID     3
 #define TRACE_CALL_SETRESGID    4
 #define TRACE_CALL_DUP2         5
+#define TRACE_CALL_MMAP         6
 #define TRACE_CALL_PKEY         7   /* pkey_mprotect */
 #define TRACE_CALL_MOVE_MOUNT   8
 #define TRACE_CALL_CHOWN        9
@@ -337,8 +341,11 @@ struct wafio_event {
 #define TRACE_CALL_TKILL        14  /* flags = thread id */
 #define TRACE_CALL_SIGQUEUE     15  /* rt_sigqueueinfo, rt_tgsigqueueinfo */
 #define TRACE_CALL_PIDFD        16  /* pidfd_send_signal; flags = the pidfd */
+#define TRACE_CALL_SENDMSG      17  /* every addressed send but sendto(2) */
+#define TRACE_CALL_ACCEPT       18
 #define TRACE_CALL_LINK         19  /* rename event: old = the file, new = the link */
 #define TRACE_CALL_SYMLINK      20  /* rename event: old = the text of the link */
+#define TRACE_CALL_FASTOPEN     21  /* connect event of a send with MSG_FASTOPEN */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

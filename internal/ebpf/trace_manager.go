@@ -421,10 +421,11 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 		if err != nil {
 			if probe.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
 				// A legacy syscall this architecture/kernel does not have
-				// (open/creat/... on arm64, fchmodat2 before 6.6): nothing
-				// to trace, not a capture gap.
+				// (open/creat/... on arm64, fchmodat2 before 6.6) or a
+				// function it was built without: nothing to trace, not a
+				// capture gap.
 				tm.probesAbsent++
-				tm.log.Printf("tracepoint %s/%s absent on this kernel, skipping", probe.group, probe.name)
+				tm.log.Printf("%s/%s absent on this kernel, skipping", probe.group, probe.name)
 				continue
 			}
 			tm.probeFailures[probe.label()] = err.Error()

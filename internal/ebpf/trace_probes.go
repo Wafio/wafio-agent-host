@@ -8,6 +8,7 @@ type traceProbe struct {
 	group    string // tracepoint group (e.g. "syscalls" or "sched")
 	name     string // tracepoint name (e.g. "sys_enter_execve")
 	raw      bool   // use stable raw tracepoint args instead of formatted event record
+	kprobe   bool   // name is a kernel function, the program a kprobe on it
 	as       string // name in the status, when another program has the same tracepoint
 	// optional: added after the objects were last verifier-checked on a real
 	// kernel (legacy file syscalls). A kernel that rejects it drops only this
@@ -15,7 +16,8 @@ type traceProbe struct {
 	optional bool
 	// mayBeAbsent: the syscall is missing on some architectures or kernels
 	// (open/creat/unlink/rename/chmod on arm64, renameat on riscv,
-	// fchmodat2 before 6.6); a missing tracepoint is not a probe failure.
+	// fchmodat2 before 6.6), or the kernel function in some builds; a missing one is
+	// not a probe failure.
 	mayBeAbsent bool
 	// maintenance: the program emits no event and only keeps the protected set
 	// current, and an object of an earlier release may lack it. A program that is
@@ -115,6 +117,17 @@ var traceProbes = []traceProbe{
 	// Network
 	{funcName: "trace_sys_enter_connect", group: "syscalls", name: "sys_enter_connect"},
 	{funcName: "trace_sys_enter_accept4", group: "syscalls", name: "sys_enter_accept4"},
+	// accept, sendmsg, sendmmsg and a send with MSG_FASTOPEN in the protocols, where
+	// unix sockets and open connections do not pass. IPv6 may not be loaded.
+	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, optional: true},
+	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "udp_sendmsg", kprobe: true, optional: true},
+	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, optional: true},
+	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "ping_v4_sendmsg", kprobe: true, optional: true},
+	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "udpv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "rawv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "ping_v6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_ipv4_fastopen", group: "kprobe", name: "tcp_v4_connect", kprobe: true, optional: true},
+	{funcName: "trace_ipv6_fastopen", group: "kprobe", name: "tcp_v6_connect", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_bind", group: "syscalls", name: "sys_enter_bind"},
 	{funcName: "trace_sys_enter_socket", group: "syscalls", name: "sys_enter_socket"},
 	{funcName: "trace_sys_enter_listen", group: "syscalls", name: "sys_enter_listen"},
@@ -134,6 +147,7 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_move_mount", group: "syscalls", name: "sys_enter_move_mount", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_umount", group: "syscalls", name: "sys_enter_umount", kprobeTwin: true},
 	{funcName: "trace_sys_enter_mprotect", group: "syscalls", name: "sys_enter_mprotect"},
+	{funcName: "trace_sys_enter_mmap", group: "syscalls", name: "sys_enter_mmap", optional: true},
 	{funcName: "trace_sys_enter_pkey_mprotect", group: "syscalls", name: "sys_enter_pkey_mprotect", optional: true},
 	{funcName: "trace_sys_enter_memfd_create", group: "syscalls", name: "sys_enter_memfd_create", kprobeTwin: true},
 	{funcName: "trace_sys_enter_dup3", group: "syscalls", name: "sys_enter_dup3"},

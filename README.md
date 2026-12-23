@@ -452,8 +452,11 @@ for example `setuid(0) requested [setresuid]`:
 | `chmod` | `fchmod` | the file gains a set-ID, execute or world-write bit |
 | `chown` | `chown`, `lchown`, `fchown` | `fchown`: the owner changes |
 | `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that holds ID 0 nowhere takes it with its capability |
-| `mprotect` | `pkey_mprotect` | always |
+| `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
+| `accept4` | `accept` | the socket is a TCP one |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
+| `connect` | a send with `MSG_FASTOPEN` | always |
 | `mount` | `move_mount` | always |
 
 Enforcement policies, whatever their action, and kill chains match the calls in the

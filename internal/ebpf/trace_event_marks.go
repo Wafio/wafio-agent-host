@@ -43,10 +43,11 @@ const (
 
 // traceCallNames names the TRACE_CALL_* values.
 var traceCallNames = map[uint32]string{
-	1: "setreuid", 2: "setresuid", 3: "setregid", 4: "setresgid", 5: "dup2",
+	1: "setreuid", 2: "setresuid", 3: "setregid", 4: "setresgid", 5: "dup2", 6: "mmap",
 	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
 	13: "tgkill", 14: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
-	traceCallLink: "link", traceCallSymlink: "symlink",
+	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
+	21: "send with MSG_FASTOPEN",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }

@@ -18,12 +18,17 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint)/([\w/]+)"\)\s*\nint (\w+)\(`)
+	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint|kprobe)/([\w/]+)"\)\s*\nint (\w+)\(`)
 	inSource := map[string]string{} // func → group/name
 	for _, m := range sec.FindAllStringSubmatch(string(source), -1) {
 		tp := m[2]
-		if m[1] == "raw_tracepoint" {
+		switch {
+		case m[1] == "raw_tracepoint":
 			tp = "raw/" + tp
+		case m[1] == "kprobe" && strings.HasPrefix(m[3], "trace_ksys_"):
+			continue // a twin (TestKprobeTwinsMatchObjectSource)
+		case m[1] == "kprobe":
+			tp = "kprobe/" + tp
 		}
 		inSource[m[3]] = tp
 	}
@@ -36,6 +41,9 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			t.Errorf("two probes are %s in the status", p.label())
 		}
 		labels[p.label()] = true
+		if p.kprobe != (p.group == "kprobe") {
+			t.Errorf("probe %s: kprobe = %v in group %s", p.name, p.kprobe, p.group)
+		}
 		want := p.group + "/" + p.name
 		if p.raw {
 			want = "raw/" + p.name
@@ -45,10 +53,10 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			t.Errorf("probe %s: no program %s in wafio_trace.c", p.name, p.funcName)
 			continue
 		}
-		if got != want {
+		if got != want && !(p.kprobe && seen[p.funcName]) { // one program may serve several functions
 			t.Errorf("program %s is SEC %q, probe attaches it to %q", p.funcName, got, want)
 		}
-		if seen[p.funcName] {
+		if seen[p.funcName] && !p.kprobe {
 			t.Errorf("program %s listed twice", p.funcName)
 		}
 		seen[p.funcName] = true

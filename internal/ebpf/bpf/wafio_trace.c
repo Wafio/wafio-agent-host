@@ -575,6 +575,15 @@ struct {
     __uint(max_entries, 4096);
 } trace_rates SEC(".maps");
 
+/* tgid -> its addressed sends in the current second. Not in trace_rates: many
+ * short processes would push the users out of it. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key,   __u32);
+    __type(value, struct trace_rate);
+    __uint(max_entries, 1024);
+} trace_send_rates SEC(".maps");
+
 /* Plain loads and stores only. __sync_val_compare_and_swap and
  * __sync_lock_test_and_set compile to BPF cmpxchg/xchg at every -mcpu, which
  * the verifier accepts only from Linux 5.12; inlined into every program, they
@@ -945,15 +954,15 @@ static __always_inline void trace_shed_count(__u32 type)
         __sync_fetch_and_add(cnt, 1);
 }
 
-/* Whether source k of trace_rates sent more than limit events in the current second,
+/* Whether source k of a rate map sent more than limit events in the current second,
  * this one included. The counts are not exact: two CPUs can open a second at once. */
-static __always_inline int trace_rate_over(const struct trace_rate_key *k, __u64 limit)
+static __always_inline int trace_rate_over(void *rates, const void *k, __u64 limit)
 {
     __u64 now = bpf_ktime_get_ns();
-    struct trace_rate *r = bpf_map_lookup_elem(&trace_rates, k);
+    struct trace_rate *r = bpf_map_lookup_elem(rates, k);
     if (!r) {
         struct trace_rate first = { .since_ns = now, .events = 1 };
-        bpf_map_update_elem(&trace_rates, k, &first, BPF_ANY);
+        bpf_map_update_elem(rates, k, &first, BPF_ANY);
         return 0;
     }
     if (now - r->since_ns >= 1000000000ULL) {
@@ -977,7 +986,7 @@ static __always_inline int trace_ring_crowded(void *ring)
 static __always_inline int trace_share_used(const struct wafio_event *evt)
 {
     struct trace_rate_key k = { .cgroup_id = evt->cgroup_id, .uid = evt->uid };
-    return trace_rate_over(&k, TRACE_SHARE_PER_SEC);
+    return trace_rate_over(&trace_rates, &k, TRACE_SHARE_PER_SEC);
 }
 
 #define TRACE_ROUTE_DROP     0
@@ -2705,6 +2714,18 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
  *  NETWORK HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+static __always_inline void trace_set_addr(struct wafio_event *evt, const struct trace_sockaddr_in6 *a)
+{
+    evt->addr_family = a->sin6_family;
+    if (a->sin6_family == 2 /* AF_INET */) {
+        evt->port = trace_ntohs(a->sin6_port);
+        __builtin_memcpy(evt->addr, &((const struct trace_sockaddr_in *)a)->sin_addr, 4);
+    } else if (a->sin6_family == 10 /* AF_INET6 */) {
+        evt->port = trace_ntohs(a->sin6_port);
+        __builtin_memcpy(evt->addr, a->sin6_addr, 16);
+    }
+}
+
 /* The socket address at sa, into the event. An address that cannot be read marks
  * it TRACE_EVT_ARGS_UNREADABLE and leaves the family 0. */
 static __always_inline void trace_read_addr(struct wafio_event *evt, const void *sa)
@@ -2715,21 +2736,25 @@ static __always_inline void trace_read_addr(struct wafio_event *evt, const void 
         bad = bpf_probe_read_user(&a, sizeof(struct trace_sockaddr_in), sa);
     else if (a.sin6_family == 10)
         bad = bpf_probe_read_user(&a, TRACE_SOCKADDR_IN6_MIN, sa);
-    if (bad) {
+    if (bad)
         evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
-        return;
-    }
-    evt->addr_family = a.sin6_family;
-    if (a.sin6_family == 2 /* AF_INET */) {
-        evt->port = trace_ntohs(a.sin6_port);
-        __builtin_memcpy(evt->addr, &((const struct trace_sockaddr_in *)&a)->sin_addr, 4);
-    } else if (a.sin6_family == 10 /* AF_INET6 */) {
-        evt->port = trace_ntohs(a.sin6_port);
-        __builtin_memcpy(evt->addr, a.sin6_addr, 16);
-    }
+    else
+        trace_set_addr(evt, &a);
 }
 
 /* ── connect(): outbound connection ──────────────────────────────────────── */
+static __always_inline int trace_connect_submit(struct wafio_event *evt)
+{
+    /* DNS query → medium severity */
+    if (evt->port == 53)
+        evt->severity = SEV_MEDIUM;
+
+    bump_stat(TRACE_EVENT_CONNECT);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
 SEC("tracepoint/syscalls/sys_enter_connect")
 int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
 {
@@ -2747,20 +2772,11 @@ int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
 
     evt->detail = (__u32)ctx->args[0]; /* fd */
     trace_read_addr(evt, sa_ptr);
-
-    /* DNS query → medium severity */
-    if (evt->port == 53)
-        evt->severity = SEV_MEDIUM;
-
-    bump_stat(TRACE_EVENT_CONNECT);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_connect_submit(evt);
 }
 
 /* ── accept4(): inbound connection ───────────────────────────────────────── */
-SEC("tracepoint/syscalls/sys_enter_accept4")
-int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
+static __always_inline int trace_accept(__u32 fd, __u32 flags, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_ACCEPT, SEV_INFO))
         return 0;
@@ -2768,14 +2784,21 @@ int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
     struct wafio_event *evt = new_event(TRACE_EVENT_ACCEPT, SEV_INFO);
     if (!evt) return 0;
 
-    /* args[0]=fd, args[1]=addr, args[2]=addrlen, args[3]=flags */
-    evt->detail = (__u32)ctx->args[0]; /* listening fd */
-    evt->flags  = (__u32)ctx->args[3];
+    evt->detail = fd; /* listening fd */
+    evt->flags  = flags;
+    trace_mark_call(evt, call);
 
     bump_stat(TRACE_EVENT_ACCEPT);
     enforce_check(evt);
     submit_event(evt);
     return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_accept4")
+int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
+{
+    /* args[0]=fd, args[1]=addr, args[2]=addrlen, args[3]=flags */
+    return trace_accept(ctx->args[0], ctx->args[3], 0);
 }
 
 /* ── bind(): port binding ────────────────────────────────────────────────── */
@@ -2885,6 +2908,149 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
     submit_event(evt);
     return 0;
 }
+
+#if TRACE_KSYSCALL
+/* ── Sends, connects and accepts seen in the protocols ─────────────────────
+ * sendmsg and accept are the hottest calls of a server, most of them on unix
+ * sockets and open connections. Kprobes on the UDP, raw, ping and TCP functions
+ * cost those nothing, and see every message of a sendmmsg and what io_uring and
+ * 32-bit programs send, with the address the kernel uses. */
+#define TRACE_NR_ACCEPT   43
+#define TRACE_NR_SENDTO   44
+#define TRACE_NR_SENDMSG  46
+#define TRACE_NR_ACCEPT4  288
+#define TRACE_NR_SENDMMSG 307
+#define TRACE_PF_KTHREAD  0x00200000
+#define TRACE_NO_FD       ((__u32)-1)
+
+/* The running system call: its number, and its first argument when that is the
+ * socket. A kernel thread runs none. */
+struct trace_running {
+    __u64 nr;
+    __u32 fd;
+};
+
+static __always_inline int trace_running_call(struct trace_running *c)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    if (BPF_CORE_READ(task, flags) & TRACE_PF_KTHREAD)
+        return 0;
+    struct pt_regs *regs;
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
+        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
+        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
+                                  bpf_core_type_size(struct pt_regs));
+    c->nr = BPF_CORE_READ(regs, orig_ax);
+    c->fd = TRACE_NO_FD;
+    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
+        c->nr == TRACE_NR_SENDMMSG)
+        c->fd = (__u32)BPF_CORE_READ(regs, di);
+    return 1;
+}
+
+/* Whether the address of a protocol function is one it sends to itself: the IPv6
+ * functions pass an IPv4 one on to their IPv4 twin, which takes no family as IPv4. */
+static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const void *sa, __u16 family)
+{
+    bpf_probe_read_kernel(a, sizeof(*a), sa);
+    if (family == 2) {
+        a->sin6_family = 2;
+        return 1;
+    }
+    const __u32 *w = (const __u32 *)a->sin6_addr;
+    return a->sin6_family == 10 && (w[0] || w[1] || w[2] != 0xffff0000 /* ::ffff:0:0/96 */);
+}
+
+/* <protocol>_sendmsg(sk, msg, len). A send on a connected socket names no address
+ * and stops at one read. A DNS or QUIC server names one in every reply:
+ * TRACE_SENDMSG_PER_SEC of a process are recorded. */
+static __always_inline int trace_proto_send(struct pt_regs *ctx, __u16 family)
+{
+    struct msghdr *msg = (struct msghdr *)ctx->si;
+    const void *sa = BPF_CORE_READ(msg, msg_name);
+    if (!sa)
+        return 0;
+    struct trace_sockaddr_in6 to;
+    struct trace_running call;
+    if (!trace_own_addr(&to, sa, family) || !trace_running_call(&call) ||
+        call.nr == TRACE_NR_SENDTO /* trace_sys_enter_sendto has it */)
+        return 0;
+    __u32 tgid = bpf_get_current_pid_tgid() >> 32;
+    if (trace_rate_over(&trace_send_rates, &tgid, TRACE_SENDMSG_PER_SEC) ||
+        !should_trace(TRACE_EVENT_SENDTO, SEV_INFO))
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_SENDTO, SEV_INFO);
+    if (!evt) return 0;
+
+    evt->detail = call.fd;
+    evt->flags  = (__u32)ctx->dx; /* datagram length */
+    trace_mark_call(evt, TRACE_CALL_SENDMSG);
+    trace_set_addr(evt, &to);
+
+    bump_stat(TRACE_EVENT_SENDTO);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
+SEC("kprobe/udp_sendmsg")
+int trace_ipv4_sendmsg(struct pt_regs *ctx)
+{
+    return trace_proto_send(ctx, 2);
+}
+
+SEC("kprobe/udpv6_sendmsg")
+int trace_ipv6_sendmsg(struct pt_regs *ctx)
+{
+    return trace_proto_send(ctx, 10);
+}
+
+/* tcp_v4_connect and tcp_v6_connect(sk, address, length): connect() comes here too,
+ * a request in the socket tells a send with MSG_FASTOPEN. */
+static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
+{
+    struct tcp_sock *tp = (struct tcp_sock *)ctx->di;
+    if (!BPF_CORE_READ(tp, fastopen_req))
+        return 0;
+    struct trace_sockaddr_in6 to;
+    struct trace_running call;
+    if (!trace_own_addr(&to, (const void *)ctx->si, family) || !trace_running_call(&call) ||
+        !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
+    if (!evt) return 0;
+
+    evt->detail = call.fd;
+    trace_mark_call(evt, TRACE_CALL_FASTOPEN);
+    trace_set_addr(evt, &to);
+    return trace_connect_submit(evt);
+}
+
+SEC("kprobe/tcp_v4_connect")
+int trace_ipv4_fastopen(struct pt_regs *ctx)
+{
+    return trace_fastopen(ctx, 2);
+}
+
+SEC("kprobe/tcp_v6_connect")
+int trace_ipv6_fastopen(struct pt_regs *ctx)
+{
+    return trace_fastopen(ctx, 10);
+}
+
+/* The accept of a TCP listener; trace_sys_enter_accept4 has the other call. */
+SEC("kprobe/inet_csk_accept")
+int trace_inet_accept(struct pt_regs *ctx)
+{
+    struct trace_running call;
+    if (!trace_running_call(&call) || call.nr == TRACE_NR_ACCEPT4)
+        return 0;
+    return trace_accept(call.fd, 0, TRACE_CALL_ACCEPT);
+}
+#endif
 
 /* ── bpf(): BPF program/map manipulation ───────────────────────────────────
  *  A runtime-security product must see attackers loading their own BPF
@@ -3395,6 +3561,18 @@ int trace_sys_enter_pkey_mprotect(struct syscall_enter_ctx *ctx)
     if (((__u32)ctx->args[2] & 6) == 6) /* V8 keeps its code space so, behind a key */
         return trace_mprotect(ctx->args[0], ctx->args[1], ctx->args[2], SEV_MEDIUM, TRACE_CALL_PKEY);
     return trace_mprotect_exec(ctx->args[0], ctx->args[1], ctx->args[2], TRACE_CALL_PKEY);
+}
+
+/* mmap(): every process maps its libraries executable, so only memory that is
+ * writable and executable at once counts. Private anonymous memory of that kind is
+ * what JIT and regex compilers ask for. */
+SEC("tracepoint/syscalls/sys_enter_mmap")
+int trace_sys_enter_mmap(struct syscall_enter_ctx *ctx)
+{
+    if ((ctx->args[2] & 6) != 6)
+        return 0;
+    __u32 sev = (ctx->args[3] & 0x22) == 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */ ? SEV_LOW : SEV_MEDIUM;
+    return trace_mprotect(ctx->args[0], ctx->args[1], ctx->args[2], sev, TRACE_CALL_MMAP);
 }
 
 /* ── memfd_create(): anonymous memory-backed file creation ───────────────── */

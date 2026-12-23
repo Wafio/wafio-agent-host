@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 )
@@ -76,10 +76,30 @@ func TestKernelTraceCalls(t *testing.T) {
 		t.Cleanup(func() { _ = unix.Close(fd) })
 		return fd
 	}
-	listener := socket(unix.AF_INET, unix.SOCK_STREAM, 0)
-	if err := unix.Listen(listener, 1); err != nil {
+	sink := socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err := unix.Bind(sink, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		t.Fatal(err)
 	}
+	bound, err := unix.Getsockname(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := bound.(*unix.SockaddrInet4)
+	to6 := &unix.SockaddrInet6{Addr: [16]byte{15: 1}, Port: 9}
+	mapped := &unix.SockaddrInet6{Addr: [16]byte{10: 0xff, 11: 0xff, 12: 127, 15: 1}, Port: 9}
+	udp, udp6, raw := socket(unix.AF_INET, unix.SOCK_DGRAM, 0), socket(unix.AF_INET6, unix.SOCK_DGRAM, 0), socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_ICMP)
+	connected, listener, local := socket(unix.AF_INET, unix.SOCK_DGRAM, 0), socket(unix.AF_INET, unix.SOCK_STREAM, 0), socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err := errors.Join(unix.Connect(connected, to), unix.Listen(listener, 1),
+		unix.Bind(local, &unix.SockaddrUnix{Name: "@" + dir}), unix.Listen(local, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// The second message of a sendmmsg names an address, the first does not.
+	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
+	iov := unix.Iovec{Base: &payload[0], Len: 1}
+	messages := [2]struct {
+		hdr unix.Msghdr
+		len uint64
+	}{{hdr: unix.Msghdr{Iov: &iov, Iovlen: 1}}, {hdr: unix.Msghdr{Iov: &iov, Iovlen: 1, Name: (*byte)(unsafe.Pointer(&sa)), Namelen: unix.SizeofSockaddrInet4}}}
 	child := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
 	child.Env = append(os.Environ(), execHelperEnv+"=wait")
 	if _, err := child.StdinPipe(); err != nil { // the child waits for its end
@@ -174,8 +194,30 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "dup2 of a file", do: onStdin(t, fd), typ: TraceDup, call: 5, none: true},
 		{name: "dup2 of a listening socket", do: onStdin(t, listener), typ: TraceDup, call: 5, none: true},
 		{name: "dup2 by a protected process", do: protected(onStdin(t, tcp)), typ: TraceDup, call: 5, none: true},
+		{name: "mmap writable and executable", do: mapPage(unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON), typ: TraceMprotect, call: 6, sev: SevLow},
+		{name: "shared mmap writable and executable", do: mapPage(unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_SHARED|unix.MAP_ANON), typ: TraceMprotect, call: 6, sev: SevMedium},
+		{name: "mmap executable", do: mapPage(unix.PROT_READ|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON), typ: TraceMprotect, call: 6, none: true},
 		{name: "pkey_mprotect", do: sys(unix.SYS_PKEY_MPROTECT, 0, 4096, 7, ^uintptr(0)), typ: TraceMprotect, call: 7, sev: SevMedium},
 		{name: "move_mount", do: sys(unix.SYS_MOVE_MOUNT, ^uintptr(0), str("/no-such-mount"), uintptr(cwd), str("/mnt")), typ: TraceMount, call: 8, sev: SevMedium, path: "/no-such-mount", args: "/mnt"},
+
+		{name: "accept", do: sys(unix.SYS_ACCEPT, uintptr(listener)), typ: TraceAccept, call: 18},
+		{name: "accept4", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept},
+		{name: "accept4 is not an accept too", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept, call: 18, none: true},
+		{name: "accept on a unix socket", do: sys(unix.SYS_ACCEPT, uintptr(local)), typ: TraceAccept, call: 18, none: true},
+		{name: "sendmsg with an address", do: func() { _ = unix.Sendmsg(udp, []byte{1}, nil, to, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg on a connected socket", do: func() { _ = unix.Sendmsg(connected, []byte{1}, nil, nil, 0) }, typ: TraceSendto, call: 17, none: true},
+		{name: "write on a connected socket", do: func() { _, _ = unix.Write(connected, []byte{1}) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendmmsg with an address in its second message", do: sys(unix.SYS_SENDMMSG, uintptr(connected), uintptr(unsafe.Pointer(&messages[0])), 2, 0), typ: TraceSendto, call: 17},
+		{name: "sendmsg over IPv6", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, to6, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg to an IPv4 address on an IPv6 socket", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, mapped, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg on a raw socket", do: func() { _ = unix.Sendmsg(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendto", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto},
+		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
+		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
+		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
+		{name: "sendmsg that connects", do: func() {
+			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
+		}, typ: TraceConnect, call: 21},
 
 		{name: "relative open", do: in(sys(unix.SYS_OPENAT, uintptr(cwd), str("no-such-file"), 0)), typ: TraceOpen, path: dir + "/no-such-file"},
 		{name: "open of a 308 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(long), 0), typ: TraceOpen, path: long},
@@ -222,6 +264,21 @@ func TestKernelTraceCalls(t *testing.T) {
 		}
 	}()
 	<-done
+}
+
+// A kernel function that is missing, and one the kernel has but refuses to probe,
+// are not the same.
+func TestKernelAttachFunction(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("attaching a kprobe needs root")
+	}
+	prog := traceObjectCollection(t).Programs["trace_inet_accept"]
+	if _, err := attachFunction(traceProbe{name: "wafio_no_such_function"}, prog); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing function: %v", err)
+	}
+	if _, err := attachFunction(traceProbe{name: "do_syscall_64"}, prog); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused function: %v", err)
+	}
 }
 
 // A kernel rule acts on the call its event type stood for when it was made, and on
@@ -358,29 +415,6 @@ func attachedTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
 	return coll, events
 }
 
-// attachTraceProbes attaches every probe of the table that the kernel has, as the
-// manager does, until the test ends.
-func attachTraceProbes(t *testing.T, coll *cebpf.Collection) {
-	t.Helper()
-	for _, p := range traceProbes {
-		var l link.Link
-		var err error
-		if p.kprobeTwin && tracepointCopiesUser(p.group, p.name) {
-			l, err = link.Kprobe(syscallWrapperSymbol(runtime.GOARCH, p.syscall()), coll.Programs[p.kprobeFuncName()], nil)
-		} else {
-			l, err = attachProbe(p, coll.Programs[p.funcName])
-		}
-		if p.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
-			t.Logf("%s is not in this kernel", p.name)
-			continue
-		}
-		if err != nil {
-			t.Fatalf("%s not attached: %v", p.name, err)
-		}
-		t.Cleanup(func() { _ = l.Close() })
-	}
-}
-
 func setTraceCtl(t *testing.T, coll *cebpf.Collection, ctl traceOpenCtl) {
 	t.Helper()
 	if err := coll.Maps["trace_open_ctl"].Put(uint32(0), ctl); err != nil {
@@ -447,5 +481,13 @@ func onStdin(t *testing.T, fd int) func() {
 		_, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(fd), 0, 0)
 		_, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(saved), 0, 0)
 		_ = unix.Close(saved)
+	}
+}
+
+func mapPage(prot, flags int) func() {
+	return func() {
+		if p, err := unix.Mmap(-1, 0, 4096, prot, flags); err == nil {
+			_ = unix.Munmap(p)
+		}
 	}
 }
