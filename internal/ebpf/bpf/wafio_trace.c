@@ -3244,7 +3244,8 @@ int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
  * so two cases are recorded: id 0 for a process that holds it in none of the three
  * and has the capability to take it (sshd asks without one, to see that it is
  * refused; below the host's user namespace 0 is an ordinary user), and a new real
- * id. */
+ * id. Group 0 gives nothing to a program that runs as root already: sudo, doas and
+ * pkexec take it for their command. */
 #define TRACE_CAP_SETGID 6
 #define TRACE_CAP_SETUID 7
 static __always_inline int
@@ -3258,7 +3259,8 @@ trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
     bpf_core_read(&caps, sizeof(caps), &cred->cap_effective);
     __u64 needed = 1ULL << (type == TRACE_EVENT_SETUID ? TRACE_CAP_SETUID : TRACE_CAP_SETGID);
     __u32 sev;
-    if (root && old[0] && old[1] && old[2] && (caps & needed) && trace_in_host_ns())
+    if (root && old[0] && old[1] && old[2] && BPF_CORE_READ(cred, euid.val) && (caps & needed) &&
+        trace_in_host_ns())
         sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
     else if (want[0] != TRACE_ID_KEEP &&
              want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0]))

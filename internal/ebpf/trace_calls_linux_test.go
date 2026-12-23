@@ -286,10 +286,12 @@ func TestKernelTraceCalls(t *testing.T) {
 		}
 		for _, tc := range []tracedCall{
 			{name: "setresgid to a user", do: setGIDs, typ: TraceSetgid, call: 4, sev: SevLow},
-			{name: "setregid to root", do: sys(unix.SYS_SETREGID, 0, 0), typ: TraceSetgid, call: 3, sev: SevHigh},
+			{name: "effective group 0 of a root process", do: sys(unix.SYS_SETRESGID, keep, 0, keep), typ: TraceSetgid, call: 4, none: true},
+			{name: "group 0 of a root process", do: func() { setGIDs(); sys(unix.SYS_SETREGID, 0, 0)() }, typ: TraceSetgid, call: 3, sev: SevLow},
 			{name: "effective uid only", do: sys(unix.SYS_SETRESUID, keep, 1000, keep), typ: TraceSetuid, call: 2, none: true},
 			{name: "effective uid back", do: sys(unix.SYS_SETRESUID, keep, 0, keep), typ: TraceSetuid, call: 2, none: true},
 			{name: "setresuid to a user", do: func() { keepCaps(1); setUIDs() }, typ: TraceSetuid, call: 2, sev: SevLow},
+			{name: "setregid to root", do: func() { setGIDs(); sys(unix.SYS_SETREGID, 0, 0)() }, typ: TraceSetgid, call: 3, sev: SevHigh},
 			{name: "setreuid to root", do: sys(unix.SYS_SETREUID, keep, 0), typ: TraceSetuid, call: 1, sev: SevCritical},
 			{name: "setreuid of a root process", do: sys(unix.SYS_SETREUID, 0, 0), typ: TraceSetuid, call: 1, sev: SevLow},
 			{name: "setresuid to root", do: func() { setUIDs(); drainEvents(events); sys(unix.SYS_SETRESUID, 0, 0, 0)() }, typ: TraceSetuid, call: 2, sev: SevCritical},
