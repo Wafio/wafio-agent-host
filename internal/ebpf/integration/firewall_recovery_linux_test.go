@@ -196,6 +196,9 @@ func TestVMScenarioNativeXDPRefused(t *testing.T) {
 		t.Fatal("native mode set by hand started with an MTU the driver refuses")
 	}
 	t.Logf("native mode by hand: %v", err)
+	if !ebpf.LastingStartError(err) {
+		t.Fatal("a refused MTU is not counted as lasting")
+	}
 	if st := byHand.Status(); st.Running || st.XDPAttached || l.xdpProgram(l.name) != 0 {
 		t.Fatalf("after the refusal: %+v", st)
 	}
