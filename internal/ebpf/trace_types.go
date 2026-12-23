@@ -681,6 +681,10 @@ type TraceStatus struct {
 	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
 	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
 	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
+	// LSMUnsure: operations a Kill policy may have named, not denied because a
+	// condition could not be checked (a path over 255 bytes or 32 levels). The
+	// event of the operation is exported and the kill path decides on it.
+	LSMUnsure uint64 `json:"lsm_unsure"`
 	// Correlation enforcement: the kill chains the agent runs, the processes
 	// they killed and the last steps they armed since start.
 	CorrelationRules int    `json:"correlation_rules"`

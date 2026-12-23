@@ -133,8 +133,8 @@ in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
 exec, an open (including the creation of an `O_CREAT` open and a truncation),
 an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
-address, a `socket()` call, a module load or a `bpf()` call. The kill still
-follows. A policy goes into the kernel only when
+address or, over IPv4 and IPv6, to a port, a `socket()` call, a module load or a
+`bpf()` call. The kill still follows. A policy goes into the kernel only when
 the kernel can match it exactly: process names as whole names, absolute path
 prefixes, a user, one IPv4 address, up to 8 ports, and a minimum severity no
 higher than the lowest severity of the event. A policy on event types and
@@ -183,8 +183,10 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could
   but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
-  policies that deny in the kernel), `lsm_denied` (operations they denied) and
-  `lsm_denied_killed` (operations denied because SIGKILL was already pending).
+  policies that deny in the kernel), `lsm_denied` (operations they denied),
+  `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a
+  very long path: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 

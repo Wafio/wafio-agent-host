@@ -912,6 +912,9 @@ func (tm *TraceManager) Status() TraceStatus {
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
 	s.LSMState = tm.lsmState
 	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled, s.LSMDeniedArmed = tm.lsmStatus()
+	if l := tm.lsm.Load(); l != nil {
+		s.LSMUnsure = sumPerCPU(l.stats, lsmStatUnsure)
+	}
 	s.CorrelationRules = int(tm.correlationRules.Load())
 	s.CorrelationKills, s.CorrelationArms = tm.correlationKilled.Load(), tm.correlationArmed.Load()
 	s.LSMPolicies = len(s.LSMPolicyIDs)
