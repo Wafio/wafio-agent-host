@@ -137,7 +137,9 @@ count, beyond loopback when there is one. With no SSH listener at all, the port
 is 22. While only a systemd socket listens and no SSH daemon of root holds a
 port, 22 counts as well, with the warning `SSH_PORT_ASSUMED`.
 
-At start the agent restores the saved policy. If this check refuses it, but it
+At start the agent restores the saved policy. It looks the control plane up
+first, but goes on after 250 ms without an answer; an egress Deny All then
+allows DNS until the address is known. If this check refuses the policy, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 

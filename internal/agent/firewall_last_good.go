@@ -256,14 +256,25 @@ func policySourceJSON() string {
 // the endpoints are pinned.
 var restoredRelaxed atomic.Bool
 
+// restoreLookupWait is how long the restore of the saved policy waits for the
+// control-plane lookup before it goes on beside it: the host is open until the
+// policy is back, and a resolver may take seconds to give up.
+const restoreLookupWait = 250 * time.Millisecond
+
 // restoreLastGoodFirewall re-applies the stored state through the normal
 // bundle path (lockout guard, snapshot and rollback), without re-saving.
 // Called once at start, before the control-plane stream. The control-plane
-// endpoints come first: resolved now, while the dataplane
-// still has its open defaults, else seeded from the record; with neither,
-// an egress Deny All in the record is applied with DNS allowed until the
-// endpoints are pinned.
+// endpoints come first: resolved now, while the dataplane still has its open
+// defaults, else seeded from the record. An egress Deny All in the record is
+// applied with DNS allowed until the endpoints are pinned when there are none
+// yet, or while the lookup is still running.
 func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
+	restoreFirewall(func() []netip.AddrPort { return refreshControlPlaneEndpoints(ctx, serverAddr) }, applySavedState)
+}
+
+// restoreFirewall is restoreLastGoodFirewall with the lookup and the apply it
+// runs.
+func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage, int64) error) {
 	rec, path, err := loadLastGoodFirewall()
 	if err != nil {
 		log.Printf("[ebpf-grpc] last good firewall policy refused or unreadable: %v", err)
@@ -275,16 +286,25 @@ func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 	if eps := rec.endpoints(); len(eps) > 0 {
 		provenCPEndpoint.CompareAndSwap(nil, &eps[0])
 	}
-	pinned := refreshControlPlaneEndpoints(ctx, serverAddr)
+	looked := make(chan []netip.AddrPort, 1)
+	go func() { looked <- lookUp() }()
+	var pinned []netip.AddrPort
+	answered := false
+	select {
+	case pinned = <-looked:
+		answered = true
+	case <-time.After(restoreLookupWait):
+		log.Printf("[ebpf-grpc] control-plane lookup not answered in %s: restoring the saved policy beside it", restoreLookupWait)
+	}
 	if len(pinned) == 0 {
 		pinned = seedControlPlaneEndpoints(rec.endpoints())
 	}
 	state := rec.State
 	relaxed := false
-	if len(pinned) == 0 {
+	if len(pinned) == 0 || !answered {
 		state, relaxed = relaxEgressForDNS(rec.State)
 	}
-	if err := applySavedState(state, rec.Generation); err != nil {
+	if err := apply(state, rec.Generation); err != nil {
 		log.Printf("[ebpf-grpc] last good firewall policy (%s) not restored: %v", path, err)
 		setPolicySource(policySourceInfo{Source: "default"})
 		return
