@@ -5,10 +5,11 @@ package ebpf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
-	"net"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,7 @@ const (
 	mapAnomalyConfig    = "wafio_anomaly_config"
 	mapPortPolicy       = "wafio_port_policy"
 	mapPortPolicyConfig = "wafio_port_policy_config"
+	mapOtherProto       = "wafio_other_proto" // marker: the object applies OTHER_PROTO_*
 	mapEgressBlocklist  = "wafio_egress_blocklist"
 	mapEgressSubnetV4   = "wafio_egress_subnet_v4"
 	mapEgressSubnetV6   = "wafio_egress_subnet_v6"
@@ -54,6 +56,11 @@ type Manager struct {
 	perfLostSamples atomic.Uint64
 	decodeFailures  atomic.Uint64
 	mu              sync.RWMutex
+
+	// xdpUnfiltered: the families the loaded XDP object passes unfiltered.
+	xdpUnfiltered []string
+	// prune: where the metrics poller stands in each detection map.
+	prune [3]pruneState
 
 	xdpColl *ebpf.Collection
 	tcColl  *ebpf.Collection
@@ -75,6 +82,7 @@ type Manager struct {
 	rateStateMap       *ebpf.Map
 	synStateMap        *ebpf.Map
 	conntrackMap       *ebpf.Map
+	takenOver          *ebpf.Map // conntrackMap once TakeOverForwarded ran on it
 	geoipMap           *ebpf.Map
 	geoBlockedMap      *ebpf.Map
 	geoCIDR4Map        *ebpf.Map
@@ -123,6 +131,15 @@ type Manager struct {
 	startedAt time.Time
 	ifIndex   int
 	ifName    string
+	// xdpMode: the mode XDP is attached in; auto unless generic mode had to
+	// stand in for native mode.
+	xdpMode XDPAttachMode
+	// xdpLost: XDP was detached from the running firewall and is not back.
+	xdpLost bool
+	// downReason, nextRetry: why the firewall or a part of it is not in place
+	// and when it is tried again (SetDown).
+	downReason string
+	nextRetry  time.Time
 
 	events chan Event
 
@@ -215,26 +232,26 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("ebpf manager already running on %s", m.ifName)
 	}
 
-	iface, err := net.InterfaceByName(m.cfg.Interface)
+	iface, err := linkByName(m.cfg.Interface)
 	if err != nil {
-		return fmt.Errorf("interface %q: %w", m.cfg.Interface, err)
+		return err
 	}
 	m.ifIndex = iface.Index
 	m.ifName = iface.Name
 
-	if err := os.MkdirAll(m.cfg.PinPath, 0700); err != nil {
-		return fmt.Errorf("create pin path %s: %w", m.cfg.PinPath, err)
+	if err := m.makePinDir(); err != nil {
+		return err
 	}
 
 	if err := m.loadXDP(); err != nil {
 		m.cleanup()
-		return fmt.Errorf("load XDP: %w", err)
+		return fmt.Errorf("load XDP: %w", objectError{err})
 	}
 
 	// TC reuses the maps XDP created.
 	if err := m.loadTC(); err != nil {
 		m.cleanup()
-		return fmt.Errorf("load TC: %w", err)
+		return fmt.Errorf("load TC: %w", objectError{err})
 	}
 
 	if err := m.attachXDP(); err != nil {
@@ -266,6 +283,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.cancel = cancel
 	m.running = true
 	m.startedAt = time.Now()
+	m.downReason, m.nextRetry = "", time.Time{}
 
 	m.wg.Add(2)
 	go m.perfReaderLoop(bgCtx)
@@ -304,6 +322,14 @@ func (m *Manager) Stop() error {
 	m.cleanup()
 	m.log.Printf("eBPF stopped")
 	return nil
+}
+
+// SetDown records why the firewall, or a part of it, is not in place and when it
+// is tried again; Status reports both. An empty reason clears them.
+func (m *Manager) SetDown(reason string, nextTry time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.downReason, m.nextRetry = reason, nextTry
 }
 
 // IsRunning reports whether the manager is running.
@@ -374,17 +400,54 @@ func (m *Manager) loadXDP() error {
 
 	// Populate the tail-call PROG_ARRAY: entry dispatches to per-family
 	// sub-programs. Each gets its own verifier budget (kernel 5.15).
-	if progArray := coll.Maps["wafio_xdp_progs"]; progArray != nil {
-		if v4 := coll.Programs["wafio_xdp_v4"]; v4 != nil {
-			_ = progArray.Update(uint32(0), u32FromInt(v4.FD()), ebpf.UpdateAny)
-		}
-		if v6 := coll.Programs["wafio_xdp_v6"]; v6 != nil {
-			_ = progArray.Update(uint32(1), u32FromInt(v6.FD()), ebpf.UpdateAny)
-		}
-		m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
-	}
+	m.armXDPFamilies(coll)
 
 	return nil
+}
+
+// armXDPFamilies arms the dispatch array of coll and notes what it could not.
+func (m *Manager) armXDPFamilies(coll *ebpf.Collection) {
+	m.xdpUnfiltered = nil
+	progArray := coll.Maps["wafio_xdp_progs"]
+	if progArray == nil {
+		return
+	}
+	m.xdpUnfiltered = armXDPDispatch(func(slot uint32, name string) error {
+		prog := coll.Programs[name]
+		if prog == nil {
+			return errors.New("the object has no such program")
+		}
+		return progArray.Update(slot, u32FromInt(prog.FD()), ebpf.UpdateAny)
+	})
+	for _, w := range m.xdpUnfiltered {
+		m.log.Printf("ERROR: %s", w)
+	}
+	if len(m.xdpUnfiltered) == 0 {
+		m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
+	}
+}
+
+// RearmXDP tries again to arm an address family that could not be armed; the
+// agent calls it with every policy it applies.
+func (m *Manager) RearmXDP() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.xdpUnfiltered) > 0 && m.xdpColl != nil {
+		m.armXDPFamilies(m.xdpColl)
+	}
+}
+
+// armXDPDispatch fills both slots of the dispatch array with set. The entry
+// program passes a family whose slot is empty, so each one that cannot be set
+// is returned as a coverage warning. The attach goes ahead: the other family
+// and TC still filter, and no attach mode would fill the slot.
+func armXDPDispatch(set func(slot uint32, program string) error) (unfiltered []string) {
+	for slot, f := range []struct{ family, program string }{{"IPv4", "wafio_xdp_v4"}, {"IPv6", "wafio_xdp_v6"}} {
+		if err := set(u32FromInt(slot), f.program); err != nil {
+			unfiltered = append(unfiltered, fmt.Sprintf("XDP does not filter %s: %s is not armed (%v)", f.family, f.program, err))
+		}
+	}
+	return unfiltered
 }
 
 func (m *Manager) loadTC() error {
@@ -466,24 +529,50 @@ func (m *Manager) attachXDP() error {
 		opts.Flags = link.XDPOffloadMode
 	}
 
+	m.xdpMode = m.cfg.XDPMode
 	l, err := link.AttachXDP(opts)
-	if err != nil {
-		return fmt.Errorf("attach XDP to %s: %w", m.ifName, err)
+	// A driver with native XDP can refuse the program (MTU, queues, LRO) and
+	// the kernel does not fall back. A mode set by hand stays as it is.
+	if err != nil && m.cfg.XDPMode == XDPModeAuto {
+		opts.Flags = link.XDPGenericMode
+		if generic, genericErr := link.AttachXDP(opts); genericErr == nil {
+			m.log.Printf("XDP: %s refuses the program in native mode (%v); attached in generic (skb) mode", m.ifName, err)
+			l, err, m.xdpMode = generic, nil, XDPModeSKB
+		}
 	}
-	m.xdpLink = l
+	if err != nil {
+		if holder := xdpHolder(m.ifIndex); holder != "" {
+			return fmt.Errorf("attach XDP to %s: held by %s: %w", m.ifName, holder, err)
+		}
+		return fmt.Errorf("attach XDP to %s: %w", m.ifName, m.orReplaced(err))
+	}
+	m.xdpLink, m.xdpLost = l, false
 	return nil
 }
 
-func (m *Manager) attachTC() error {
-	for _, hook := range []struct {
-		name   string
-		attach ebpf.AttachType
-		parent uint32
-		link   *link.Link
-	}{
-		{"wafio_tc_ingress", ebpf.AttachTCXIngress, netlink.HANDLE_MIN_INGRESS, &m.tcIngressLink},
-		{"wafio_tc_egress", ebpf.AttachTCXEgress, netlink.HANDLE_MIN_EGRESS, &m.tcEgressLink},
-	} {
+type tcHook struct {
+	title  string
+	name   string
+	attach ebpf.AttachType
+	parent uint32
+	link   *link.Link
+}
+
+func (m *Manager) tcHooks() []tcHook {
+	return []tcHook{
+		{hookTCIngress, "wafio_tc_ingress", ebpf.AttachTCXIngress, netlink.HANDLE_MIN_INGRESS, &m.tcIngressLink},
+		{hookTCEgress, "wafio_tc_egress", ebpf.AttachTCXEgress, netlink.HANDLE_MIN_EGRESS, &m.tcEgressLink},
+	}
+}
+
+// attachTC attaches the TC programs that are not attached yet, but for the hooks
+// in skip.
+func (m *Manager) attachTC(skip ...string) error {
+	var errs []error
+	for _, hook := range m.tcHooks() {
+		if *hook.link != nil || m.legacyTC != nil && m.legacyTC.holds(hook.parent) || slices.Contains(skip, hook.title) {
+			continue
+		}
 		prog := m.tcColl.Programs[hook.name]
 		if prog == nil {
 			return fmt.Errorf("TC program %q missing", hook.name)
@@ -498,10 +587,10 @@ func (m *Manager) attachTC() error {
 			m.legacyTC = &legacyTCAttachment{ifIndex: m.ifIndex, logf: m.log.Printf}
 		}
 		if legacyErr := m.legacyTC.attach(hook.parent, prog); legacyErr != nil {
-			return fmt.Errorf("attach %s: TCX: %v; clsact: %w", hook.name, err, legacyErr)
+			errs = append(errs, fmt.Errorf("attach %s: TCX: %v; clsact: %w", hook.name, err, legacyErr))
 		}
 	}
-	return nil
+	return m.orReplaced(errors.Join(errs...))
 }
 
 func (m *Manager) writeDefaultConfig() error {
@@ -573,16 +662,12 @@ func (m *Manager) cleanup() {
 		m.xdpColl.Close()
 		m.xdpColl = nil
 	}
+	m.xdpUnfiltered, m.xdpLost = nil, false
 	if m.tcColl != nil {
 		m.tcColl.Close()
 		m.tcColl = nil
 	}
-
-	if m.cfg.PinPath != "" {
-		if err := os.RemoveAll(m.cfg.PinPath); err != nil {
-			m.log.Printf("WARN: remove pin path %s: %v", m.cfg.PinPath, err)
-		}
-	}
+	m.resetSamplesLocked()
 
 	m.configMap = nil
 	m.allow4Map = nil
@@ -618,6 +703,23 @@ func (m *Manager) cleanup() {
 	m.stateFullMap = nil
 	m.lockoutExemptions = false
 	m.cpPort = 0
+}
+
+// resetSamplesLocked drops what was read from the maps that are gone: the next
+// start counts from zero.
+func (m *Manager) resetSamplesLocked() {
+	m.perfReader = nil
+	m.prune = [3]pruneState{}
+	m.prevMetrics, m.prevMetricsAt = nil, time.Time{}
+	m.lastMetricsMu.Lock()
+	m.lastMetrics = nil
+	m.lastMetricsMu.Unlock()
+	m.capMu.Lock()
+	m.capSample, m.capAt = nil, time.Time{}
+	m.capMu.Unlock()
+	m.fullTrack.mu.Lock()
+	m.fullTrack.state = nil
+	m.fullTrack.mu.Unlock()
 }
 
 func ntohs(v uint16) uint16 {

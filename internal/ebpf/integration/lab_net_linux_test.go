@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,8 @@ const (
 type labNet struct {
 	t         *testing.T
 	hostIf    string
+	upperIf   string // the interface with the address: hostIf, or the one of labUpper
+	peerMAC   net.HardwareAddr
 	hostAddr  netip.Addr // the firewall's side
 	peerAddr  netip.Addr // the peer's interface address: the abuser
 	peerAddr2 netip.Addr // a second peer address: the legitimate client
@@ -57,6 +60,13 @@ type labNet struct {
 // kernel has no veth, and fails on any other error.
 func newLabNet(t *testing.T) *labNet {
 	t.Helper()
+	return newLabPair(t, "wl", 18)
+}
+
+// newLabPair is newLabNet with the prefix of the interface names and the second
+// byte of the addresses, for a scenario with two pairs.
+func newLabPair(t *testing.T, prefix string, block byte) *labNet {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Fatal("root required")
 	}
@@ -69,13 +79,14 @@ func newLabNet(t *testing.T) *labNet {
 	subnet := byte(os.Getpid()%200 + 20)
 	n := &labNet{
 		t:         t,
-		hostIf:    "wlh" + suffix,
-		hostAddr:  netip.AddrFrom4([4]byte{198, 18, subnet, 1}),
-		peerAddr:  netip.AddrFrom4([4]byte{198, 18, subnet, 2}),
-		peerAddr2: netip.AddrFrom4([4]byte{198, 18, subnet, 3}),
+		hostIf:    prefix + "h" + suffix,
+		hostAddr:  netip.AddrFrom4([4]byte{198, block, subnet, 1}),
+		peerAddr:  netip.AddrFrom4([4]byte{198, block, subnet, 2}),
+		peerAddr2: netip.AddrFrom4([4]byte{198, block, subnet, 3}),
 	}
+	n.upperIf = n.hostIf
 	n.cond = sync.NewCond(&n.mu)
-	peerIf := "wlp" + suffix
+	peerIf := prefix + "p" + suffix
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLabPeer$", "-test.timeout=3h")
 	cmd.Env = append(os.Environ(), labPeerEnv+"=1", labIfEnv+"="+peerIf,
 		labAddrEnv+"="+n.peerAddr.String()+"/24,"+n.peerAddr2.String()+"/24")
@@ -113,6 +124,7 @@ func newLabNet(t *testing.T) *labNet {
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.peerMAC = peer.Attrs().HardwareAddr
 	if err := netlink.LinkSetNsPid(peer, cmd.Process.Pid); err != nil {
 		t.Fatalf("move the peer end: %v", err)
 	}
@@ -216,8 +228,10 @@ func TestLabPeer(t *testing.T) {
 }
 
 type labPeer struct {
-	mu  sync.Mutex
-	out io.Writer
+	mu    sync.Mutex
+	out   io.Writer
+	held  net.Conn // hold
+	pulls []*labPull
 }
 
 func (p *labPeer) say(format string, args ...any) {
@@ -258,6 +272,8 @@ func (p *labPeer) run(t *testing.T) {
 	if lo, err := netlink.LinkByName("lo"); err == nil {
 		_ = netlink.LinkSetUp(lo)
 	}
+	// A new namespace can inherit forwarding, and the peer is no router.
+	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("0"), 0o644)
 	p.say("ready")
 	for {
 		line, err := in.ReadString('\n')
@@ -272,7 +288,11 @@ func (p *labPeer) run(t *testing.T) {
 		case "push":
 			go p.push(f[1])
 		case "pushnow":
-			p.pushNow()
+			p.pushNow([]byte("push\n"))
+		case "pushbytes":
+			p.pushNow(make([]byte, atoi(f[1])))
+		case "stream":
+			go p.stream(atoi(f[1]), atoi(f[2]))
 		case "legit":
 			go p.legit(f[1], atoi(f[2]), atoi(f[3]), f[4])
 		case "flood":
@@ -281,6 +301,39 @@ func (p *labPeer) run(t *testing.T) {
 			go p.abuse(f[1], f[2], f[3], atoi(f[4]), atoi(f[5]))
 		case "probe":
 			go p.probe(f[1], f[2])
+		case "ip":
+			p.ip(f[1], f[2], f[3])
+		case "addr":
+			p.did("addr", addAddr(link, f[1]))
+		case "route":
+			p.did("route", addRoute(link, f[1], f[2]))
+		case "flushneigh":
+			flushNeigh(link)
+			p.did("flushneigh", nil)
+		case "tail":
+			go p.tail(f[1])
+		case "dial":
+			p.say("dial %s", dialResult(f[1]))
+		case "halfclose":
+			p.say("halfclose %s", halfClose(f[1]))
+		case "hold":
+			p.hold(f[1], strings.Join(f[2:], ""))
+		case "holdread":
+			go p.holdRead(p.held, atoi(f[1]), atoi(f[2]))
+		case "holdwrite":
+			p.say("holdwrite %s", writeResult(p.held))
+		case "forget":
+			p.forget()
+		case "pour":
+			go p.pour(f[1])
+		case "pull":
+			p.pull(f[1], atoi(f[2]))
+		case "pulled":
+			p.pulled(atoi(f[1]))
+		case "letgo":
+			p.letGo()
+		case "reuse":
+			p.reuse(f[1], f[2])
 		case "quit":
 			return
 		}
@@ -321,12 +374,13 @@ func (p *labPeer) push(addr string) {
 	}
 }
 
-func (p *labPeer) pushNow() {
+func (p *labPeer) pushNow(data []byte) {
 	pushMu.Lock()
 	defer pushMu.Unlock()
 	sent := 0
 	for _, c := range pushConns {
-		if _, err := c.Write([]byte("push\n")); err == nil {
+		_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write(data); err == nil {
 			sent++
 		}
 	}
@@ -396,6 +450,30 @@ func (p *labPeer) abuse(kind, dst, src string, count, pps int) {
 	a := netip.MustParseAddr(src).As4()
 	sent := p.rawSend(kind, dst, count, pps, func(int) [4]byte { return a })
 	p.say("abuse sent=%d", sent)
+}
+
+// ip sends one IP packet of the protocol number with the hex payload.
+func (p *labPeer) ip(proto, dst, payload string) {
+	b, err := hex.DecodeString(payload)
+	if err != nil {
+		panic(err)
+	}
+	if err := sendIP(proto, dst, b); err != nil {
+		p.say("ip-error %v", err)
+		return
+	}
+	p.say("ip sent")
+}
+
+// sendIP sends one IP packet of the protocol number.
+func sendIP(proto, dst string, payload []byte) error {
+	c, err := net.Dial("ip4:"+proto, dst)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.Write(payload)
+	return err
 }
 
 // rawSend returns how many packets the kernel took.

@@ -2,30 +2,38 @@
 # Boot distribution kernels with BPF-LSM on (lsm=lockdown,yama,bpf) in QEMU and
 # run the kernel tests of internal/ebpf inside: the verifier, the LSM object and
 # the denial tests, which skip on a kernel without bpf in its LSM list (every
-# little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
-# object.
+# little-vm-helper image of ebpf-vm.yml), the open path test of the trace object
+# and the takeover of forwarded connections. Then the firewall scenarios of
+# internal/ebpf/integration that need real connections on a veth pair.
 #
-#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
+#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
-#   LAB_TESTS='^TestKernelLSMDenies$' scripts/kernel-lab/run.sh
+#   LAB_TESTS='^TestKernelLSMDenies$' LAB_SCENARIOS='^$' scripts/kernel-lab/run.sh
 #
 # Needs Linux, Docker, Go and /dev/kvm (without it QEMU runs in TCG, many times
 # slower). The kernels come from the distribution archives once and are kept in
 # LAB_CACHE (default ~/.cache/wafio-kernel-lab). Each VM gets 2 CPUs and 1.5 GB
-# under nice. Exit status: the number of kernels with a failed test or no end
-# marker. Console logs: build/kernel-lab/<kernel>.log.
+# under nice. Exit status: the number of kernels with a failed test, a test
+# without a result, no test at all or no end marker. Console logs:
+# build/kernel-lab/<kernel>.log.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
-image=wafio-kernel-lab:1
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface)$'}
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall)$'}
+image=wafio-kernel-lab:3
+mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy can_raw loop ext4'
 kernels=("$@")
-[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
+[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
-# fetch <name>: the newest generic kernel image of a release, from its own archive.
+# fetch <name>: the newest generic kernel image of a release, from its own
+# archive, with the modules the scenarios need (veth, TC before 6.6, address
+# translation, bridge, bond), can_raw for a second raw_sendmsg beside the kernel's,
+# loop and ext4 for a file system with inode generations, and order.txt, which names
+# them dependencies first.
 fetch() {
   local name=$1 base
   case $name in
@@ -34,12 +42,13 @@ fetch() {
     debian12) base=debian:12-slim ;;
     ubuntu2404) base=ubuntu:24.04 ;;
     debian13) base=debian:13-slim ;;
-    *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
+    ubuntu2604) base=ubuntu:26.04 ;;
+    *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && return 0
+  [ -s "$cache/$name/vmlinuz" ] && [ "$(cat "$cache/$name/modules.txt" 2>/dev/null)" = "$mods" ] && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
-  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
+  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e MODS="$mods" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     # Debian 11 left the main mirrors at the end of its LTS.
@@ -55,15 +64,37 @@ fetch() {
     [ -n "$pkg" ] || { echo "no kernel package behind $meta" >&2; exit 1; }
     mkdir -p /tmp/dl && cd /tmp/dl && apt-get download "$pkg" >/dev/null 2>&1
     dpkg-deb -f ./*.deb Package Version > /out/package.txt
-    dpkg-deb -x ./*.deb /tmp/x
+    # Ubuntu keeps the modules in a package of their own.
+    case $NAME in ubuntu*) apt-get download "${pkg/image/modules}" >/dev/null 2>&1 ;; esac
+    for deb in ./*.deb; do dpkg-deb -x "$deb" /tmp/x; done
     cp /tmp/x/boot/vmlinuz-* /out/vmlinuz
+    apt-get install -y -q --no-install-recommends kmod xz-utils zstd >/dev/null 2>&1
+    [ -d /tmp/x/lib ] || ln -s usr/lib /tmp/x/lib
+    release=$(ls /tmp/x/lib/modules)
+    depmod -b /tmp/x "$release"
+    mkdir -p /out/modules
+    for m in $MODS; do
+      modprobe -d /tmp/x -S "$release" --show-depends "$m"
+    done > /tmp/depends
+    awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
+      m=$(basename "$f" | sed "s/\.ko.*//").ko
+      case $f in
+        *.ko) cp "$f" "/out/modules/$m" ;;
+        *.xz) xz -dc "$f" > "/out/modules/$m" ;;
+        *.zst) zstd -dcq "$f" > "/out/modules/$m" ;;
+      esac
+      echo "$m"
+    done > /tmp/order
+    cp /tmp/order /out/modules/order.txt
+    printf %s "$MODS" > /out/modules.txt
     chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
 }
 
 cd "$root"
-echo "kernel-lab: building the objects and the test binary" >&2
+echo "kernel-lab: building the objects and the test binaries" >&2
 scripts/build-ebpf.sh >/dev/null
 CGO_ENABLED=0 go test -c -o build/ebpf-kernel.test ./internal/ebpf/
+CGO_ENABLED=0 go test -c -o build/ebpf-vm-scenarios.test ./internal/ebpf/integration/
 for k in "${kernels[@]}"; do fetch "$k"; done
 docker build -q -t "$image" "$lab" >/dev/null
 
@@ -72,15 +103,23 @@ work=$(mktemp -d "$out/initramfs.XXXXXX")
 trap 'rm -rf "$work" || true' EXIT
 mkdir -p "$work/root/objs"
 cp -r build/ebpf "$work/root/objs/ebpf"
-cp build/ebpf-kernel.test "$work/root/objs/"
+cp build/ebpf-kernel.test build/ebpf-vm-scenarios.test "$work/root/objs/"
+for k in "${kernels[@]}"; do
+  mkdir -p "$work/root/modules/$k"
+  cp "$cache/$k"/modules/* "$work/root/modules/$k/"
+done
 cp "$lab/init" "$work/root/init"
 printf '%s' "$tests" > "$work/root/lab-tests"
+printf '%s' "$scenarios" > "$work/root/lab-scenarios"
 docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   set -e
   r=/w/root
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
-  for a in sh mount uname ls cat echo poweroff mkdir grep ip true; do ln -s busybox $r/bin/$a; done
+  for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk; do ln -s busybox $r/bin/$a; done
+  cp /usr/sbin/nft /bin/sleep $r/bin/
+  cp -L --parents $(ldd /usr/sbin/nft /bin/sleep | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
+  mkdir $r/images; truncate -s 16M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal $r/images.ext4
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -95,10 +134,10 @@ for k in "${kernels[@]}"; do
     timeout 1200 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
       -display none -monitor none -serial stdio -no-reboot \
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
-      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf" > "$log" 2>&1 || true
+      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
-  grep -E '^(LAB-BEGIN|--- )' "$log" || true
-  if ! grep -q '^LAB-END' "$log" || grep -q '^--- FAIL' "$log"; then
+  grep -E '^(LAB-BEGIN|LAB-NO-RESULT|--- )' "$log" || true
+  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT|--- SKIP: TestVMScenario)' "$log"; then
     echo "   FAILED (see $log)"
     failed=$((failed + 1))
   fi

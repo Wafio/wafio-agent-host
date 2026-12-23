@@ -4,9 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // Local-API firewall writes run the same lockout guard as the gRPC
@@ -52,11 +56,36 @@ type localFirewallChange struct {
 // live state fails closed: an unreadable state refuses the write rather than
 // skipping the check.
 func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) ([]FirewallWarning, error) {
+	// The IP jail blocks one address at a time, and often. Such a write asks
+	// nothing of the SSH port, so it keeps the cached listeners.
+	oneAddress := func(e IPEntry) bool {
+		_, err := netip.ParseAddr(strings.TrimSpace(e.IP))
+		return err == nil
+	}
+	if len(ch.blockAdd) == 0 || !all(ch.blockAdd, oneAddress) {
+		ForgetSSHPorts()
+	}
+	in, env, err := liveSafetyInput(r, ch)
+	if err != nil {
+		return nil, err
+	}
+	warnings, err := ValidateHostFirewall(in, env.Exemptions)
+	if err != nil {
+		return judgeRefusedSSH(r, in, env.Exemptions, err)
+	}
+	return warnings, nil
+}
+
+// liveSafetyInput is what the lockout guard judges for the live state with ch
+// applied.
+func liveSafetyInput(r firewallStateReader, ch localFirewallChange) (FirewallSafetyInput, HostFirewallEnv, error) {
+	var none FirewallSafetyInput
+	var env HostFirewallEnv
 	policy := ch.policy
 	if policy == nil {
 		live, err := r.GetPortPolicyConfig()
 		if err != nil {
-			return nil, err
+			return none, env, err
 		}
 		policy = live
 	}
@@ -64,18 +93,18 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	if cfg == nil {
 		live, err := r.GetFullConfig()
 		if err != nil {
-			return nil, err
+			return none, env, err
 		}
 		cfg = live
 	}
 	rules, err := r.ListPortPolicies(localPortPolicyScan)
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	rules = applyPortPolicyChange(rules, ch.upserts, ch.remove)
 	allow, err := r.ListAllowlist(localAllowlistScan)
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	now := time.Now()
 	// The allowlist lists one entry per prefix, with its ports:
@@ -98,7 +127,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 		for _, e := range ch.allowAdd {
 			keys, err := IPListKeys(e.IP)
 			if err != nil {
-				return nil, err
+				return none, env, err
 			}
 			for _, k := range keys {
 				gone[k] = true
@@ -117,7 +146,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	}
 	block, egress, err := r.LiveBlocks()
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	for _, e := range ch.blockAdd {
 		block = append(block, BlocklistEntry{IP: e.IP, ExpiresAt: ttlExpiry(e.TTLMs, now)})
@@ -125,7 +154,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	for _, e := range ch.egressAdd {
 		egress = append(egress, EgressBlocklistEntry{IP: e.IP, ExpiresAt: ttlExpiry(e.TTLMs, now)})
 	}
-	env := r.HostFirewallEnv()
+	env = r.HostFirewallEnv()
 	in := FirewallSafetyInput{
 		Config:               cfg,
 		PortPolicyConfig:     policy,
@@ -147,7 +176,311 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 		in.GeoAllowed = geo.Countries
 		in.GeoAllowAcknowledged = true
 	}
-	return ValidateHostFirewall(in, env.Exemptions)
+	return in, env, nil
+}
+
+// AcceptRefusedSSH is the last word on a policy that the lockout guard refused
+// with refusal (judgeRefusedSSH).
+func (m *Manager) AcceptRefusedSSH(in FirewallSafetyInput, exemptions bool, refusal error) ([]FirewallWarning, error) {
+	return judgeRefusedSSH(m, in, exemptions, refusal)
+}
+
+// judgeRefusedSSH judges a policy the guard refused against the policy in
+// force. The guard is there so that a change takes no SSH access away. When the
+// policy in force already opens none of in.SSHPorts, the change is accepted with
+// a warning:
+//   - if it keeps open another SSH port that is open now, as any one listed
+//     port satisfied the guard in v2.3.0;
+//   - without such a port, if it takes away nothing that lets SSH in, as far as
+//     the rules say (keepsSSH).
+//
+// Either way it brings no block wider than an operator's choice of addresses.
+// What cannot be decided stays refused: no SSH port found, or a policy in force
+// that does not drop by default.
+func judgeRefusedSSH(r firewallStateReader, in FirewallSafetyInput, exemptions bool, refusal error) ([]FirewallWarning, error) {
+	if !sshRefusal(refusal) || len(in.SSHPorts) == 0 {
+		return nil, refusal
+	}
+	inForce, env, err := liveSafetyInput(r, localFirewallChange{})
+	if err != nil || !enforcesIngressDeny(inForce) {
+		return nil, refusal
+	}
+	guarded := in.SSHPorts
+	if slices.ContainsFunc(guarded, func(p uint16) bool { return opensSSH(inForce, p) }) {
+		return nil, refusal
+	}
+	if addsWideBlock(inForce.Blocklist, in.Blocklist, inForce.Now) ||
+		addsWideBlock(partialEgress(inForce.EgressBlocklist), partialEgress(in.EgressBlocklist), inForce.Now) {
+		return nil, refusal
+	}
+	next := in
+	next.SSHPorts = nil
+	for _, p := range env.NamedSSHPorts {
+		if opensSSH(inForce, p) {
+			next.SSHPorts = append(next.SSHPorts, p)
+		}
+	}
+	if len(next.SSHPorts) == 0 {
+		if !keepsSSH(inForce, in, slices.Concat(guarded, env.NamedSSHPorts)) {
+			return nil, refusal
+		}
+		// Nothing that lets SSH in goes, so a named port or any port the
+		// policy opens satisfies the guard, and the rest of the policy is
+		// still checked.
+		next.SSHPorts = slices.Clone(env.NamedSSHPorts)
+		for _, rule := range in.PortPolicies {
+			if rule.Action == "allow" {
+				next.SSHPorts = append(next.SSHPorts, rule.Port)
+			}
+		}
+	}
+	warnings, err := ValidateHostFirewall(next, exemptions)
+	if err != nil {
+		return nil, refusal
+	}
+	code, _ := FirewallErrorCode(refusal)
+	ports := make([]string, len(guarded))
+	for i, p := range guarded {
+		ports[i] = fmt.Sprintf("%d/tcp", p)
+	}
+	return append(warnings, FirewallWarning{Code: code, Message: fmt.Sprintf(
+		"the policy does not open %s, where SSH listens, and the policy in force does not either, so it is applied; allow that port in the policy",
+		strings.Join(ports, " or "))}), nil
+}
+
+// enforcesIngressDeny reports whether the dataplane drops by default what no
+// rule of state lets in.
+func enforcesIngressDeny(state FirewallSafetyInput) bool {
+	c, p := state.Config, state.PortPolicyConfig
+	return c != nil && c.Global.Enabled && !c.Global.MonitorOnly && p != nil && p.Enabled && p.DefaultIngress == "deny"
+}
+
+// keepsSSH reports whether next lets in over SSH whoever was lets in, as far as
+// the rules say: the port rules for ports and the allowlist lose nothing, and
+// next brings no tighter geo allow mode.
+func keepsSSH(was, next FirewallSafetyInput, ports []uint16) bool {
+	now := was.Now
+	return keepsPortRules(was.PortPolicies, next.PortPolicies, ports, now) &&
+		keepsAllowlist(was.Allowlist, next.Allowlist, now) &&
+		!tightensGeoAllow(was, next)
+}
+
+// keepsPortRules: every live rule that lets one of ports in stays at least as
+// long, and no rule that drops one of them starts or lasts longer.
+func keepsPortRules(was, next []PortPolicyAPI, ports []uint16, now time.Time) bool {
+	// One rule per map slot, as the maps hold them: the last one wins.
+	slots := func(rules []PortPolicyAPI) map[portPolicyMapKey]PortPolicyAPI {
+		m := map[portPolicyMapKey]PortPolicyAPI{}
+		for _, p := range rules {
+			if k := portPolicyKey(p); k.direction != "egress" && slices.Contains(ports, p.Port) {
+				m[k] = p
+			}
+		}
+		return m
+	}
+	before, after := slots(was), slots(next)
+	for k, r := range before {
+		until, expiring, expired := hostpolicy.PortPolicyDeadline(r, now)
+		if r.Action == "drop" || expired {
+			continue
+		}
+		n, ok := after[k]
+		if !ok || n.Action == "drop" {
+			return false
+		}
+		if nUntil, nExpiring, _ := hostpolicy.PortPolicyDeadline(n, now); nExpiring && (!expiring || endsSooner(nUntil, until)) {
+			return false
+		}
+	}
+	for k, n := range after {
+		until, expiring, expired := hostpolicy.PortPolicyDeadline(n, now)
+		if n.Action != "drop" || expired {
+			continue
+		}
+		// A lapsed drop rule that is written again is a new one.
+		b, ok := before[k]
+		bUntil, bExpiring, bExpired := hostpolicy.PortPolicyDeadline(b, now)
+		if !ok || b.Action != "drop" || bExpired || bExpiring && (!expiring || endsSooner(bUntil, until)) {
+			return false
+		}
+	}
+	return true
+}
+
+// endsSooner allows for the rounding of a deadline written again.
+func endsSooner(next, was time.Time) bool { return next.Before(was.Add(-time.Minute)) }
+
+// keepsAllowlist: every live entry stays, with each of its prefixes, at least
+// as long and for at least its ports.
+func keepsAllowlist(was, next []AllowlistEntry, now time.Time) bool {
+	kept := map[string][]AllowlistEntry{}
+	for _, e := range next {
+		keys, err := IPListKeys(e.IP)
+		if err != nil {
+			continue
+		}
+		for _, k := range keys {
+			kept[k] = append(kept[k], e)
+		}
+	}
+	for _, a := range was {
+		if a.ExpiresAt != nil && !a.ExpiresAt.After(now) {
+			continue
+		}
+		keys, err := IPListKeys(a.IP)
+		if err != nil {
+			return false
+		}
+		for _, k := range keys {
+			if !slices.ContainsFunc(kept[k], func(n AllowlistEntry) bool {
+				lasts := n.ExpiresAt == nil || a.ExpiresAt != nil && !endsSooner(*n.ExpiresAt, *a.ExpiresAt)
+				return lasts && coversScopes(n.Ports, a.Ports)
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// coversScopes reports whether an entry scoped to next admits all that one
+// scoped to was admits; no scope means every port.
+func coversScopes(next, was []PortScope) bool {
+	if len(next) == 0 {
+		return true
+	}
+	n, errNext := hostpolicy.NormalizePortScopes(next)
+	w, errWas := hostpolicy.NormalizePortScopes(was)
+	if errNext != nil || errWas != nil || len(w) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(w, func(r PortScope) bool {
+		return !slices.ContainsFunc(n, func(c PortScope) bool {
+			return (c.Proto == r.Proto || c.Proto == "any") && c.From <= r.From && c.To >= r.To
+		})
+	})
+}
+
+// The widest block that is still an operator's own choice of addresses: an
+// IPv4 /8 or an IPv6 /16.
+const (
+	widestBlockV4 = 8
+	widestBlockV6 = 16
+)
+
+// addsWideBlock reports whether next brings a new or longer block wider than
+// that, or blocks that now cover half a family or more.
+func addsWideBlock(was, next []BlocklistEntry, now time.Time) bool {
+	live := func(b BlocklistEntry) bool { return b.ExpiresAt == nil || b.ExpiresAt.After(now) }
+	had := map[netip.Prefix]*time.Time{}
+	for _, b := range was {
+		if prefixes, err := IPListPrefixes(b.IP); err == nil && live(b) {
+			for _, p := range prefixes {
+				had[p] = b.ExpiresAt
+			}
+		}
+	}
+	var added []BlocklistEntry
+	for _, b := range next {
+		if !live(b) {
+			continue
+		}
+		prefixes, err := IPListPrefixes(b.IP)
+		if err != nil {
+			return true
+		}
+		for _, p := range prefixes {
+			if until, ok := had[p]; ok && (until == nil || b.ExpiresAt != nil && !endsSooner(*until, *b.ExpiresAt)) {
+				continue
+			}
+			widest := widestBlockV6
+			if p.Addr().Is4() {
+				widest = widestBlockV4
+			}
+			if p.Bits() < widest {
+				return true
+			}
+			added = append(added, BlocklistEntry{IP: p.String(), ExpiresAt: b.ExpiresAt})
+		}
+	}
+	half := func(block []BlocklistEntry) bool {
+		_, err := hostpolicy.ValidateFirewallSafety(FirewallSafetyInput{
+			Config: &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}}, Blocklist: block})
+		return errors.Is(err, hostpolicy.ErrWildcardBlockNeedsAllowlist)
+	}
+	return half(added) || half(next) && !half(was)
+}
+
+// partialEgress is the egress entries that cut the replies of an SSH session
+// too: all but the whole-family ones, which spare them.
+func partialEgress(entries []EgressBlocklistEntry) []BlocklistEntry {
+	var out []BlocklistEntry
+	for _, e := range entries {
+		prefixes, err := IPListPrefixes(e.IP)
+		if err == nil && all(prefixes, func(p netip.Prefix) bool { return p.Bits() == 0 }) {
+			continue
+		}
+		out = append(out, BlocklistEntry(e))
+	}
+	return out
+}
+
+// all reports whether every element of s satisfies f.
+func all[T any](s []T, f func(T) bool) bool {
+	return !slices.ContainsFunc(s, func(v T) bool { return !f(v) })
+}
+
+// tightensGeoAllow reports whether next admits fewer countries than was.
+func tightensGeoAllow(was, next FirewallSafetyInput) bool {
+	if !next.GeoAllowActive() {
+		return false
+	}
+	return !was.GeoAllowActive() || slices.ContainsFunc(was.GeoAllowed, func(c string) bool {
+		return !slices.ContainsFunc(next.GeoAllowed, func(n string) bool { return strings.EqualFold(n, c) })
+	})
+}
+
+func sshRefusal(err error) bool {
+	return errors.Is(err, hostpolicy.ErrIngressDenyNeedsAllow) || errors.Is(err, hostpolicy.ErrWildcardBlockNeedsAllowlist)
+}
+
+// opensSSH reports whether the policy in force keeps port reachable as the
+// guard judges it.
+func opensSSH(inForce FirewallSafetyInput, port uint16) bool {
+	inForce.SSHPorts = []uint16{port}
+	_, err := hostpolicy.ValidateFirewallSafety(inForce)
+	return !sshRefusal(err)
+}
+
+// ReportedSSHPorts is ssh_ports of the host info, which the lockout guard of
+// the control plane reads.
+func (m *Manager) ReportedSSHPorts() []uint16 { return reportedSSHPorts(m) }
+
+// reportedSSHPorts returns the guarded ports. When the policy in force opens
+// none of them, the other SSH ports it does open are added, so that the
+// control plane does not refuse an edit that this agent accepts.
+func reportedSSHPorts(r firewallStateReader) []uint16 {
+	env := r.HostFirewallEnv()
+	others := slices.DeleteFunc(slices.Clone(env.NamedSSHPorts), func(p uint16) bool { return slices.Contains(env.SSHPorts, p) })
+	if len(others) == 0 {
+		return env.SSHPorts
+	}
+	inForce, _, err := liveSafetyInput(r, localFirewallChange{})
+	opens := func(p uint16) bool { return opensSSH(inForce, p) }
+	if err != nil || len(env.SSHPorts) == 0 || !enforcesIngressDeny(inForce) || slices.ContainsFunc(env.SSHPorts, opens) {
+		return env.SSHPorts
+	}
+	ports := slices.Clone(env.SSHPorts)
+	for _, p := range others {
+		if opens(p) {
+			ports = append(ports, p)
+		}
+	}
+	if len(ports) == len(env.SSHPorts) {
+		return env.SSHPorts
+	}
+	slices.Sort(ports)
+	return ports
 }
 
 // geoStateReader is the optional part of firewallStateReader that reports
@@ -156,11 +489,15 @@ type geoStateReader interface {
 	GeoState() GeoRangeState
 }
 
+// maxTTLMs bounds a ttl_ms: far past any real deadline, and small enough that
+// neither a wall-clock nor a kernel-clock deadline wraps.
+const maxTTLMs = int64(100 * 365 * 24 * time.Hour / time.Millisecond)
+
 func ttlExpiry(ttlMs int64, now time.Time) *time.Time {
 	if ttlMs <= 0 {
 		return nil
 	}
-	exp := now.Add(time.Duration(ttlMs) * time.Millisecond)
+	exp := now.Add(time.Duration(min(ttlMs, maxTTLMs)) * time.Millisecond)
 	return &exp
 }
 
@@ -170,7 +507,8 @@ type portPolicyMapKey struct {
 	direction string
 }
 
-// portPolicyKey mirrors the BPF map key: unknown protocols collapse to "any"
+// portPolicyKey mirrors the BPF map key: the protocol of a rule with port 0 goes by
+// one name however it was written, unknown protocols collapse to "any"
 // and unknown directions to "ingress", exactly as AddPortPolicy stores them
 // (protoStringToNum / directionStringToNum in manager.go).
 func portPolicyKey(p PortPolicyAPI) portPolicyMapKey {
@@ -178,6 +516,10 @@ func portPolicyKey(p PortPolicyAPI) portPolicyMapKey {
 	switch p.Proto {
 	case "tcp", "udp":
 		k.proto = p.Proto
+	default:
+		if n, ok := hostpolicy.RuleProtocolNumber(p.Proto); ok {
+			k.proto = hostpolicy.RuleProtocolName(n)
+		}
 	}
 	switch p.Direction {
 	case "egress", "both":

@@ -159,7 +159,6 @@ var PrefixKey = hostpolicy.PrefixKey
 var ValidateAllowlistPorts = hostpolicy.ValidateAllowlistPorts
 var ValidateEgressBlocklistCapacity = hostpolicy.ValidateEgressBlocklistCapacity
 var ValidateEnforcementPolicy = hostpolicy.ValidateEnforcementPolicy
-var ValidateHostFirewall = hostpolicy.ValidateHostFirewall
 var ValidatePortPolicyRule = hostpolicy.ValidatePortPolicyRule
 var ValidatePortScanConfig = hostpolicy.ValidatePortScanConfig
 var ValidateRateConfig = hostpolicy.ValidateRateConfig

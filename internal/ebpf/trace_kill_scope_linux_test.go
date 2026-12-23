@@ -1,0 +1,185 @@
+//go:build linux
+
+package ebpf
+
+import (
+	"encoding/binary"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// ringRecord is a record as the kernel writes it, with the fields the kill scope
+// reads.
+func ringRecord(eventType, severity, procFlags, aux uint32, filename string) []byte {
+	b := make([]byte, TraceEventSizeWithIdentity)
+	binary.LittleEndian.PutUint32(b[16:], 4242)
+	binary.LittleEndian.PutUint32(b[36:], eventType)
+	binary.LittleEndian.PutUint32(b[40:], severity)
+	copy(b[traceFilenameOff:traceFilenameOff+255], filename)
+	binary.LittleEndian.PutUint32(b[TraceEventSize:], procFlags)
+	binary.LittleEndian.PutUint32(b[TraceEventSize+4:], aux)
+	return b
+}
+
+// A stored policy of any action keeps to what it matched when it was written: a call
+// its event type did not stand for leaves no trace in it, and a path that reads
+// differently now matches as it read then. One with full coverage matches them all.
+func TestStoredPoliciesKeepTheirScope(t *testing.T) {
+	fakeProcCWD(t, 4242, nil)
+	fakeProcFD(t, 4242, 5, "/etc")
+	long := "/tmp/" + strings.Repeat("d/", 150) + "shadow"
+	longRecord := ringRecord(TraceUnlink, SevLow, traceEvtPathCut, 0, long)
+	binary.LittleEndian.PutUint32(longRecord[352+traceTailOff:], uint32(len(long)))
+	copy(longRecord[352+traceTailOff+8:], long[len(long)-255:])
+	const late = traceEvtPathLate
+
+	for _, tc := range []struct {
+		name    string
+		event   string
+		file    string
+		record  []byte
+		matches bool
+	}{
+		{"setuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 0, 0, ""), true},
+		{"setresuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 2<<traceEvtCallShift, 0, ""), false},
+		{"pkey_mprotect for a policy on every event", "", "", ringRecord(TraceMprotect, SevLow, 7<<traceEvtCallShift, 0, ""), false},
+		{"chown below a descriptor", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), false},
+		{"chown matched by its name", "chown", "passwd", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), true},
+		{"chown of an absolute path", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, atFDCWDDetail, "/etc/passwd"), true},
+		{"end of a long path", "unlink", "shadow", longRecord, false},
+		{"start of a long path", "unlink", "/tmp/d/", longRecord, true},
+		{"path read at exit", "unlink", "/etc/", ringRecord(TraceUnlink, SevLow, late, 0, "/etc/x"), false},
+		{"any path read at exit", "unlink", "", ringRecord(TraceUnlink, SevLow, late, 0, "/etc/x"), true},
+		{"open whose path was read at exit", "openat", "/etc/", ringRecord(TraceOpen, SevLow, late, 0, "/etc/x"), true},
+	} {
+		for i, action := range []string{"alert", "simulate", "kill", "alert", "simulate", "kill"} {
+			full := i >= 3
+			t.Run(fmt.Sprintf("%s, %s, full coverage %v", tc.name, action, full), func(t *testing.T) {
+				tm := &TraceManager{policyEngine: NewPolicyEngine()}
+				p := EnforcementPolicy{Name: tc.name, Enabled: true, Action: action, KillAcknowledged: true, MatchFilename: tc.file, MatchComm: "a"}
+				if tc.event != "" {
+					p.EventTypes = []string{tc.event}
+				}
+				if full {
+					p.EnforcementCoverage = "full"
+				}
+				p = *addPolicy(t, tm.policyEngine, p)
+				copy(tc.record[80:96], "a") // comm
+				evt, err := decodeTraceRecord(tc.record, 0, "t")
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := evt
+				var got recordedEffects
+				tm.applyStored(tc.record, &evt, got.effects())
+				stored, err := tm.policyEngine.GetPolicy(p.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				log := tm.policyEngine.GetEnforcementLog(10)
+				if evt.Filename != read.Filename || evt.Description != read.Description {
+					t.Errorf("the event changed: %q %q", evt.Filename, evt.Description)
+				}
+				if !tc.matches && !full {
+					if evt.Action != ActionMonitor || evt.PolicyID != 0 || len(got.kills)+len(got.logs)+len(log) != 0 || stored.HitCount != 0 {
+						t.Errorf("action %d, effects %+v, hits %d, log %+v", evt.Action, got, stored.HitCount, log)
+					}
+					return
+				}
+				if evt.Action != ParseActionName(action) || evt.PolicyID != p.ID || len(log) != 1 || log[0].Event.EventID != evt.EventID || (action == "kill") != (len(got.kills) == 1) {
+					t.Errorf("action %d of policy %d, effects %+v, log %+v", evt.Action, evt.PolicyID, got, log)
+				}
+			})
+		}
+	}
+}
+
+// With full coverage a Kill policy kills for a call and a path that are certain, and
+// only alerts for the rest. A policy that does not say how far it reaches, as an older
+// control plane sends it, does neither.
+func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
+	fakeProcCWD(t, 4242, nil)
+	prev := procExeFn
+	procExeFn = func(uint32) (string, error) { return "/usr/bin/bash", nil }
+	t.Cleanup(func() { procExeFn = prev })
+	with := func(record []byte, off int, s string) []byte {
+		copy(record[352+off:], s)
+		return record
+	}
+	call := func(eventType, n uint32) []byte { return ringRecord(eventType, SevHigh, n<<traceEvtCallShift, 0, "") }
+	link := func(n, marks uint32, old, name string) []byte {
+		return with(ringRecord(TraceRename, SevHigh, n<<traceEvtCallShift|marks, atFDCWDDetail, old), 0, name)
+	}
+	exec := func(dir, name string) []byte {
+		return with(with(ringRecord(TraceExecve, SevInfo, traceEvtDir, 0, name), 0, "-v"), traceDirRename*traceDirName, dir)
+	}
+	for _, tc := range []struct {
+		name, event, file string
+		record            []byte
+		want              uint32
+	}{
+		{"setresuid", "setuid", "", call(TraceSetuid, 2), ActionKill},
+		{"pkey_mprotect", "mprotect", "", call(TraceMprotect, 7), ActionKill},
+		{"tgkill", "kill", "", call(TraceKill, 13), ActionKill},
+		{"mmap", "mprotect", "", call(TraceMprotect, traceCallMmap), ActionAlert},
+		{"dup2", "dup3", "", call(TraceDup, traceCallDup2), ActionAlert},
+		{"tkill", "kill", "", call(TraceKill, traceCallTkill), ActionAlert},
+		{"32-bit call", "prctl", "", call(TracePrctl, traceCallABI32), ActionAlert},
+		{"rename onto a watched path", "rename", "/etc/", link(0, 0, "/tmp/x", "/etc/passwd"), ActionKill},
+		{"cut name of a rename", "rename", "/etc/", link(0, traceEvtArgsCut, "/tmp/x", "/etc/passwd"), ActionAlert},
+		{"link of a watched file", "rename", "/etc/", link(traceCallLink, 0, "/etc/passwd", "/tmp/x"), ActionKill},
+		{"link in a watched directory", "rename", "/etc/", link(traceCallLink, 0, "/tmp/x", "/etc/passwd"), ActionKill},
+		{"link written with ..", "rename", "/etc/", link(traceCallLink, 0, "/tmp/x", "/tmp/d/../../etc/passwd"), ActionAlert},
+		{"symlink in a watched directory", "rename", "/etc/", link(traceCallSymlink, 0, "/tmp/x", "/etc/x"), ActionKill},
+		{"symlink to a watched file", "rename", "/etc/", link(traceCallSymlink, 0, "/etc/passwd", "/tmp/x"), ActionAlert},
+		{"program in the recorded directory", "execve", "/srv/evil/", exec("evil", "./run"), ActionMonitor},
+		{"program in a recorded directory of one name", "execve", "/evil/", exec("evil", "./run"), ActionKill},
+		{"program above the recorded directory", "execve", "/evil/", exec("evil", "a/../run"), ActionAlert},
+		{"program of that name elsewhere", "execve", "/usr/bin/run", exec("evil", "./run"), ActionMonitor},
+	} {
+		for _, coverage := range []string{"full", "", "standard", "later"} {
+			tm := &TraceManager{policyEngine: NewPolicyEngine()}
+			addPolicy(t, tm.policyEngine, EnforcementPolicy{Name: tc.name, Enabled: true, Action: "kill", KillAcknowledged: true,
+				EventTypes: []string{tc.event}, MatchFilename: tc.file, EnforcementCoverage: coverage})
+			evt, err := decodeTraceRecord(tc.record, 0, "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got recordedEffects
+			tm.applyStored(tc.record, &evt, got.effects())
+			want := uint32(ActionMonitor)
+			if coverage == "full" {
+				want = tc.want
+			}
+			if evt.Action != want || len(got.kills) == 1 != (want == ActionKill) {
+				t.Errorf("%s, coverage %q: action %d, want %d (%s)", tc.name, coverage, evt.Action, want, evt.Description)
+			}
+			if evt.EventName == "execve" && (evt.Args != "-v" || evt.Cwd != "/evil") {
+				t.Errorf("%s: args %q cwd %q", tc.name, evt.Args, evt.Cwd)
+			}
+		}
+	}
+}
+
+// Late paths are armed only when every probe that finishes one is attached.
+func TestLatePathReady(t *testing.T) {
+	var all []string
+	for _, p := range traceProbes {
+		all = append(all, p.label())
+	}
+	if !latePathReady(all) {
+		t.Fatal("the full probe table does not arm late paths")
+	}
+	for _, missing := range []string{"sched_process_exec_late", "sys_exit_execve", "sys_exit_rename"} {
+		var rest []string
+		for _, n := range all {
+			if n != missing {
+				rest = append(rest, n)
+			}
+		}
+		if latePathReady(rest) {
+			t.Errorf("armed without %s", missing)
+		}
+	}
+}

@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path); about two minutes for all five with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), `TestKernelTrace*` (the event of every recorded call, 32-bit and x32 calls, the calls of root in a user namespace, an exec from untouched pages), `TestKernelUnitCapabilities` (the objects load and every probe attaches with the capabilities of the shipped unit and `can_raw` loaded), `TestKernelFlowPolicyMatchesPrograms` (the agent and the packet programs decide alike about random connections under random policies) `TestKernelTakeOverForwarded` (what the start copies from the kernel's table) and `TestKernelImages*` (the program files the kernel recognises, on ext4); then the connection and restart scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; a test without a result or a skipped scenario fails the kernel; about three minutes a kernel with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -103,7 +103,7 @@ its capacity with distinct sources:
   new abuser is tracked and dropped; under SYN pressure the untracked SYNs drop
   and an established flow passes; replies to host-opened flows never reach the
   full rate map.
-- Conntrack: twice the floor in spoofed ACK and UDP flows to an allowed port under
+- Conntrack: twice the floor in spoofed SYN and UDP flows to an allowed port under
   ingress Deny All; then the reply of a real host-opened connection (IPv4 and
   IPv6) passes by socket proof and its entry comes back, an ACK to a denied
   listening port stays dropped, an ACK with no socket stays dropped.
@@ -147,10 +147,61 @@ the primary interface:
 - `TestVMScenarioLastGoodEgressListAtFloorScale`: 100000 egress entries apply at the
   smallest scale.
 
+Two scenarios in `firewall_protocols_linux_test.go` use the pair too:
+
+- `TestVMScenarioOtherProtocols`: under a default deny in both directions, ping, GRE
+  and an ICMP port unreachable pass or drop as each mode for protocols without ports
+  says, protocol rules win, and requests to an allowed port work in every mode.
+- `TestVMScenarioForgedScanSparesPeer`: a port scan that carries the address of a peer
+  is counted and dropped, and the connection open with that peer keeps its data.
+
+The scenarios in `firewall_connections_linux_test.go` make real connections under a
+default deny in one direction. The container is a second pair that reaches the first
+through the host, without address translation unless a scenario says so. A `FORWARD`
+drop policy of the machine stops it, so run them in a VM or a network namespace.
+
+- `TestVMScenarioLostConnectionIsReset`: a client that uses a connection the host
+  lost gets the host's reset under egress Deny All.
+- `TestVMScenarioTimeWaitPortsReused`: the host closed first, and a client takes the
+  ports with an older sequence number: the ACK of the TIME_WAIT socket gets out, and
+  the client connects.
+- `TestVMScenarioIPv6Neighbours`: each side finds the other over IPv6 with an empty
+  neighbour table, in every mode for protocols without ports.
+- `TestVMScenarioResetsReachClients`: a refused connection and one the server lost
+  fail at once under ingress Deny All, on the host and in a container.
+- `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
+  gets the whole answer, on the host and in a container.
+
+The scenarios in `firewall_restart_linux_test.go` start the firewall as the agent does
+(attach, saved policy, forwarded connections, control plane), with `nft` translating
+addresses as a container runtime does and Deny All in both directions:
+
+- `TestVMScenarioContainerFlowsSurviveRestart`: a download of a container, a published
+  port and a routed container go on through a restart, quiet or in the middle of a
+  transfer, on an interface alone and as a member of a bridge or a bond.
+- `TestVMScenarioContainerFlowsSurviveKill`: the first two go on when the agent was
+  killed.
+- `TestVMScenarioRestartKeepsThePolicy`: a connection opened before the restart, while no
+  agent ran, or before the policy was back goes on when the policy allows it and ends when
+  a port rule, the blocklist or the country refuses it. A client's connection from the time
+  without an agent goes on only when its answers may leave.
+- `TestVMScenarioTakeOverSparesOpenSessions`: a session on the host and one to a
+  container that are open when geo allow mode is set go on after the connections are
+  taken over once more under the running agent, also when XDP was detached and put back,
+  and a new one from there does not open.
+- `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
+  when the agent, which has no control plane, restarts and the local API sets the default
+  deny again.
+- `TestVMScenarioRestartUnderStreams`: the same for eight connections on which the
+  container sends all the while, over IPv4 and IPv6, with refused ones under egress
+  allow.
+
 ### Running them in QEMU
 
-The distribution kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the
-guest is a busybox initramfs with no module tree. Extract those three modules from the
+`scripts/kernel-lab/run.sh` does this for the connection and restart scenarios
+(`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
+kernels build veth, `sch_ingress`, `cls_bpf`, address translation, bridge and bond as modules,
+and the guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with
 `ip link set lo up` for the loopback sockets of the socket proof tests and
@@ -184,15 +235,36 @@ counts include its tests. "Kernel tests" is `TestBPF*` and `TestKernel*` of
 The skips are tests that need a newer kernel feature, and the kill scenario on 6.8.
 The XDP verifier accepts `bpf_sk_lookup_tcp` and the TC verifier accepts the
 allocate-on-insert egress map on all four kernels. The verifier log counts these
-processed instructions (limit 1,000,000):
+processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns at
+600,000, a tenth above the highest):
 
 | Kernel | `wafio_xdp_v4` | `wafio_xdp_v6` | `wafio_tc_egress` |
 |---|---|---|---|
-| 5.10, 6.1 | 314757 | 336770 | 484335 |
-| 5.15 | 434834 | 356124 | 584082 |
-| 6.8 | 192923 | 217738 | 382594 |
+| 5.10.0-43 and -46, 6.1 | 357241 | 306835 | 479122 |
+| 5.10.0-30, 5.15.0-91 and later | 465083 | 322447 | 450891 |
+| 5.15.0-25 | 442616 | 374444 | 485654 |
+| 5.15.0-72 | 483151 | 414257 | 548371 |
+| 6.8 | 202307 | 268352 | 362519 |
+| 6.12 | 206863 | 202246 | 249725 |
+| 6.17 | 225893 | 205508 | 295889 |
+| 7.0 | 241903 | 214861 | 331948 |
 
 The same tests also pass on kernel 6.17 (the build host, as root).
+
+The verifier counts these processed instructions for the open, openat, openat2 and creat
+programs of `wafio_trace.o`, the highest of each kind (the test allows 500,000). No other
+program of that file takes more than 5,100.
+
+| Kernel | Exit | Tracepoint entry | Kprobe entry |
+|---|---|---|---|
+| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 109776 | 111171 | 113454 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89031 | 90364 | 92489 |
+| 5.15.0-25 | 110111 | 111539 | 113726 |
+| 5.15.0-72 | 110111 | 111809 | 114125 |
+| 6.8.0-163 | 88264 | 89991 | 91572 |
+| 6.12.122 | 98568 | 100295 | 101876 |
+| 6.17 | 98612 | 100518 | 101886 |
+| 7.0.0-56 | 98633 | 100546 | 101898 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused

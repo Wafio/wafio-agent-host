@@ -65,11 +65,32 @@ func killCandidateRoutes(policies map[uint32]*EnforcementPolicy) map[uint32]uint
 // final-component names (killCandidateOpenNames); plus the openat path
 // components it must not shed for ring headroom (shedKeepNames).
 type killRoutes struct {
-	Types     map[uint32]uint32
-	OpenNames map[string]struct{}
+	Types map[uint32]uint32
+	// FullTypes: the types that a Kill policy with full coverage selects.
+	FullTypes map[uint32]uint32
+	OpenNames map[string]uint8
 	KeepNames map[string]uint8
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
 	LSM lsmTables
+	// Accept: a policy can match the events of accept().
+	Accept bool
+}
+
+// traceRuleFull (TRACE_PRIO_RULE_FULL) is the enabled value of a type in FullTypes.
+const traceRuleFull uint32 = 2
+
+// acceptNeeded reports whether a policy can match the events of accept(): they are
+// INFO, and only a policy with full coverage sees them.
+func acceptNeeded(policies map[uint32]*EnforcementPolicy) bool {
+	for _, p := range policies {
+		if fullCoverage(p) && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
+			(len(p.EventTypes) == 0 || slices.ContainsFunc(p.EventTypes, func(n string) bool {
+				return strings.EqualFold(n, TraceEventTypes[TraceAccept].Name)
+			})) {
+			return true
+		}
+	}
+	return false
 }
 
 // killCandidateOpenNames returns the path component names that make an
@@ -81,11 +102,13 @@ type killRoutes struct {
 // type already) with a match_filename, the last component of each term is
 // listed. The kernel routes an openat whose final component is listed, or,
 // opened for writing, any of whose components is (a directory term:
-// /etc/sudoers.d/, /proc/, raised by the agent only for a write).
-func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]struct{} {
-	names := make(map[string]struct{})
+// /etc/sudoers.d/, /proc/, raised by the agent only for a write). A policy
+// with no match_filename gets the names of the files the agent raises to its
+// severity (raisedOpenNames). The value says which paths the name routes.
+func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
+	names := make(map[string]uint8)
 	for _, p := range policies {
-		if !p.Enabled || ParseActionName(p.Action) != ActionKill || p.MatchFilename == "" ||
+		if !p.Enabled || ParseActionName(p.Action) != ActionKill ||
 			strings.TrimSpace(p.MatchDestIP) != "" || ParseSeverityName(p.MinSeverity) == SevInfo {
 			continue
 		}
@@ -94,13 +117,44 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]s
 		}) {
 			continue
 		}
+		if p.MatchFilename == "" {
+			for name, paths := range raisedOpenNames(ParseSeverityName(p.MinSeverity)) {
+				if names[name] != traceNameAny {
+					names[name] = paths
+				}
+			}
+			continue
+		}
 		for _, term := range strings.Split(p.MatchFilename, ",") {
 			if name := finalPathComponent(term); name != "" {
-				names[name] = struct{}{}
+				names[name] = traceNameAny
 			}
 		}
 	}
 	return names
+}
+
+// The values of trace_priority_names: the name routes any path, or a relative
+// one only (TRACE_NAME_RELATIVE).
+const (
+	traceNameAny      uint8 = 1
+	traceNameRelative uint8 = 2
+)
+
+// raisedOpenNames lists the files that sensitiveOpenSeverity and
+// relativeSensitiveSeverity can raise to minSev or above and that are worth
+// routing by name. Directory names (etc, proc, sys) are left out: the kernel
+// routes every write below a listed component, and a routed open loses its
+// result. passwd and sudoers are left out too, for every read of them.
+// gshadow and master.passwd are raised for a relative path only.
+func raisedOpenNames(minSev uint32) map[string]uint8 {
+	switch {
+	case minSev > SevHigh:
+		return nil
+	case minSev > SevMedium:
+		return map[string]uint8{"shadow": traceNameAny}
+	}
+	return map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameRelative, "master.passwd": traceNameRelative}
 }
 
 // finalPathComponent returns the lowercased last component of a filename
@@ -153,11 +207,15 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 	if pe.killRouting == nil {
 		return
 	}
+	full := maps.Clone(pe.policies)
+	maps.DeleteFunc(full, func(_ uint32, p *EnforcementPolicy) bool { return !fullCoverage(p) })
 	pe.killRouting(killRoutes{
 		Types:     killCandidateRoutes(pe.policies),
+		FullTypes: killCandidateRoutes(full),
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
+		Accept:    acceptNeeded(pe.policies),
 	})
 }
 
@@ -228,6 +286,11 @@ const (
 	// It is a rate threshold, not a share of the ring: the size of the ring
 	// follows the memory of the host (ComputeMapSizes).
 	traceShedHighCount = 100_000
+
+	// traceShedShare (TRACE_SHED_SHARE) is the index of trace_shed_stats, beside
+	// the event types, for events of any severity over the share of one user in
+	// one cgroup (TRACE_SHARE_PER_SEC) while a ring is nearly full.
+	traceShedShare uint32 = 0
 )
 
 // traceShedAlert builds the security event for events the kernel shed for
@@ -254,16 +317,22 @@ func traceShedAlert(prev, cur map[uint32]uint64, streak int, now time.Time) (Tra
 			continue
 		}
 		total += d
-		parts = append(parts, fmt.Sprintf("%s=%d", TraceEventTypes[et].Name, d))
+		if et != traceShedShare {
+			parts = append(parts, fmt.Sprintf("%s=%d", TraceEventTypes[et].Name, d))
+		}
 	}
+	over := traceLossDelta(prev[traceShedShare], cur[traceShedShare])
 	if total == 0 {
 		return TraceEvent{}, false
 	}
 	sev := SevMedium
-	if streak >= traceShedHighStreak || total >= traceShedHighCount {
+	if streak >= traceShedHighStreak || total >= traceShedHighCount || over > 0 {
 		sev = SevHigh
 	}
-	desc := fmt.Sprintf("trace ring headroom: %d low-severity events shed since the last check (%s)", total, strings.Join(parts, " "))
+	desc := fmt.Sprintf("trace ring headroom: %d low-severity events shed since the last check (%s)", total-over, strings.Join(parts, " "))
+	if over > 0 {
+		desc += fmt.Sprintf(", and %d events of any severity from users who sent more than their share", over)
+	}
 	if streak > 1 {
 		desc += fmt.Sprintf(", shedding for %d consecutive checks", streak)
 	}
@@ -300,11 +369,11 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 		}) {
 			continue
 		}
-		for _, term := range strings.Split(p.MatchFilename, ",") {
+		for _, term := range matchTerms(p.MatchFilename) {
 			// A term that does not narrow (e.g. "/usr/", "lib", "/tmp/")
 			// would exempt nearly every path from shedding and fill the
 			// push queue's watched class.
-			if !filenameTermNarrows(strings.TrimSpace(term)) {
+			if !filenameTermNarrows(term) {
 				continue
 			}
 			name := finalPathComponent(term)
@@ -312,7 +381,7 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 				continue
 			}
 			flag := traceKeepName
-			if strings.HasSuffix(strings.TrimSpace(term), "/") {
+			if strings.HasSuffix(term, "/") {
 				flag = traceKeepDir
 			}
 			names[name] |= flag

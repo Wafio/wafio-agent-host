@@ -543,9 +543,7 @@ type vmFirewall struct {
 func (e *vmEnv) startFirewall(t *testing.T) *vmFirewall {
 	t.Helper()
 	pin := e.pinPath()
-	if _, err := os.Stat(pin); err == nil {
-		t.Fatalf("pin path %s already exists", pin)
-	}
+	t.Cleanup(func() { _ = os.RemoveAll(pin) }) // the next scenario begins without earlier connections
 	ctx, cancel := context.WithCancel(context.Background())
 	m := ebpf.NewManager(ebpf.ManagerConfig{
 		Interface:     e.iface,
@@ -686,8 +684,9 @@ func runOut(t *testing.T, name string, args ...string) string {
 }
 
 // assertFirewallGone checks that Stop left nothing on the interface: no XDP
-// program, no wafio TC filter (kernels below 6.6 use a netlink filter that
-// outlives a crashed process) and no pin directory.
+// program and no wafio TC filter (kernels below 6.6 use a netlink filter that
+// outlives a crashed process). Only the connection table may stay pinned, for the
+// next start.
 func (e *vmEnv) assertFirewallGone(t *testing.T) {
 	t.Helper()
 	if out := runOut(t, "ip", "-d", "link", "show", "dev", e.iface); strings.Contains(out, "xdp") {
@@ -702,7 +701,13 @@ func (e *vmEnv) assertFirewallGone(t *testing.T) {
 	} else {
 		t.Log("tc not installed: TC filter cleanup not checked")
 	}
-	if _, err := os.Stat(e.pinPath()); !os.IsNotExist(err) {
-		t.Errorf("pin directory %s not removed (stat err=%v)", e.pinPath(), err)
+	pins, err := os.ReadDir(e.pinPath())
+	if err != nil {
+		t.Error(err)
+	}
+	for _, pin := range pins {
+		if pin.Name() != "wafio_conntrack" {
+			t.Errorf("%s is still pinned after the stop", pin.Name())
+		}
 	}
 }

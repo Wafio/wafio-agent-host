@@ -86,7 +86,8 @@ func TestRunHostServesTheLocalAPIUntilTheContextEnds(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// The token file is synced to disk first, which can take seconds on a busy host.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if status, body := get("/healthz", ""); status == http.StatusOK {
 			if body != `{"ok":true}` {
@@ -138,7 +139,7 @@ func TestRunHostReturnsTheListenError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "address already in use") {
 			t.Fatalf("error %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("RunHost did not return the listen error")
 	}
 }

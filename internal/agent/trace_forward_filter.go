@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
@@ -239,5 +240,5 @@ func fillTraceForwardStatus(st *wafebpf.TraceStatus) {
 
 // hostAgentFeatures are the Hello features of the host agent's stream.
 func hostAgentFeatures() []string {
-	return []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature, tracefilter.CorrelationEnforcementFeature}
+	return []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature, tracefilter.CorrelationEnforcementFeature, hostpolicy.EnforcementCoverageFeature}
 }

@@ -1,0 +1,992 @@
+//go:build linux && amd64
+
+package ebpf
+
+import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"math/bits"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
+	"github.com/cilium/ebpf/ringbuf"
+	"golang.org/x/sys/unix"
+)
+
+// execHelperEnv names the directory TestTraceExecHelper works in, "wait" for a
+// process that does nothing, or a call and its file.
+const execHelperEnv = "WAFIO_TRACE_EXEC_HELPER"
+
+// tracedCall is a system call and the event it has to leave.
+type tracedCall struct {
+	name string
+	do   func()
+	typ  uint32
+	call uint32 // TRACE_CALL_*
+	sev  uint32
+	path string // Filename
+	args string // Args
+	none bool   // ordinary use: no event of this type and call
+	read bool   // every string was read at the entry of the call
+}
+
+// Every call that does what a traced one does leaves the same event, marked with
+// its own name, and the ordinary use of the busy ones leaves none. The paths are
+// the ones the kernel resolved: a relative one starts from the directory of the
+// moment of the call, which is not the working directory any more when the event
+// is read.
+func TestKernelTraceCalls(t *testing.T) {
+	coll, events := attachedTrace(t)
+	setTraceCtl(t, coll, traceOpenCtl{Late: 1})
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	t.Chdir(other) // and back at the end
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(file, unix.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirfd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := func(family, kind, proto int) int {
+		fd, err := unix.Socket(family, kind|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, proto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Close(fd) })
+		return fd
+	}
+	sink := socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err := unix.Bind(sink, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := unix.Getsockname(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := bound.(*unix.SockaddrInet4)
+	to6 := &unix.SockaddrInet6{Addr: [16]byte{15: 1}, Port: 9}
+	mapped := &unix.SockaddrInet6{Addr: [16]byte{10: 0xff, 11: 0xff, 12: 127, 15: 1}, Port: 9}
+	udp, udp6, raw := socket(unix.AF_INET, unix.SOCK_DGRAM, 0), socket(unix.AF_INET6, unix.SOCK_DGRAM, 0), socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_ICMP)
+	connected, listener, local := socket(unix.AF_INET, unix.SOCK_DGRAM, 0), socket(unix.AF_INET, unix.SOCK_STREAM, 0), socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err := errors.Join(unix.Connect(connected, to), unix.Listen(listener, 1),
+		unix.Bind(local, &unix.SockaddrUnix{Name: "@" + dir}), unix.Listen(local, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// The second message of a sendmmsg names an address, the first does not.
+	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
+	iov := unix.Iovec{Base: &payload[0], Len: 1}
+	messages := [2]struct {
+		hdr unix.Msghdr
+		len uint64
+	}{{hdr: unix.Msghdr{Iov: &iov, Iovlen: 1}}, {hdr: unix.Msghdr{Iov: &iov, Iovlen: 1, Name: (*byte)(unsafe.Pointer(&sa)), Namelen: unix.SizeofSockaddrInet4}}}
+	child := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	child.Env = append(os.Environ(), execHelperEnv+"=wait")
+	if _, err := child.StdinPipe(); err != nil { // the child waits for its end
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	pid, cont := uintptr(child.Process.Pid), uintptr(unix.SIGCONT)
+	pidfd, err := unix.PidfdOpen(child.Process.Pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := unix.AT_FDCWD
+	str := func(s string) uintptr {
+		b, err := unix.BytePtrFromString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { runtime.KeepAlive(b) })
+		return uintptr(unsafe.Pointer(b))
+	}
+	sys := func(nr uintptr, a ...uintptr) func() {
+		var v [6]uintptr
+		copy(v[:], a)
+		return func() { _, _, _ = unix.Syscall6(nr, v[0], v[1], v[2], v[3], v[4], v[5]) }
+	}
+	// in runs do in dir and leaves it at once.
+	in := func(do func()) func() {
+		return func() {
+			if err := unix.Chdir(dir); err != nil {
+				t.Fatal(err)
+			}
+			do()
+			_ = unix.Chdir(other)
+		}
+	}
+	page := func(name, path string) uintptr { return untouchedPage(t, dir, name, path) }
+	siginfo := [128]byte{8: 0xff, 9: 0xff, 10: 0xff, 11: 0xff} // si_code SI_QUEUE
+	long, longer := "/tmp/"+strings.Repeat("a/", 150)+"end", "/tmp/"+strings.Repeat("a/", 400)+"end"
+	even := "/tmp/" + strings.Repeat("a/", 251) + "end" // twice the 255 bytes that an event holds
+	// A file too deep, and one with a name too long, for the recorded directory.
+	deep, name70 := filepath.Join(dir, strings.Repeat("d/", 20), "f"), filepath.Join(dir, strings.Repeat("n", 70))
+	if err := os.MkdirAll(filepath.Dir(deep), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	open := func(path string) uintptr {
+		fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Close(fd) })
+		return uintptr(fd)
+	}
+	// protected runs do while the kernel has this process in the protected set.
+	protected := func(do func()) func() {
+		return func() {
+			set, self := coll.Maps["trace_protected_tgids"], uint32(os.Getpid())
+			if err := set.Put(self, startTicksOfPID(t, os.Getpid())); err != nil {
+				t.Fatal(err)
+			}
+			do()
+			_ = set.Delete(self)
+		}
+	}
+
+	for _, tc := range []tracedCall{
+		{name: "tgkill", do: sys(unix.SYS_TGKILL, pid, pid, cont), typ: TraceKill, call: 13},
+		{name: "tkill", do: sys(unix.SYS_TKILL, pid, cont), typ: TraceKill, call: 14},
+		{name: "rt_sigqueueinfo", do: func() { _, _, _ = unix.Syscall(unix.SYS_RT_SIGQUEUEINFO, pid, cont, uintptr(unsafe.Pointer(&siginfo))) }, typ: TraceKill, call: 15},
+		{name: "pidfd_send_signal", do: sys(unix.SYS_PIDFD_SEND_SIGNAL, uintptr(pidfd), cont), typ: TraceKill, call: 16},
+		{name: "pidfd_send_signal of signal 0", do: sys(unix.SYS_PIDFD_SEND_SIGNAL, uintptr(pidfd), 0), typ: TraceKill, call: 16, none: true},
+		{name: "tgkill of an own thread", do: func() { _ = unix.Tgkill(os.Getpid(), unix.Gettid(), unix.SIGCONT) }, typ: TraceKill, call: 13, none: true},
+
+		{name: "link", do: in(sys(unix.SYS_LINK, str("f"), str("hard"))), typ: TraceRename, call: 19, sev: SevLow, path: file, args: dir + "/hard"},
+		{name: "linkat", do: sys(unix.SYS_LINKAT, uintptr(cwd), str(file), uintptr(dirfd), str("hard2")), typ: TraceRename, call: 19, sev: SevLow, path: file, args: dir + "/hard2"},
+		{name: "symlink", do: in(sys(unix.SYS_SYMLINK, str("f"), str("soft"))), typ: TraceRename, call: 20, sev: SevLow, path: file, args: dir + "/soft"},
+		{name: "symlinkat", do: sys(unix.SYS_SYMLINKAT, str("/etc/hostname"), uintptr(dirfd), str("soft2")), typ: TraceRename, call: 20, sev: SevLow, path: "/etc/hostname", args: dir + "/soft2"},
+
+		{name: "fchownat of a directory descriptor", do: sys(unix.SYS_FCHOWNAT, uintptr(dirfd), str("f"), 0, 0, 0), typ: TraceChown, sev: SevHigh, path: file},
+		{name: "chown", do: in(sys(unix.SYS_CHOWN, str("f"), 1, 1)), typ: TraceChown, call: 9, sev: SevLow, path: file},
+		{name: "lchown", do: in(sys(unix.SYS_LCHOWN, str("f"), 0, 0)), typ: TraceChown, call: 10, sev: SevLow, path: file},
+		{name: "fchown", do: sys(unix.SYS_FCHOWN, uintptr(fd), 1, 1), typ: TraceChown, call: 11, sev: SevLow, path: file},
+		{name: "fchown to the owner it has", do: sys(unix.SYS_FCHOWN, uintptr(fd), 1, 1), typ: TraceChown, call: 11, none: true},
+		{name: "fchmod set-ID", do: sys(unix.SYS_FCHMOD, uintptr(fd), 0o4755), typ: TraceChmod, call: 12, sev: SevMedium, path: file},
+		{name: "fchmod of a deep file", do: sys(unix.SYS_FCHMOD, open(deep), 0o755), typ: TraceChmod, call: 12, sev: SevLow, path: deep},
+		{name: "fchown of a long name", do: sys(unix.SYS_FCHOWN, open(name70), 1, 1), typ: TraceChown, call: 11, sev: SevLow, path: name70},
+		{name: "fchmod that adds nothing", do: sys(unix.SYS_FCHMOD, uintptr(fd), 0o644), typ: TraceChmod, call: 12, none: true},
+
+		{name: "dup2 of a network socket", do: onStdin(t, tcp), typ: TraceDup, call: 5, sev: SevMedium},
+		{name: "dup2 of a file", do: onStdin(t, fd), typ: TraceDup, call: 5, none: true},
+		{name: "dup2 of a listening socket", do: onStdin(t, listener), typ: TraceDup, call: 5, none: true},
+		{name: "dup2 by a protected process", do: protected(onStdin(t, tcp)), typ: TraceDup, call: 5, none: true},
+		{name: "mmap writable and executable", do: mapPage(unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON), typ: TraceMprotect, call: 6, sev: SevLow},
+		{name: "shared mmap writable and executable", do: mapPage(unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_SHARED|unix.MAP_ANON), typ: TraceMprotect, call: 6, sev: SevMedium},
+		{name: "mmap executable", do: mapPage(unix.PROT_READ|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON), typ: TraceMprotect, call: 6, none: true},
+		{name: "pkey_mprotect", do: sys(unix.SYS_PKEY_MPROTECT, 0, 4096, 7, ^uintptr(0)), typ: TraceMprotect, call: 7, sev: SevMedium},
+		{name: "move_mount", do: sys(unix.SYS_MOVE_MOUNT, ^uintptr(0), str("/no-such-mount"), uintptr(cwd), str("/mnt")), typ: TraceMount, call: 8, sev: SevMedium, path: "/no-such-mount", args: "/mnt"},
+
+		{name: "accept", do: sys(unix.SYS_ACCEPT, uintptr(listener)), typ: TraceAccept, call: 18},
+		{name: "accept4", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept},
+		{name: "accept4 is not an accept too", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept, call: 18, none: true},
+		{name: "accept on a unix socket", do: sys(unix.SYS_ACCEPT, uintptr(local)), typ: TraceAccept, call: 18, none: true},
+		{name: "sendmsg with an address", do: func() { _ = unix.Sendmsg(udp, []byte{1}, nil, to, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg on a connected socket", do: func() { _ = unix.Sendmsg(connected, []byte{1}, nil, nil, 0) }, typ: TraceSendto, call: 17, none: true},
+		{name: "write on a connected socket", do: func() { _, _ = unix.Write(connected, []byte{1}) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendmmsg with an address in its second message", do: func() {
+			_, _, _ = unix.Syscall6(unix.SYS_SENDMMSG, uintptr(connected), uintptr(unsafe.Pointer(&messages[0])), 2, 0, 0, 0)
+		}, typ: TraceSendto, call: 17},
+		{name: "sendmsg over IPv6", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, to6, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg to an IPv4 address on an IPv6 socket", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, mapped, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendmsg on a raw socket", do: func() { _ = unix.Sendmsg(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0) }, typ: TraceSendto, call: 17},
+		{name: "sendto", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto},
+		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
+		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
+		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
+		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
+		{name: "sendmsg that connects", do: func() {
+			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
+		}, typ: TraceConnect, call: 21},
+
+		{name: "relative open", do: in(sys(unix.SYS_OPENAT, uintptr(cwd), str("no-such-file"), 0)), typ: TraceOpen, path: dir + "/no-such-file"},
+		{name: "open of a 308 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(long), 0), typ: TraceOpen, path: long},
+		{name: "open of an 808 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(longer), 0), typ: TraceOpen, path: filepath.Clean(longer[:255] + "/[...]/" + longer[len(longer)-255:])},
+
+		{name: "unlink of an empty path", do: sys(unix.SYS_UNLINK, str("")), typ: TraceUnlink, sev: SevLow, read: true},
+		{name: "rename of empty paths", do: sys(unix.SYS_RENAME, str(""), str("")), typ: TraceRename, sev: SevLow, read: true},
+		{name: "execveat of a descriptor", do: sys(unix.SYS_EXECVEAT, uintptr(fd), str(""), 0, 0, unix.AT_EMPTY_PATH), typ: TraceExecveat, read: true},
+		{name: "finit_module without options", do: sys(unix.SYS_FINIT_MODULE, ^uintptr(0), str(""), 0), typ: TraceModuleLoad, read: true},
+		{name: "memfd without a name", do: sys(unix.SYS_MEMFD_CREATE, str(""), ^uintptr(0)), typ: TraceMemfd, read: true},
+		{name: "open of a 510 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(even), 0), typ: TraceOpen, path: even},
+
+		{name: "unlink of a path on an untouched page", do: sys(unix.SYS_UNLINK, page("unlink", "/no-such-file")), typ: TraceUnlink, sev: SevLow, path: "/no-such-file"},
+		{name: "rename of paths on untouched pages", do: sys(unix.SYS_RENAMEAT2, uintptr(cwd), page("old", "/no-old"), uintptr(cwd), page("new", "/no-new"), 0), typ: TraceRename, sev: SevLow, path: "/no-old", args: "/no-new"},
+		{name: "chmod of a path on an untouched page", do: sys(unix.SYS_CHMOD, page("chmod", "/no-such-file"), 0o644), typ: TraceChmod, sev: SevLow, path: "/no-such-file"},
+		{name: "execve of paths on untouched pages", do: sys(unix.SYS_EXECVE, page("exec", "/no-such-file"), 0, 0), typ: TraceExecve, path: "/no-such-file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkCall(t, events, tc) })
+	}
+
+	t.Run("sends of a busy server", func(t *testing.T) {
+		const sends, perSecond = 500, 32 // TRACE_SENDMSG_PER_SEC
+		time.Sleep(time.Second)          // the second that the sends above opened is over
+		drainEvents(events)
+		start := time.Now()
+		for range sends {
+			_ = unix.Sendmsg(udp, []byte{1}, nil, to, 0)
+		}
+		most := perSecond * (1 + int(time.Since(start)/time.Second))
+		recorded := 0
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == TraceSendto && e.call() == 17 {
+				recorded++
+			}
+		}
+		if recorded < perSecond || recorded > most {
+			t.Errorf("%d of %d sends recorded, want %d to %d", recorded, sends, perSecond, most)
+		}
+	})
+
+	// The credential calls change one thread, which ends with its goroutine.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		keep := ^uintptr(0)
+		setUIDs, setGIDs := sys(unix.SYS_SETRESUID, 1000, 1000, 1000), sys(unix.SYS_SETRESGID, 1000, 1000, 1000)
+		// keepCaps says whether a change to an ordinary user keeps the capabilities.
+		keepCaps := func(on uintptr) {
+			const secbitNoSetuidFixup = 1 << 2
+			if err := unix.Prctl(unix.PR_SET_SECUREBITS, on*secbitNoSetuidFixup, 0, 0, 0); err != nil {
+				t.Error(err)
+			}
+		}
+		for _, tc := range []tracedCall{
+			{name: "setresgid to a user", do: setGIDs, typ: TraceSetgid, call: 4, sev: SevLow},
+			{name: "effective group 0 of a root process", do: sys(unix.SYS_SETRESGID, keep, 0, keep), typ: TraceSetgid, call: 4, none: true},
+			{name: "group 0 of a root process", do: func() { setGIDs(); sys(unix.SYS_SETREGID, 0, 0)() }, typ: TraceSetgid, call: 3, sev: SevLow},
+			{name: "effective uid only", do: sys(unix.SYS_SETRESUID, keep, 1000, keep), typ: TraceSetuid, call: 2, none: true},
+			{name: "effective uid back", do: sys(unix.SYS_SETRESUID, keep, 0, keep), typ: TraceSetuid, call: 2, none: true},
+			{name: "setresuid to a user", do: func() { keepCaps(1); setUIDs() }, typ: TraceSetuid, call: 2, sev: SevLow},
+			{name: "setregid to root", do: func() { setGIDs(); sys(unix.SYS_SETREGID, 0, 0)() }, typ: TraceSetgid, call: 3, sev: SevHigh},
+			{name: "setreuid to root", do: sys(unix.SYS_SETREUID, keep, 0), typ: TraceSetuid, call: 1, sev: SevCritical},
+			{name: "setreuid of a root process", do: sys(unix.SYS_SETREUID, 0, 0), typ: TraceSetuid, call: 1, sev: SevLow},
+			{name: "setresuid to root", do: func() { setUIDs(); drainEvents(events); sys(unix.SYS_SETRESUID, 0, 0, 0)() }, typ: TraceSetuid, call: 2, sev: SevCritical},
+			{name: "setregid without the capability", do: func() { setGIDs(); keepCaps(0); setUIDs(); sys(unix.SYS_SETREGID, keep, 0)() }, typ: TraceSetgid, call: 3, none: true},
+			{name: "setreuid without the capability", do: sys(unix.SYS_SETREUID, keep, 0), typ: TraceSetuid, call: 1, none: true},
+			{name: "fchmod set-ID as a user", do: sys(unix.SYS_FCHMOD, uintptr(fd), 0o4755), typ: TraceChmod, call: 12, sev: SevHigh, path: file},
+		} {
+			if err := matchCall(events, tc); err != "" {
+				t.Errorf("%s: %s", tc.name, err)
+			}
+		}
+	}()
+	<-done
+}
+
+// A set-user-ID program that gives a terminal to root leaves events of severity low,
+// by whichever call. Any other file is not a terminal, however its path starts.
+func TestKernelTraceTerminalOwner(t *testing.T) {
+	_, events := attachedTrace(t)
+	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(master) }()
+	number, err := unix.IoctlGetInt(master, unix.TIOCGPTN)
+	if err := errors.Join(err, unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0)); err != nil {
+		t.Fatal(err)
+	}
+	pts := "/dev/pts/" + strconv.Itoa(number)
+	terminal, err := unix.Open(pts, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(terminal) }()
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "f"), filepath.Join(dir, "link")
+	if err := errors.Join(os.WriteFile(file, nil, 0o600), os.Chown(file, 1000, 1000), os.Symlink(file, link)); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(file, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // the ids of one thread, which ends with its goroutine
+		if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, 1000, 0, 0); errno != 0 {
+			t.Error(errno)
+			return
+		}
+		byPath := func(nr uintptr, path string) func() {
+			b, err := unix.BytePtrFromString(path)
+			if err != nil {
+				t.Error(err)
+			}
+			if nr == unix.SYS_FCHOWNAT {
+				return func() {
+					_, _, _ = unix.Syscall6(nr, ^uintptr(99) /* AT_FDCWD */, uintptr(unsafe.Pointer(b)), 0, 0, 0, 0)
+				}
+			}
+			return func() { _, _, _ = unix.Syscall(nr, uintptr(unsafe.Pointer(b)), 0, 0) }
+		}
+		for _, tc := range []tracedCall{
+			{name: "chown", do: byPath(unix.SYS_CHOWN, pts), call: 9, sev: SevLow, path: pts},
+			{name: "lchown", do: byPath(unix.SYS_LCHOWN, pts), call: 10, sev: SevLow, path: pts},
+			{name: "fchownat", do: byPath(unix.SYS_FCHOWNAT, pts), sev: SevLow, path: pts},
+			{name: "fchown to the user", do: func() { _ = unix.Fchown(terminal, 1000, 5) }, call: 11, sev: SevLow, path: pts},
+			{name: "fchown", do: func() { _ = unix.Fchown(terminal, 0, 0) }, call: 11, sev: SevLow, path: pts},
+			{name: "fchmod", do: func() { _ = unix.Fchmod(terminal, 0o4620) }, typ: TraceChmod, call: 12, sev: SevLow, path: pts},
+
+			{name: "chown through a link", do: byPath(unix.SYS_CHOWN, link), call: 9, sev: SevHigh, path: link},
+			{name: "chown of a path that leaves devpts", do: byPath(unix.SYS_CHOWN, "/dev/pts/../.."+file), call: 9, sev: SevHigh},
+			{name: "lchown of a path below a terminal", do: byPath(unix.SYS_LCHOWN, pts+"/../../.."+file), call: 10, sev: SevHigh},
+			{name: "fchownat of a path that leaves devpts", do: byPath(unix.SYS_FCHOWNAT, "/dev/pts/../.."+file), sev: SevHigh},
+			{name: "chown of devpts", do: byPath(unix.SYS_CHOWN, "/dev/pts"), call: 9, sev: SevHigh, path: "/dev/pts"},
+			{name: "fchown of a file to its user", do: func() { _ = unix.Fchown(fd, 1000, 1000) }, call: 11, sev: SevLow, path: file},
+			{name: "fchown of a file", do: func() { _ = unix.Fchown(fd, 0, 0) }, call: 11, sev: SevHigh, path: file},
+			{name: "fchmod of a file", do: func() { _ = unix.Fchmod(fd, 0o4755) }, typ: TraceChmod, call: 12, sev: SevHigh, path: file},
+		} {
+			if tc.typ == 0 {
+				tc.typ = TraceChown
+			}
+			if err := matchCall(events, tc); err != "" {
+				t.Errorf("%s: %s", tc.name, err)
+			}
+		}
+	}()
+	<-done
+}
+
+// The first 32-bit and the first x32 system call of a program are recorded: MEDIUM
+// for a 64-bit program, in either code segment, LOW for a 32-bit one.
+func TestKernelTraceForeignCalls(t *testing.T) {
+	coll, events := attachedTrace(t)
+	table, err := os.Open("/proc/kallsyms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = table.Close() }()
+	functions, err := kernelFunctions(table, append(ia32Syscalls(), "ia32_sys_call", "x32_sys_call"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range traceProbes {
+		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok && !p.mayBeAbsent &&
+			!functions["__ia32_sys_"+call] && !functions["__ia32_compat_sys_"+call] {
+			t.Errorf("%s has no 32-bit function", call)
+		}
+	}
+	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
+	int80 := func(number, first uint32) []byte {
+		code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
+		code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
+		return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
+	}
+	around := func(code []byte) func(uint32) []byte { // push rbx; code; pop rbx; ret
+		return func(uint32) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
+	}
+	const brk, none = 45, ^uint32(0)
+	for _, tc := range []struct {
+		name, dispatcher string
+		code             func(at uint32) []byte
+		number           uint32
+	}{
+		{"32-bit", "ia32_sys_call", around(int80(brk, 0)), brk},
+		{"32-bit finit_module", "ia32_sys_call", around(int80(350, none)), 350},
+		{"32-bit openat2", "ia32_sys_call", around(int80(437, none)), 437},
+		{"32-bit setuid16", "ia32_sys_call", around(int80(23, none)), 23},
+		{"32-bit from the 32-bit code segment", "ia32_sys_call", func(at uint32) []byte {
+			// mov [rip+end],rsp; push 0x23; push at+16; retfq
+			code := binary.LittleEndian.AppendUint32([]byte{0x48, 0x89, 0x25, 57, 0, 0, 0, 0x6a, 0x23, 0x68}, at+16)
+			code = append(append(code, 0x48, 0xcb), int80(brk, 0)...)
+			// jmp 0x33:next; next: mov rsp,[rip+end]; ret
+			next := uint32(len(code)) + 7
+			code = append(binary.LittleEndian.AppendUint32(append(code, 0xea), at+next), 0x33, 0)
+			return append(code, 0x48, 0x8b, 0x25, byte(64-next-7), 0, 0, 0, 0xc3)
+		}, brk},
+		// mov eax,110|x32; syscall; ret
+		{"x32", "x32_sys_call", func(uint32) []byte { return []byte{0xb8, 110, 0, 0, 0x40, 0x0f, 0x05, 0xc3} }, unix.SYS_GETPPID | 1<<30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !functions[tc.dispatcher] {
+				t.Skipf("this kernel has no %s", tc.dispatcher)
+			}
+			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
+			code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pc := uintptr(unsafe.Pointer(&code[0]))
+			copy(code, tc.code(uint32(pc)))
+			fn := &pc
+			run := *(*func())(unsafe.Pointer(&fn))
+			drainEvents(events)
+			run()
+			run()
+			var got []*RawTraceEvent
+			for _, e := range processEvents(events, os.Getpid()) {
+				if e.EventType == TracePrctl && e.call() == traceCallABI32 {
+					got = append(got, e)
+				}
+			}
+			if tc.name == "x32" && len(got) == 0 {
+				t.Skip("this kernel has the x32 ABI switched off")
+			}
+			if len(got) != 1 || got[0].Flags != tc.number || got[0].Severity != SevMedium {
+				t.Fatalf("two calls left %d events: %+v", len(got), got)
+			}
+			t.Log(got[0].ToTraceEvent(0).Description)
+		})
+	}
+
+	t.Run("32-bit program", func(t *testing.T) {
+		if !functions["ia32_sys_call"] {
+			t.Skip("this kernel has no ia32_sys_call")
+		}
+		code := append(int80(brk, 0), int80(1, 0)...) // brk, exit
+		const at, headers = 0x08048000, 52 + 32
+		size := uint32(headers + len(code))
+		var file bytes.Buffer
+		if err := errors.Join(
+			binary.Write(&file, binary.LittleEndian, elf.Header32{
+				Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS32), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+				Type:  uint16(elf.ET_EXEC), Machine: uint16(elf.EM_386), Version: uint32(elf.EV_CURRENT),
+				Entry: at + headers, Phoff: 52, Ehsize: 52, Phentsize: 32, Phnum: 1,
+			}),
+			binary.Write(&file, binary.LittleEndian, elf.Prog32{
+				Type: uint32(elf.PT_LOAD), Vaddr: at, Paddr: at, Filesz: size, Memsz: size, Flags: uint32(elf.PF_R | elf.PF_X), Align: 4096,
+			}),
+			binary.Write(&file, binary.LittleEndian, code)); err != nil {
+			t.Fatal(err)
+		}
+		program := filepath.Join(t.TempDir(), "program")
+		if err := os.WriteFile(program, file.Bytes(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		drainEvents(events)
+		cmd := exec.Command(program)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		var got []*RawTraceEvent
+		for _, e := range processEvents(events, cmd.Process.Pid) {
+			if e.EventType == TracePrctl && e.call() == traceCallABI32 {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 || got[0].Flags != brk || got[0].Severity != SevLow {
+			t.Fatalf("a 32-bit program left %d events: %+v", len(got), got)
+		}
+	})
+}
+
+// Root of a user namespace below the host's is an ordinary user of the host: what it
+// does to its own files and ids is LOW, and an owner or id that stays the same is no
+// change.
+func TestKernelTraceUserNamespace(t *testing.T) {
+	_, events := attachedTrace(t)
+	const root = 100000
+	dir, err := os.MkdirTemp("", "userns") // not t.TempDir: that one is closed to other users
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chown(dir, root, root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), execHelperEnv+"=userns "+filepath.Join(dir, "f"))
+	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: root, Size: 1000}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER, UidMappings: ids, GidMappings: ids, GidMappingsEnableSetgroups: true,
+		Credential: &syscall.Credential{},
+	}
+	drainEvents(events)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper: %v %s", err, out)
+	}
+	calls := map[uint32]int{}
+	for _, e := range processEvents(events, cmd.Process.Pid) {
+		if e.EventType != TraceChown && e.EventType != TraceChmod && e.EventType != TraceSetuid && e.EventType != TraceSetgid || e.call() == 0 {
+			continue
+		}
+		calls[e.call()]++
+		if te := e.ToTraceEvent(0); te.Severity > SevLow {
+			t.Errorf("%s: %s", te.SeverityName, te.Description)
+		}
+	}
+	if want := map[uint32]int{10: 1, 11: 2, 12: 1, 2: 1, 4: 1}; !maps.Equal(calls, want) {
+		t.Errorf("events by call %v, want %v", calls, want)
+	}
+}
+
+// userNamespaceCalls is what the root user of a namespace does in the test above.
+func userNamespaceCalls(t *testing.T, file string) {
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(file, unix.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, other := func() error { return unix.Fchown(fd, 0, 0) }, func() error { return unix.Fchown(fd, 1, 1) }
+	if err := errors.Join(unix.Lchown(file, 0, 0), same(), other(), same(), unix.Fchmod(fd, 0o4755)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // the ids of one thread, which ends with its goroutine
+		const keep, noSetuidFixup = ^uintptr(0), 1 << 2
+		for _, call := range [][4]uintptr{
+			{unix.SYS_PRCTL, unix.PR_SET_SECUREBITS, noSetuidFixup},
+			{unix.SYS_SETRESGID, 0, 0, 0}, {unix.SYS_SETRESGID, 5, 5, 5}, {unix.SYS_SETREGID, keep, 0},
+			{unix.SYS_SETRESUID, 0, 0, 0}, {unix.SYS_SETRESUID, 5, 5, 5}, {unix.SYS_SETREUID, keep, 0},
+		} {
+			if _, _, errno := unix.RawSyscall(call[0], call[1], call[2], call[3]); errno != 0 {
+				t.Errorf("call %v: %v", call, errno)
+			}
+		}
+	}()
+	<-done
+}
+
+// The probe on accept is attached while a policy can match its events: when the change
+// of the policies returns, and not after the last such policy went.
+func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	tm := NewTraceManager(TraceManagerConfig{ObjectPath: filepath.Join(dir, "wafio_trace.o")}, log.New(io.Discard, "", 0))
+	if err := tm.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tm.Stop() })
+	// accepts counts the events of accept() that a process with one accept() and then
+	// one accept4() leaves.
+	accepts := func() int {
+		cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
+		cmd.Env = append(os.Environ(), execHelperEnv+"=accept")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("helper: %v %s", err, out)
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			n, last := 0, false
+			for _, e := range tm.FilterRecentEvents("network", 0, 1000) {
+				switch {
+				case int(e.PID) != cmd.Process.Pid || e.EventType != TraceAccept:
+				case strings.HasSuffix(e.Description, "[accept]"):
+					n++
+				default:
+					last = true // accept4, the second call
+				}
+			}
+			if last {
+				return n
+			}
+		}
+		t.Fatal("no accept4 event")
+		return 0
+	}
+	attached := func() bool {
+		st := tm.Status()
+		if st.Probes != st.ExpectedProbes {
+			t.Errorf("%d of %d probes, missing %v", st.Probes, st.ExpectedProbes, st.MissingProbes)
+		}
+		return slices.Contains(st.ProbeNames, "inet_csk_accept")
+	}
+	policy := EnforcementPolicy{ID: 7, Name: "accept", Enabled: true, Action: "alert", EventTypes: []string{TraceEventTypes[TraceAccept].Name}}
+	full := policy
+	full.EnforcementCoverage = "full"
+	for _, step := range []struct {
+		name     string
+		policies []EnforcementPolicy
+		want     int
+	}{
+		{"no policy", nil, 0},
+		{"a policy that sees accept4 alone", []EnforcementPolicy{policy}, 0},
+		{"a policy with full coverage", []EnforcementPolicy{full}, 1},
+		{"no policy again", nil, 0},
+	} {
+		if err := tm.ReplacePolicies(step.policies); err != nil {
+			t.Fatal(err)
+		}
+		if got := accepts(); got != step.want || attached() != (step.want > 0) {
+			t.Errorf("%s: %d events of accept, attached %t", step.name, got, attached())
+		}
+	}
+}
+
+// A kernel function that is missing, and one the kernel has but refuses to probe,
+// are not the same.
+func TestKernelAttachFunction(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("attaching a kprobe needs root")
+	}
+	progs := traceObjectCollection(t).Programs
+	if _, err := attachFunction(traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function"}, progs); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing function: %v", err)
+	}
+	refused := traceProbe{funcName: "trace_inet_accept", name: "do_syscall_64"}
+	if _, err := attachFunction(refused, progs); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused function: %v", err)
+	}
+	if err := features.HaveBPFLinkKprobeMulti(); err != nil {
+		t.Skipf("one link for many functions: %v", err)
+	}
+	refused.instead = "trace_ia32_sys_functions"
+	l, err := attachFunction(refused, progs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// The functions are found by their names: the agent sees no address.
+func TestKernelFunctions(t *testing.T) {
+	const table = `0000000000000000 t raw_sendmsg
+0000000000000000 t raw_sendmsg	[can_raw]
+0000000000000000 t udp_sendmsg.cold
+0000000000000000 D show
+`
+	found, err := kernelFunctions(strings.NewReader(table), []string{"raw_sendmsg", "udp_sendmsg", "show"})
+	if want := map[string]bool{"raw_sendmsg": true, "udp_sendmsg": false, "show": false}; err != nil || !maps.Equal(found, want) {
+		t.Errorf("found %v, want %v (%v)", found, want, err)
+	}
+}
+
+// A kernel rule acts on the call its event type stood for when it was made, and on
+// no other: not to alert and not to kill.
+func TestKernelRulesKeepTheirScope(t *testing.T) {
+	coll, events := attachedTrace(t)
+	dir := t.TempDir()
+	setRule := func(action uint32) {
+		if err := coll.Maps["trace_enforce_map"].Put(TraceRename, TraceEnforceRuleBPF{Enabled: 1, Action: action, PolicyID: 7}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRule(ActionAlert)
+	drainEvents(events)
+	if err := errors.Join(os.Link(filepath.Join(dir, "a"), filepath.Join(dir, "link")), os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "a2"))); err != nil {
+		t.Fatal(err)
+	}
+	actions := map[uint32]uint32{}
+	for _, e := range processEvents(events, os.Getpid()) {
+		if e.EventType == TraceRename {
+			actions[e.call()] = e.Action
+		}
+	}
+	if want := map[uint32]uint32{0: ActionAlert, traceCallLink: ActionMonitor}; !maps.Equal(actions, want) {
+		t.Errorf("action by call %v, want %v", actions, want)
+	}
+
+	if os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
+		t.Skip("the Kill rule ends every process of the machine that renames a file: set WAFIO_EBPF_VM_SCENARIOS=1 inside a disposable VM")
+	}
+	setRule(ActionKill)
+	for _, tc := range []struct {
+		do   string
+		dies bool
+	}{{"link", false}, {"rename", true}} {
+		cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
+		cmd.Env = append(os.Environ(), execHelperEnv+"="+tc.do+" "+filepath.Join(dir, "b"))
+		if err := cmd.Run(); (err != nil) != tc.dies {
+			t.Errorf("a process that calls %s under a Kill rule: %v", tc.do, err)
+		}
+	}
+}
+
+// An exec whose path and arguments no page holds yet is recorded with the
+// kernel's own copies, from any thread: the exec gives the thread the ID of the
+// process.
+func TestKernelTraceExecOnUntouchedPages(t *testing.T) {
+	coll, events := attachedTrace(t)
+	setTraceCtl(t, coll, traceOpenCtl{Late: 1})
+	program, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(program, filepath.Join(dir, "true")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), execHelperEnv+"="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper: %v %s", err, out)
+	}
+	for _, e := range processEvents(events, cmd.Process.Pid) {
+		if e.EventType != TraceExecve || e.ProcFlags&traceEvtPathLate == 0 {
+			continue
+		}
+		te := e.ToTraceEvent(0)
+		if te.Filename != filepath.Join(dir, "true") || te.Args != "first second" || te.ArgsUnreadable {
+			t.Errorf("exec recorded as %q %q, marks %#x", te.Filename, te.Args, e.ProcFlags)
+		}
+		return
+	}
+	t.Error("no exec event with a late path")
+}
+
+// An exec by a relative path carries the directory it starts from, beside its arguments
+// as long as they leave room for it.
+func TestKernelTraceExecDirectory(t *testing.T) {
+	_, events := attachedTrace(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(dir, "1/2/3/4/5/6/7/8/9")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirfd, err := unix.Open(filepath.Join(dir, "1"), unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+	for _, tc := range []struct {
+		name, cwd, path string
+		dirfd           int
+		args            []string
+		want            string
+	}{
+		{"working directory", dir, "./none", unix.AT_FDCWD, []string{"a", "b", "c", "d"}, dir},
+		{"no arguments", dir, "none", unix.AT_FDCWD, nil, dir},
+		{"directory descriptor", dir, "none", dirfd, []string{"a"}, filepath.Join(dir, "1")},
+		{"absolute path", dir, "/none", unix.AT_FDCWD, []string{"a"}, ""},
+		{"fifth argument", dir, "./none", unix.AT_FDCWD, []string{"a", "b", "c", "d", "e"}, ""},
+		{"last argument after empty ones", dir, "./none", unix.AT_FDCWD, []string{"a", "", "", "", "", "", "", "h"}, ""},
+		{"deep directory", deep, "./none", unix.AT_FDCWD, []string{"a"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.cwd)
+			path, err := unix.BytePtrFromString(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv, err := syscall.SlicePtrFromStrings(append([]string{"x"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drainEvents(events)
+			trap, at := uintptr(unix.SYS_EXECVE), []uintptr{uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&argv[0])), 0, 0}
+			if tc.dirfd != unix.AT_FDCWD {
+				trap, at = unix.SYS_EXECVEAT, append([]uintptr{uintptr(tc.dirfd)}, at...)
+			}
+			at = append(at, 0)
+			// No such program: the call fails and this process goes on.
+			if _, _, errno := unix.Syscall6(trap, at[0], at[1], at[2], at[3], at[4], 0); errno != unix.ENOENT {
+				t.Fatal(errno)
+			}
+			runtime.KeepAlive(argv)
+			runtime.KeepAlive(path)
+			for _, e := range processEvents(events, os.Getpid()) {
+				if !isExecEventType(e.EventType) {
+					continue
+				}
+				te := e.ToTraceEvent(0)
+				if got := e.recordedDir(); got != tc.want || te.Filename != tc.path {
+					t.Errorf("path %q, directory %q, want %q", te.Filename, got, tc.want)
+				}
+				if want := strings.Join(strings.Fields(strings.Join(tc.args, " ")), " "); te.Args != want {
+					t.Errorf("arguments %q, want %q", te.Args, want)
+				}
+				return
+			}
+			t.Error("no exec event")
+		})
+	}
+}
+
+// TestTraceExecHelper is the child of the tests above: a thread that does not lead
+// the process runs a program from untouched pages.
+func TestTraceExecHelper(t *testing.T) {
+	dir := os.Getenv(execHelperEnv)
+	if dir == "" {
+		t.Skip("runs as the child of the tests above")
+	}
+	switch do, file, _ := strings.Cut(dir, " "); do {
+	case "wait":
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	case "link":
+		if err := os.Link(file, file+".link"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "rename":
+		if err := os.Rename(file, file+".new"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "userns":
+		userNamespaceCalls(t, file)
+		return
+	case "accept":
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK, 0)
+		if err := errors.Join(err, unix.Listen(fd, 1)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = unix.Syscall(unix.SYS_ACCEPT, uintptr(fd), 0, 0)
+		_, _, _ = unix.Syscall6(unix.SYS_ACCEPT4, uintptr(fd), 0, 0, 0, 0, 0)
+		return
+	}
+	path := untouchedPage(t, dir, "path", filepath.Join(dir, "true"))
+	argv := []uintptr{path, untouchedPage(t, dir, "one", "first"), untouchedPage(t, dir, "two", "second"), 0}
+	for {
+		runtime.LockOSThread()
+		if unix.Gettid() != os.Getpid() {
+			break
+		}
+		next := make(chan struct{})
+		go func() { runtime.LockOSThread(); close(next); select {} }()
+		<-next
+		runtime.UnlockOSThread()
+		runtime.Gosched()
+	}
+	_, _, errno := unix.Syscall(unix.SYS_EXECVE, path, uintptr(unsafe.Pointer(&argv[0])), 0)
+	t.Fatal(errno)
+}
+
+// attachedTrace loads the trace object with every probe attached, exporting
+// every event.
+func attachedTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
+	t.Helper()
+	coll, events := enabledTrace(t)
+	attachTraceProbes(t, coll)
+	return coll, events
+}
+
+// enabledTrace loads the object with every event on and attaches none of its programs.
+func enabledTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("attaching the trace programs needs root")
+	}
+	coll := traceObjectCollection(t)
+	if err := coll.Maps["trace_config_map"].Update(uint32(0), [8]uint32{1, ^uint32(0)}, cebpf.UpdateAny); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ringbuf.NewReader(coll.Maps["trace_events"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = events.Close() })
+	return coll, events
+}
+
+func setTraceCtl(t *testing.T, coll *cebpf.Collection, ctl traceOpenCtl) {
+	t.Helper()
+	if err := coll.Maps["trace_open_ctl"].Put(uint32(0), ctl); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkCall(t *testing.T, events *ringbuf.Reader, tc tracedCall) {
+	t.Helper()
+	if msg := matchCall(events, tc); msg != "" {
+		t.Error(msg)
+	}
+}
+
+// matchCall runs the call and says what is wrong with the events it left.
+func matchCall(events *ringbuf.Reader, tc tracedCall) string {
+	drainEvents(events)
+	tc.do()
+	var seen strings.Builder
+	matched, others := 0, 0
+	for _, e := range processEvents(events, os.Getpid()) {
+		if e.EventType != tc.typ || e.call() != tc.call {
+			continue
+		}
+		te := e.ToTraceEvent(0)
+		read := e.ProcFlags&(traceEvtPathLate|traceEvtArgsUnreadable) == 0
+		if (tc.sev == 0 || te.Severity == tc.sev) && (read || !tc.read) && (tc.path == "" || te.Filename == tc.path) && (tc.args == "" || te.Args == tc.args) {
+			matched++
+		} else {
+			others++
+		}
+		seen.WriteString("\n  " + te.SeverityName + " " + te.Filename + " | " + te.Args + " | " + te.Description)
+	}
+	switch {
+	case tc.none && matched+others > 0:
+		return "ordinary use is recorded:" + seen.String()
+	case !tc.none && matched != 1:
+		return fmt.Sprintf("%d such events of:%s", matched, seen.String())
+	}
+	return ""
+}
+
+// processEvents reads what the ring has of a process, until it is quiet.
+func processEvents(events *ringbuf.Reader, pid int) []*RawTraceEvent {
+	var out []*RawTraceEvent
+	for {
+		events.SetDeadline(time.Now().Add(50 * time.Millisecond))
+		rec, err := events.Read()
+		if err != nil {
+			return out
+		}
+		if e, err := ParseRawTraceEvent(rec.RawSample); err == nil && int(e.PID) == pid {
+			out = append(out, e)
+		}
+	}
+}
+
+// onStdin makes fd the standard input for a moment.
+func onStdin(t *testing.T, fd int) func() {
+	return func() {
+		saved, err := unix.Dup(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(fd), 0, 0)
+		_, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(saved), 0, 0)
+		_ = unix.Close(saved)
+	}
+}
+
+func mapPage(prot, flags int) func() {
+	return func() {
+		if p, err := unix.Mmap(-1, 0, 4096, prot, flags); err == nil {
+			_ = unix.Munmap(p)
+		}
+	}
+}

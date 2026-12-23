@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"encoding/json"
 	"io"
 	"log"
 	"slices"
@@ -94,6 +95,8 @@ func TestPortPolicyConfigToAPI(t *testing.T) {
 		{PortPolicyConfig{Enabled: 1, DefaultIngress: 1}, PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}},
 		{PortPolicyConfig{DefaultEgress: 1}, PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "deny"}},
 		{PortPolicyConfig{Enabled: 7, DefaultIngress: 2, DefaultEgress: 2}, PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "allow"}},
+		{PortPolicyConfig{Pad: 1 | 2<<8}, PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "allow", OtherProtocolsIngress: "essential", OtherProtocolsEgress: "deny"}},
+		{PortPolicyConfig{Pad: 3 | 1<<8 | 2<<16}, PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "allow", OtherProtocolsEgress: "essential"}},
 	} {
 		if got := portPolicyConfigToAPI(tc.val); got != tc.want {
 			t.Errorf("%+v: got %+v, want %+v", tc.val, got, tc.want)
@@ -105,6 +108,31 @@ func TestPortActionName(t *testing.T) {
 	for action, want := range map[uint32]string{0: "allow", 1: "drop", 2: "log", 3: "drop", 99: "drop"} {
 		if got := portActionName(action); got != want {
 			t.Errorf("action %d: got %q, want %q", action, got, want)
+		}
+	}
+}
+
+// The type of an ICMP message goes with the event of a policy that dropped it, type 0
+// included. Other events do not carry it.
+func TestEventICMPType(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		proto, reason, kind uint8
+		want                string
+	}{
+		{"echo reply", 1, EventReasonPortPolicy, 0, `"icmp_type":0,`},
+		{"icmpv6 echo request", 58, EventReasonPortPolicy, 128, `"icmp_type":128,`},
+		{"type cut off", 1, EventReasonPortPolicy, 255, ""},
+		{"gre", 47, EventReasonPortPolicy, 0, ""},
+		{"rate limit", 1, EventReasonRateLimitPPS, 8, ""},
+	} {
+		ev := PerfEventData{Proto: tc.proto, Reason: tc.reason, TCPFlags: tc.kind}
+		b, err := json.Marshal(ev.ToEvent())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(b); strings.Contains(got, "icmp_type") != (tc.want != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %s", tc.name, got)
 		}
 	}
 }

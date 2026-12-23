@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -103,10 +104,17 @@ func endpointStrings(eps []netip.AddrPort) []string {
 	return out
 }
 
+// savedMu serialises the writers of the record: a push, and the control-plane
+// lookup that writes new endpoints into what it read. Without it the lookup
+// could write an older policy over the one just pushed.
+var savedMu sync.Mutex
+
 // saveLastGoodFirewall stores the ebpf_state section of a bundle that was
 // applied successfully, with its generation and the pinned control-plane
 // endpoints (0600, atomic rename).
 func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
+	savedMu.Lock()
+	defer savedMu.Unlock()
 	rec := savedFirewall{Version: 1, Generation: generation, SavedAt: time.Now().UTC(), State: raw}
 	rec.ControlPlane = endpointStrings(cpEndpointsToSave())
 	writeSavedFirewall(&rec)
@@ -116,7 +124,8 @@ func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
 // logged when it starts, not on every save.
 var saveFailing atomic.Bool
 
-// writeSavedFirewall writes rec to the first location that accepts it.
+// writeSavedFirewall writes rec to the first location that accepts it. The
+// caller holds savedMu.
 func writeSavedFirewall(rec *savedFirewall) {
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -147,6 +156,8 @@ func writeSavedFirewall(rec *savedFirewall) {
 
 // updateSavedControlPlane records new endpoints in the saved record.
 func updateSavedControlPlane(eps []netip.AddrPort) {
+	savedMu.Lock()
+	defer savedMu.Unlock()
 	rec, _, _ := loadLastGoodFirewall()
 	if rec == nil {
 		return
@@ -256,14 +267,28 @@ func policySourceJSON() string {
 // the endpoints are pinned.
 var restoredRelaxed atomic.Bool
 
+// restoreLookupWait is how long the restore of the saved policy waits for the
+// control-plane lookup before it goes on beside it: the host is open until the
+// policy is back, and a resolver may take seconds to give up.
+const restoreLookupWait = 250 * time.Millisecond
+
+// seedEndpoints is replaced in tests.
+var seedEndpoints = seedControlPlaneEndpoints
+
 // restoreLastGoodFirewall re-applies the stored state through the normal
 // bundle path (lockout guard, snapshot and rollback), without re-saving.
-// Called once at start, before the control-plane stream. The control-plane
-// endpoints come first: resolved now, while the dataplane
-// still has its open defaults, else seeded from the record; with neither,
-// an egress Deny All in the record is applied with DNS allowed until the
-// endpoints are pinned.
+// Called each time the firewall starts, before the control-plane stream. The
+// control-plane endpoints come first: resolved now, while the dataplane still
+// has its open defaults, else seeded from the record. An egress Deny All in the
+// record is applied with DNS allowed until the endpoints are pinned when there
+// are none yet, or while the lookup is still running.
 func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
+	restoreFirewall(func() []netip.AddrPort { return refreshControlPlaneEndpoints(ctx, serverAddr) }, applySavedState)
+}
+
+// restoreFirewall is restoreLastGoodFirewall with the lookup and the apply it
+// runs.
+func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage, int64) error) {
 	rec, path, err := loadLastGoodFirewall()
 	if err != nil {
 		log.Printf("[ebpf-grpc] last good firewall policy refused or unreadable: %v", err)
@@ -275,16 +300,25 @@ func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 	if eps := rec.endpoints(); len(eps) > 0 {
 		provenCPEndpoint.CompareAndSwap(nil, &eps[0])
 	}
-	pinned := refreshControlPlaneEndpoints(ctx, serverAddr)
+	looked := make(chan []netip.AddrPort, 1)
+	go func() { looked <- lookUp() }()
+	var pinned []netip.AddrPort
+	answered := false
+	select {
+	case pinned = <-looked:
+		answered = true
+	case <-time.After(restoreLookupWait):
+		log.Printf("[ebpf-grpc] control-plane lookup not answered in %s: restoring the saved policy beside it", restoreLookupWait)
+	}
 	if len(pinned) == 0 {
-		pinned = seedControlPlaneEndpoints(rec.endpoints())
+		pinned = seedEndpoints(rec.endpoints())
 	}
 	state := rec.State
 	relaxed := false
-	if len(pinned) == 0 {
+	if len(pinned) == 0 || !answered || pushNeedsDNS() {
 		state, relaxed = relaxEgressForDNS(rec.State)
 	}
-	if err := applySavedState(state, rec.Generation); err != nil {
+	if err := apply(state, rec.Generation); err != nil {
 		log.Printf("[ebpf-grpc] last good firewall policy (%s) not restored: %v", path, err)
 		setPolicySource(policySourceInfo{Source: "default"})
 		return
@@ -297,7 +331,7 @@ func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 // reapplyUnrelaxed restores the saved policy as saved once the control
 // plane is pinned, if the start-up restore had to relax it.
 func reapplyUnrelaxed() {
-	if !restoredRelaxed.Swap(false) {
+	if pushNeedsDNS() || !restoredRelaxed.Swap(false) {
 		return
 	}
 	rec, _, _ := loadLastGoodFirewall()

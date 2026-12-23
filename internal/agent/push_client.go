@@ -563,6 +563,7 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 		return
 	}
 	pc.httpAccepted.Add(1)
+	reapplyUnrelaxed() // the server is reached: close DNS again if the restore opened it
 }
 
 // admitTrace is the stream's TraceAdmit hook: with a filter in force it
