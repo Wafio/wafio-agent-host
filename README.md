@@ -143,11 +143,15 @@ allows DNS until the address is known. If this check refuses the policy, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 
-A change to a running firewall is refused only when it takes SSH access away.
-When the policy in force does not open the required port either, the change is
-applied and the log names the port, as long as it keeps an SSH port that is open
-now. In that state the agent also reports the open SSH ports to the control
-plane, so that the policy can still be edited there.
+A change to a running firewall that fails this check is refused, with one
+exception. It is applied, and the log names the port, when the policy in force
+does not open that port either and the change certainly takes no SSH access
+away: an SSH listener was found, the policy in force is enforced and drops by
+default, every rule that lets an SSH port in and every allowlist entry stays, no
+rule that drops an SSH port is new, no block of half an address family or more
+is added, and geo allow mode gets no tighter. In that state the agent also
+reports the open SSH ports to the control plane, so that the policy can still be
+edited there.
 
 ### Kill with BPF-LSM
 
