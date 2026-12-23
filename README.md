@@ -618,6 +618,19 @@ process does not take the room of the others. Events of a kernel Kill are not
 counted. The trace reports what it left out for this in the ring headroom alert, as
 events of any severity, with severity high.
 
+### Container names
+
+The agent asks the Docker API, or Podman's, for the running containers and puts
+their names on trace events. `WAFIO_CONTAINER_SOCKET` names another socket.
+
+Where systemd holds Docker's socket (`docker.socket`), any connection to it
+starts a stopped Docker. The first lookup after the agent starts connects
+whatever runs, so a restart or an upgrade of the agent can start a Docker that
+you stopped by hand. After that the agent connects only while a `dockerd`
+accepts connections on the socket, so a Docker that you stop stays stopped. To
+keep it stopped across a restart of the agent too, stop `docker.socket`. A
+socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the

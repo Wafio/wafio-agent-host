@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,7 @@ type ContainerEnricher struct {
 	baseURL         string // "http://docker" for the unix socket; overridden in tests
 	refreshInterval time.Duration
 	available       bool
+	served          string // the socket whose list the maps last came from
 
 	// Cgroup ancestry. byRoot: CgroupRoot → container; unmatched: IDs a
 	// rescan found outside every container, with the time it did. cgroupFS
@@ -117,6 +120,9 @@ func (e *ContainerEnricher) setSocket(socket string) {
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				if err := dockerd.mayDial(socket); err != nil {
+					return nil, err
+				}
 				return net.Dial("unix", socket)
 			},
 		},
@@ -132,26 +138,31 @@ func (e *ContainerEnricher) rotateSocket() {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for i, c := range cands {
-		if c == e.socketPath {
-			e.setSocket(cands[(i+1)%len(cands)])
+	i := slices.Index(cands, e.socketPath) // -1: start at the first
+	for n := 1; n <= len(cands); n++ {
+		next := cands[(i+n)%len(cands)]
+		if next == e.socketPath {
+			return
+		}
+		// Only to a socket that is there.
+		if _, err := os.Stat(next); err == nil {
+			e.setSocket(next)
 			return
 		}
 	}
-	e.setSocket(cands[0])
 }
 
-// runtime is the client and base URL of the current socket; rotateSocket swaps
-// them while requests run.
-func (e *ContainerEnricher) runtime() (*http.Client, string) {
+// runtime is the client, base URL and path of the current socket; rotateSocket
+// swaps them while requests run.
+func (e *ContainerEnricher) runtime() (client *http.Client, base, socket string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.client, e.baseURL
+	return e.client, e.baseURL, e.socketPath
 }
 
 // get requests path from the runtime.
 func (e *ContainerEnricher) get(path string) (*http.Response, error) {
-	client, base := e.runtime()
+	client, base, _ := e.runtime()
 	req, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -200,15 +211,22 @@ func (e *ContainerEnricher) watchEvents(ctx context.Context) {
 			return
 		}
 		started := time.Now()
-		_ = e.streamEvents(ctx) // any end of the stream leads to a reconnect
+		err := e.streamEvents(ctx) // any end of the stream leads to a reconnect
 		if ctx.Err() != nil {
 			return
 		}
-		_ = e.refresh() // reconcile missed events
+		if !errors.Is(err, errDockerAway) {
+			err = e.refresh() // reconcile missed events
+		}
+		// While dockerd is away, look often: a restarted one is followed at once.
+		wait := dockerPoll
+		if !errors.Is(err, errDockerAway) {
+			wait = backoff.Delay(time.Since(started))
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff.Delay(time.Since(started))):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -217,7 +235,7 @@ func (e *ContainerEnricher) watchEvents(ctx context.Context) {
 // enriched immediately (single inspect); die/destroy evict the entry. The
 // connection stays open until the runtime or ctx ends.
 func (e *ContainerEnricher) streamEvents(ctx context.Context) error {
-	current, base := e.runtime()
+	current, base, socket := e.runtime()
 	req, err := http.NewRequestWithContext(ctx, "GET",
 		base+`/events?filters={"type":["container"]}`, nil)
 	if err != nil {
@@ -232,6 +250,10 @@ func (e *ContainerEnricher) streamEvents(ctx context.Context) error {
 	defer func() { _ = resp.Body.Close() }() // read side of the body; a close error changes nothing
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("docker events API %d", resp.StatusCode)
+	}
+	if startsDocker(socket) {
+		// Containers that came up before this stream did have no event on it.
+		_ = e.refresh()
 	}
 
 	dec := json.NewDecoder(bufio.NewReader(resp.Body))
@@ -459,11 +481,18 @@ func (e *ContainerEnricher) refresh() error {
 	containers, err := e.listContainers()
 	if err != nil {
 		// Socket dead: mark unavailable and advance to the next candidate so
-		// the next tick probes it (runtime may have started or stopped).
+		// the next tick probes it (runtime may have started or stopped). The
+		// dockerd that answered here and is away now is waited for instead,
+		// and what is known of its containers stays.
 		e.mu.Lock()
-		e.available = false
+		wait := errors.Is(err, errDockerAway) && e.served == e.socketPath
+		if !wait {
+			e.available = false
+		}
 		e.mu.Unlock()
-		e.rotateSocket()
+		if !wait {
+			e.rotateSocket()
+		}
 		return err
 	}
 
@@ -505,6 +534,7 @@ func (e *ContainerEnricher) applySnapshot(containers []*ContainerInfo) {
 	e.byRoot = newByRoot
 	e.unmatched = make(map[uint64]time.Time)
 	e.available = true
+	e.served = e.socketPath
 	e.setTruncatedLocked(truncated)
 	e.mu.Unlock()
 }
