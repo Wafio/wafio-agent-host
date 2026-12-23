@@ -5,10 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -33,6 +36,8 @@ type PushClient struct {
 	// registered host; it is sent as `X-Wafio-Host-Key`. Plumbed from
 	// HostConfig.HostKey.
 	HostKey string
+	// requireHTTPS refuses what checkPushURL does (HostConfig.ServerRequireHTTPS).
+	requireHTTPS bool
 	// AgentName labels this process on the server side when multiple
 	// agents of the same kind share a host (e.g. two WAF processes).
 	AgentName         string
@@ -127,23 +132,57 @@ func (p *PushPayload) hasTraceForwardHits() bool {
 	return p.TraceForward != nil && len(p.TraceForward.RuleHits) > 0
 }
 
+// checkPushURL accepts the URLs that keep the host key off the network in
+// clear: https, and http to a loopback address.
+func checkPushURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("server URL: %w", err)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if u.Hostname() == "localhost" {
+			return nil
+		}
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("server URL %q is not https or a loopback address: the host key is not encrypted on the way", u.Redacted())
+}
+
 func NewPushClient(serverURL, listenAddr string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager) *PushClient {
 	pc := &PushClient{
-		serverURL:  serverURL,
-		listenAddr: listenAddr,
-		ebpfMgr:    ebpfMgr,
-		traceMgr:   traceMgr,
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        5,
-				MaxIdleConnsPerHost: 5,
-				IdleConnTimeout:     60 * time.Second,
-			},
-		},
+		serverURL:       serverURL,
+		listenAddr:      listenAddr,
+		ebpfMgr:         ebpfMgr,
+		traceMgr:        traceMgr,
 		lastEventPush:   time.Now(),
 		lastTracePush:   time.Now(),
 		lastEnforcePush: time.Now(),
+	}
+	pc.httpClient = &http.Client{
+		Timeout: 10 * time.Second,
+		// A redirect carries the host key with it.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" && via[len(via)-1].URL.Scheme == "https" {
+				return errors.New("redirect from https to http refused")
+			}
+			if pc.requireHTTPS {
+				return checkPushURL(req.URL.String())
+			}
+			return nil
+		},
+		Transport: &http.Transport{
+			MaxIdleConns:        5,
+			MaxIdleConnsPerHost: 5,
+			IdleConnTimeout:     60 * time.Second,
+		},
 	}
 	// Start container enricher (no-op if Docker is not available on this host)
 	pc.containerEnricher = NewContainerEnricher()

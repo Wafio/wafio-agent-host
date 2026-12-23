@@ -48,6 +48,26 @@ func (c *HostConfig) LoadLSMDeny(getenv func(string) string, flagSet bool) error
 	return nil
 }
 
+// EnvServerRequireHTTPS refuses the HTTP push over plain http to a host that is
+// not this one's loopback.
+const EnvServerRequireHTTPS = "WAFIO_SERVER_REQUIRE_HTTPS"
+
+// LoadServerRequireHTTPS resolves ServerRequireHTTPS: the flag when it was
+// given, else the environment.
+func (c *HostConfig) LoadServerRequireHTTPS(getenv func(string) string, flagSet bool) error {
+	if flagSet {
+		return nil
+	}
+	if v := strings.TrimSpace(getenv(EnvServerRequireHTTPS)); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("%s: invalid boolean %q", EnvServerRequireHTTPS, v)
+		}
+		c.ServerRequireHTTPS = b
+	}
+	return nil
+}
+
 // LoadMapScale resolves the eBPF map scale: the flag when it was given, else
 // the environment. An invalid value stops the agent at startup.
 func (c *HostConfig) LoadMapScale(getenv func(string) string, flagSet bool) error {

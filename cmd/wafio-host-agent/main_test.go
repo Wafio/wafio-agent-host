@@ -210,3 +210,16 @@ func TestRunDefaultsTheTokenFile(t *testing.T) {
 		t.Fatalf("token file %q, want the default %q", cfg.LocalAPITokenFile, agentcore.DefaultLocalAPITokenFile)
 	}
 }
+
+// Requiring https is off unless the flag or the environment asks for it.
+func TestServerRequireHTTPSSetting(t *testing.T) {
+	for env, want := range map[string]bool{"": false, "false": false, "true": true} {
+		c := agent.DefaultHostConfig()
+		if err := c.LoadServerRequireHTTPS(func(string) string { return env }, false); err != nil || c.ServerRequireHTTPS != want {
+			t.Errorf("%q: %t, %v", env, c.ServerRequireHTTPS, err)
+		}
+	}
+	if def := rootCmd.Flags().Lookup(flagServerRequireHTTPS).DefValue; def != "false" {
+		t.Errorf("flag default %q", def)
+	}
+}
