@@ -5,25 +5,26 @@
 # little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
 # object.
 #
-#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
+#   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
 #   LAB_TESTS='^TestKernelLSMDenies$' scripts/kernel-lab/run.sh
 #
 # Needs Linux, Docker, Go and /dev/kvm (without it QEMU runs in TCG, many times
 # slower). The kernels come from the distribution archives once and are kept in
 # LAB_CACHE (default ~/.cache/wafio-kernel-lab). Each VM gets 2 CPUs and 1.5 GB
-# under nice. Exit status: the number of kernels with a failed test or no end
-# marker. Console logs: build/kernel-lab/<kernel>.log.
+# under nice. Exit status: the number of kernels with a failed test, a test
+# without a result, no test at all or no end marker. Console logs:
+# build/kernel-lab/<kernel>.log.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceForeignCalls|TestKernelTraceExecOnUntouchedPages|TestKernelAttachFunction|TestKernelRulesKeepTheirScope)$'}
 image=wafio-kernel-lab:1
 kernels=("$@")
-[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
+[ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
 # fetch <name>: the newest generic kernel image of a release, from its own archive.
 fetch() {
@@ -34,7 +35,8 @@ fetch() {
     debian12) base=debian:12-slim ;;
     ubuntu2404) base=ubuntu:24.04 ;;
     debian13) base=debian:13-slim ;;
-    *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
+    ubuntu2604) base=ubuntu:26.04 ;;
+    *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)" >&2; return 2 ;;
   esac
   [ -s "$cache/$name/vmlinuz" ] && return 0
   mkdir -p "$cache/$name"
@@ -80,7 +82,7 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   r=/w/root
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
-  for a in sh mount uname ls cat echo poweroff mkdir grep ip true; do ln -s busybox $r/bin/$a; done
+  for a in sh mount uname ls cat echo poweroff mkdir grep ip true tee awk; do ln -s busybox $r/bin/$a; done
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -97,8 +99,8 @@ for k in "${kernels[@]}"; do
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
-  grep -E '^(LAB-BEGIN|--- )' "$log" || true
-  if ! grep -q '^LAB-END' "$log" || grep -q '^--- FAIL' "$log"; then
+  grep -E '^(LAB-BEGIN|LAB-NO-RESULT|--- )' "$log" || true
+  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT)' "$log"; then
     echo "   FAILED (see $log)"
     failed=$((failed + 1))
   fi
