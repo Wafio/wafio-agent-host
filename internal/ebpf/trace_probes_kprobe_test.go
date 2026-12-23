@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -69,9 +70,10 @@ func TestTracepointFormatCopiesUser(t *testing.T) {
 func TestKprobeTwinsAreTheUserStringSyscalls(t *testing.T) {
 	copies70 := []string{"execve", "execveat", "openat", "openat2", "open", "creat", "unlinkat", "unlink",
 		"renameat2", "renameat", "rename", "fchmodat", "fchmodat2", "chmod", "fchownat",
-		"finit_module", "init_module", "mount", "umount", "memfd_create"}
+		"finit_module", "init_module", "mount", "umount", "memfd_create",
+		"link", "linkat", "symlink", "symlinkat", "chown", "lchown", "move_mount"}
 	for _, p := range traceProbes {
-		want := p.group == "syscalls" && slices.Contains(copies70, p.syscall())
+		want := strings.HasPrefix(p.name, "sys_enter_") && slices.Contains(copies70, p.syscall())
 		if p.kprobeTwin != want {
 			t.Errorf("%s: kprobeTwin = %v, want %v", p.name, p.kprobeTwin, want)
 		}
@@ -102,7 +104,7 @@ func TestSelectKprobeTwins(t *testing.T) {
 	// 7.0 on amd64: every twin selected, tracepoint programs kept (fallback).
 	progs := newPrograms()
 	sel := selectKprobeTwins(progs, "amd64", func(_, name string) bool { return name != "sys_enter_openat2" })
-	if len(sel) != 19 || sel["sys_enter_openat"] != "__x64_sys_openat" || sel["sys_enter_umount"] != "__x64_sys_umount" {
+	if len(sel) != 26 || sel["sys_enter_openat"] != "__x64_sys_openat" || sel["sys_enter_umount"] != "__x64_sys_umount" {
 		t.Fatalf("selected %v", sel)
 	}
 	if _, ok := sel["sys_enter_openat2"]; ok {
@@ -117,7 +119,7 @@ func TestSelectKprobeTwins(t *testing.T) {
 	if _, ok := progs["trace_sys_enter_openat"]; !ok {
 		t.Fatal("tracepoint program of a selected probe removed (no fallback)")
 	}
-	if got := kprobeTwinPrograms(sel); len(got) != 19 || !slices.Contains(got, "trace_ksys_execve") {
+	if got := kprobeTwinPrograms(sel); len(got) != 26 || !slices.Contains(got, "trace_ksys_execve") {
 		t.Fatalf("optional twins %v", got)
 	}
 

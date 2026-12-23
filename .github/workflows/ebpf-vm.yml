@@ -120,6 +120,9 @@ jobs:
           # Every scenario opens sockets, BPF maps and objects: the default 1024
           # ran out across scenarios ("too many open files" loading the object).
           ulimit -n 65536
+          # An agent that looks for containers would start Docker through its socket
+          # unit, and Docker drops the forwarded packets of the scenarios.
+          systemctl stop docker.socket docker.service 2>/dev/null || true
           cd /host
           # /host is a 9p mount served by the QEMU process on the runner, whose
           # own descriptor limit the slirp port-forward connections share: read
@@ -239,7 +242,7 @@ jobs:
         env:
           ALL: ${{ inputs.all_kernels }}
         run: |
-          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all five with all_kernels.
+          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
           if [ "$ALL" = true ]; then scripts/kernel-lab/run.sh; else scripts/kernel-lab/run.sh debian11 debian13; fi
       - name: Console logs
         if: failure()

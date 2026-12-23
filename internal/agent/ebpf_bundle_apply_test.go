@@ -61,3 +61,56 @@ func TestTraceSettingsWithoutTracingDoNotRefuseTheFirewall(t *testing.T) {
 		t.Fatalf("trace settings on a host without tracing: %v", err)
 	}
 }
+
+// A refused firewall part does not take the trace policies with it.
+func TestRefusedFirewallPartLeavesTheTracePolicies(t *testing.T) {
+	previous := ebpfGRPCTraceMgr
+	t.Cleanup(func() { ebpfGRPCTraceMgr = previous })
+	ebpfGRPCTraceMgr = wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+	err := applyEBPFBundleWith([]byte(`{"trace_policies":[{"id":5,"name":"p","action":"alert"}],"ebpf_state":{"port_policies":[{"port":22,"action":"nope"}]}}`), 1, false)
+	if err == nil || !strings.HasPrefix(err.Error(), applyRefusedPrefix) {
+		t.Fatalf("error %v, want the firewall refusal", err)
+	}
+	if got := ebpfGRPCTraceMgr.ListPolicies(); len(got) != 1 || got[0].ID != 5 {
+		t.Fatalf("trace policies %v", got)
+	}
+}
+
+// A policy pushed to a running host is judged against the one in force; the
+// restore of the saved policy is not.
+func TestRefusedPolicyIsJudgedAgainstTheOneInForce(t *testing.T) {
+	denyAll := &wafebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}
+	cfg := &wafebpf.FullConfigAPI{Global: wafebpf.GlobalConfigAPI{EnableConntrack: true}}
+	asked := 0
+	env := firewallEnv{sshPorts: []uint16{22}, exemptions: true,
+		acceptRefused: func(wafebpf.FirewallSafetyInput, bool, error) ([]wafebpf.FirewallWarning, error) {
+			asked++
+			return []wafebpf.FirewallWarning{{Code: "SSH_ALLOW_REQUIRED"}}, nil
+		}}
+	s := &ebpfDesiredState{Config: cfg, PortPolicyConfig: denyAll}
+	if warnings, err := validateEBPFStateWith(s, env); err != nil || len(warnings) != 1 || asked != 1 {
+		t.Fatalf("warnings %v, error %v, asked %d times", warnings, err, asked)
+	}
+	namedWas := namedSSHPorts
+	t.Cleanup(func() { namedSSHPorts = namedWas })
+	namedSSHPorts = func() []uint16 { return nil }
+	s.saved = true
+	if _, err := validateEBPFStateWith(s, env); err == nil || asked != 1 {
+		t.Fatalf("error %v, asked %d times, want the restore judged alone", err, asked)
+	}
+}
+
+// An applied state tries the XDP address families that could not be armed again.
+func TestAppliedStateRearmsXDP(t *testing.T) {
+	previous, rearmWas := ebpfGRPCEBPFMgr, rearmXDP
+	t.Cleanup(func() { ebpfGRPCEBPFMgr, rearmXDP = previous, rearmWas })
+	ebpfGRPCEBPFMgr = wafebpf.NewManager(wafebpf.ManagerConfig{}, nil)
+	armed := 0
+	rearmXDP = func(*wafebpf.Manager) { armed++ }
+	if err := applyEBPFBundleWith([]byte(`{"ebpf_state":{}}`), 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if armed != 1 {
+		t.Fatalf("armed %d times, want once", armed)
+	}
+}

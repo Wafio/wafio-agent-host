@@ -171,9 +171,9 @@ func TestTraceOpenResultDecoding(t *testing.T) {
 	}
 }
 
-// An open whose path the entry probe could not read says so on its
+// An event whose path the entry probe could not read says so on its
 // description: an empty path was lost, a path read at exit may have changed
-// since the kernel copied it. Other opens and other event types carry no note.
+// since the kernel copied it. Other events carry no note.
 func TestPathLateOpenIsMarked(t *testing.T) {
 	late := rawOpenEvent(t, 3, traceEvtOpenResult|traceEvtPathLate, TraceEventSizeWithIdentity)
 	if got := late.ToTraceEvent(0).Description; !strings.HasSuffix(got, " [path read at exit]") {
@@ -187,7 +187,6 @@ func TestPathLateOpenIsMarked(t *testing.T) {
 	for name, raw := range map[string]*RawTraceEvent{
 		"read at entry":  rawOpenEvent(t, 3, traceEvtOpenResult, TraceEventSizeWithIdentity),
 		"older object":   rawOpenEvent(t, 0, 0, TraceEventSize),
-		"other event":    {EventType: TraceUnlink, ProcFlags: traceEvtPathLate},
 		"bit of another": rawOpenEvent(t, 0, traceEvtArgsUnreadable, TraceEventSizeWithIdentity),
 	} {
 		if got := raw.ToTraceEvent(0).Description; strings.Contains(got, "[path") {

@@ -94,6 +94,13 @@ func (e *GeoIPEnricher) EnrichIP(ip string) {
 	e.mu.Unlock()
 }
 
+// Forget drops what was pushed to the geoip map, for a map that is new.
+func (e *GeoIPEnricher) Forget() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	clear(e.seen)
+}
+
 // reserve marks ip as being looked up and reports whether the caller should
 // look it up (false: already known). A cache that has reached limit entries,
 // the size of the kernel map (0: no limit), is cleared first: the kernel map

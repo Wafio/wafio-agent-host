@@ -198,7 +198,7 @@ struct conn_key {
     struct ip_key dst;
     __be16 sport;
     __be16 dport;
-    __u8   proto;         /* IPPROTO_TCP or IPPROTO_UDP */
+    __u8   proto;         /* other than TCP and UDP: both ports are 0 */
     __u8   pad[3];
 } __attribute__((packed));
 
@@ -222,9 +222,11 @@ struct conn_key {
 #define CONN_VERIFIED (1U << 29)
 /* CONN_HOST_ACKED: XDP ingress entry of an inbound TCP connection on which
  * TC saw the host send a segment without SYN or RST after the handshake (an
- * ACK or data). Together with CONN_VERIFIED and tcp_state 1 it exempts the
+ * ACK or data). Together with CONN_VERIFIED and tcp_state 1 or 2 it exempts the
  * connection from the per-IP rate limit; a blind spoofed handshake
- * gets a reset from the host instead (TC then sets tcp_state 3). */
+ * gets a reset from the host instead (TC then sets tcp_state 3). Only the
+ * host closes a CONN_VERIFIED entry, with its FIN or RST, and only its SYN-ACK
+ * starts a new connection on it. */
 #define CONN_HOST_ACKED (1U << 28)
 #define CONN_TCP_TTL_NS 300000000000ULL
 /* Established inbound TCP connections (tcp_state 1) keep their egress reply
@@ -233,6 +235,8 @@ struct conn_key {
  * speaks first after five quiet minutes. */
 #define CONN_TCP_EST_TTL_NS 432000000000000ULL
 #define CONN_UDP_TTL_NS 30000000000ULL
+/* How long TC ingress checks frames after XDP could not read their ports. */
+#define L4_CUT_TTL_NS 1000000000ULL
 
 /* ct_fresh: a conntrack entry last seen at `last` is fresh at `now` when it is
  * younger than ttl. A timestamp up to 1 s in the future also counts as fresh:
@@ -284,7 +288,7 @@ struct perf_event_data {
     __u8   proto;
     __u8   action;          /* ACTION_ALLOW/DROP/LOG */
     __u8   reason;          /* see EVENT_REASON_* below */
-    __u8   tcp_flags;
+    __u8   tcp_flags;       /* ICMP and ICMPv6: the message type */
     __u32  pkt_len;
     __u32  rule_id;         /* which rule triggered (for audit) */
 } __attribute__((packed));
@@ -412,8 +416,15 @@ struct port_policy_config {
     __u32 enabled;           /* master enable for port policies */
     __u32 default_ingress;   /* 0=allow-all, 1=deny-all (allowlist mode) */
     __u32 default_egress;    /* 0=allow-all, 1=deny-all (allowlist mode) */
-    __u32 pad;
+    __u32 other_proto;       /* OTHER_PROTO_*: bits 0-7 ingress, 8-15 egress */
 };
+
+/* What a default deny does with a protocol other than TCP and UDP that no
+ * rule names. A protocol rule is a port rule with port 0 and the protocol
+ * number. An unknown value means OTHER_PROTO_ALLOW. */
+#define OTHER_PROTO_ALLOW     0
+#define OTHER_PROTO_ESSENTIAL 1
+#define OTHER_PROTO_DENY      2
 
 /* Maximum entries for port policy maps */
 #define MAX_PORT_POLICIES     4096

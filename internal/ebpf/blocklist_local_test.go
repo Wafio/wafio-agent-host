@@ -34,7 +34,12 @@ func TestBlocklistEntryIsLocal(t *testing.T) {
 		{"203.0.113.0/24", false},
 		{"2001:db8::7", false},
 		{"10.0.0.5", false},
-		{"not-an-ip", false}, // the manager reports malformed entries
+		{"not-an-ip", false},              // the manager reports malformed entries
+		{"126.255.255.0-127.0.0.9", true}, // a range that reaches loopback
+		{"0.0.0.1-255.255.255.255", true},
+		{"0.0.0.0-0.0.0.3", true},
+		{"0.0.0.0-255.255.255.255", false}, // the wildcard, spelled as a range
+		{"203.0.113.1-203.0.113.200", false},
 	}
 	for _, tc := range tests {
 		if got := blocklistEntryIsLocal(tc.entry); got != tc.want {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,7 +53,7 @@ type lsmMaps struct {
 	paths    *ebpf.Map
 	stats    *ebpf.Map
 	// arms of correlation chains: by tgid, by cgroup, and the latest expiry.
-	armTask, armCgroup, armUntil *ebpf.Map
+	armTask, armCgroup, armUntil lsmArmMap
 
 	mu          sync.Mutex // one writer at a time; guards the fields below
 	armEnd      uint64     // the latest arm expiry written to armUntil
@@ -62,6 +63,13 @@ type lsmMaps struct {
 	paths0      map[string]struct{}
 	last        *lsmTables // last written, nil before the first write
 	policies    []uint32   // Kill policies with a hook whose program is attached
+}
+
+// lsmArmMap is the part of an arm map the agent uses.
+type lsmArmMap interface {
+	Update(key, value any, flags ebpf.MapUpdateFlags) error
+	Delete(key any) error
+	Lookup(key, valueOut any) error
 }
 
 // lsmQuiesce is how long writeLSM waits between switching policy matching off
@@ -152,7 +160,7 @@ func loadLSM(path string, protected, traceConfig *ebpf.Map, logf func(string, ..
 		paths0:    map[string]struct{}{},
 	}
 	if l.ctl == nil || l.slots == nil || l.names == nil || l.paths == nil || l.stats == nil ||
-		l.armTask == nil || l.armCgroup == nil || l.armUntil == nil {
+		coll.Maps[lsmMapArmTask] == nil || coll.Maps[lsmMapArmCgroup] == nil || coll.Maps[lsmMapArmUntil] == nil {
 		coll.Close()
 		return nil, fmt.Errorf("%s lacks an LSM map", path)
 	}
@@ -332,6 +340,10 @@ type lsmArmEntry struct {
 // expired ones (the kernel maps are LRU and bounded on their own).
 const lsmArmSweepAt = 4096
 
+// lsmArmMax bounds the armed entities the agent remembers to what the two
+// kernel maps hold (4096 by task, 1024 by cgroup).
+const lsmArmMax = 4096 + 1024
+
 // armLSM arms the last step of chain ruleID for a.Key. Without the LSM
 // object it does nothing: the chain still kills when it completes.
 func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
@@ -364,6 +376,11 @@ func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
 		}
 	}
 	m := l.arms[a.Key]
+	if m == nil && len(l.arms) >= lsmArmMax {
+		if err := l.dropSoonestArmLocked(); err != nil {
+			return err
+		}
+	}
 	if m == nil {
 		m = map[string]lsmArmEntry{}
 		l.arms[a.Key] = m
@@ -437,7 +454,7 @@ func (tm *TraceManager) releaseLSMArm(evt *TraceEvent, key lsmArmKey, ruleID str
 		return false, nil
 	}
 	if h, ok := lsmEventHooks[evt.EventName]; ok && e.hooks&(1<<h.hook) != 0 &&
-		e.armedAt < evt.MonotonicNs && evt.MonotonicNs < e.expires {
+		e.armedAt < evt.MonotonicNs && evt.MonotonicNs < e.expires && l.armedLocked(key, 1<<h.hook, evt.MonotonicNs) {
 		for _, name := range l.attached {
 			if lsmProgramHook[name] == h.hook {
 				denied = true
@@ -451,6 +468,36 @@ func (tm *TraceManager) releaseLSMArm(evt *TraceEvent, key lsmArmKey, ruleID str
 	e.expires = min(e.expires, now+u64FromInt64(lsmArmCompletionGrace.Nanoseconds()))
 	l.arms[key][ruleID] = e
 	return denied, l.writeArmLocked(key, now)
+}
+
+// armedLocked reports whether the kernel still holds key's arm for the hook bit
+// at time at: the LRU arm maps drop entries on their own when full.
+func (l *lsmMaps) armedLocked(key lsmArmKey, hook, at uint64) bool {
+	var v lsmArm
+	var err error
+	if key.Cgroup != 0 {
+		err = l.armCgroup.Lookup(key.Cgroup, &v)
+	} else {
+		err = l.armTask.Lookup(key.TGID, &v)
+	}
+	return err == nil && v.StartTicks == key.StartTicks && v.Hooks&hook != 0 && v.ExpiresNs > at
+}
+
+// dropSoonestArmLocked forgets the armed entity whose arms run out first.
+func (l *lsmMaps) dropSoonestArmLocked() error {
+	var soonest lsmArmKey
+	first := uint64(math.MaxUint64)
+	for key, m := range l.arms {
+		var last uint64
+		for _, e := range m {
+			last = max(last, e.expires)
+		}
+		if last < first {
+			soonest, first = key, last
+		}
+	}
+	delete(l.arms, soonest)
+	return l.deleteArmLocked(soonest)
 }
 
 // clearLSMArms takes every arm away (the kill chains changed).
@@ -531,6 +578,9 @@ func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {
 	}
 	return err
 }
+
+// lsmStatUnsure is LSM_STAT_UNSURE, an index of wafio_lsm_stats.
+const lsmStatUnsure uint32 = 3
 
 // lsmStatus is the LSM part of the trace status: the Kill policies that deny,
 // operations they denied, and operations denied for a pending SIGKILL (a kernel

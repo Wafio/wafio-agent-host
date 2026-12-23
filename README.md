@@ -34,7 +34,7 @@ the firewall and trace policy model and a few helpers come from
   root or the capabilities listed under "Capabilities".
 - To build the BPF objects: `clang`, `llvm` and `libbpf-dev` on Linux, or Docker.
 - For the gates: `golangci-lint`, and `gitleaks` or Docker.
-- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.5.0`, which `go`
+- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.7.0`, which `go`
   fetches from the public wafio-cp-backend repository. To change `shared` and this
   agent together, check out wafio-cp-backend next to this repo and use an untracked
   workspace that replaces the module (`go.work` is in `.gitignore`):
@@ -126,6 +126,81 @@ before 5.11 charge BPF maps to the memlock limit). `CAP_KILL` is for enforcement
 across users. `CAP_SYS_PTRACE` lets the agent read `/proc/<pid>/exe` of root
 daemons to protect them; without it only PID 1 and the agent are protected.
 
+### A firewall that does not start, or loses a hook
+
+A failed start of the firewall does not stop the agent. Tracing, the control
+connection and the local API go on. The agent tries the firewall again after 5
+seconds, then twice as long each time up to a minute, for as long as it runs.
+The log names a reason once, and again after an hour if it is still the same.
+The status sent to the control plane says that the firewall is not running, why,
+and when the next try is (`down_reason`, `next_retry_at` and a coverage note).
+When three loads in a row fail in a way that the next would repeat (a kernel
+without the feature, a damaged object file, a driver that refuses the MTU), the
+objects are loaded once in ten minutes, and at once when the files, the
+interface or its MTU change.
+
+With `--xdp-mode auto`, a driver that refuses the program in native mode gets it
+in generic mode, and the status reports `skb`. A mode set by hand is kept.
+
+While the firewall runs, the agent checks every 5 seconds that its hooks are
+still attached. A detached hook is attached again and the others stay as they
+are. A hook that keeps being detached, or cannot be put back, is tried less
+often, down to once a minute, each hook on its own, and the status says why.
+When the interface was removed or made again, the firewall starts again on the
+new one. A program that is not the agent's is left on its hook, and the status
+names it. XDP is not attached again over a policy in force that would close SSH.
+
+A firewall that starts late does what a start of the agent does: it restores the
+saved policy with the same SSH check, takes over the connections the host
+forwards, and then gets the current policy from the control plane. A host whose
+firewall did not start at boot can therefore begin to enforce its saved policy
+later, without a restart.
+
+### SSH ports in the lockout check
+
+The agent refuses a firewall state that drops ingress by default without a
+permanent ALLOW rule for SSH, and one SSH port must be allowed. A listener is an
+SSH one when an `sshd` or `dropbear` process holds it, or when systemd holds it
+for socket activation, on 22 or on a port that an `ssh*.socket` unit names. The
+ports of sockets that root owns count. When root owns none, those of other users
+count, beyond loopback when there is one, and a state that closes 22 then gets
+the warning `SSH_PORT_ASSUMED`. With no SSH listener at all, the port is 22.
+While only a systemd socket listens and no SSH daemon of root holds a port, 22
+counts as well, with the warning `SSH_PORT_ASSUMED`.
+
+With `--grpc-server` set, the agent restores the saved policy at start, before it
+sets up the stream and also when it cannot (a certificate file that cannot be
+read). It looks the control plane up first, but goes on after 250 ms without an
+answer; an egress Deny All then
+allows DNS until the address is known. When HTTP push stands in for the stream,
+the address and port of `--server-url` pass the firewall too. Where the URL
+names a host, an egress Deny All keeps DNS allowed for as long as push stands
+in, and the name is looked up again for each new connection. If this check refuses the policy, but it
+allows a port that an `sshd` or `dropbear` process listens on (22 when none
+does), it is restored all the same and the log says which port to allow.
+
+A change to a running firewall that fails this check is refused, with one
+exception. It is applied, and the log names the port, when an SSH listener was
+found, the policy in force is enforced and drops by default, that policy does
+not open the port either, and the change either
+
+- keeps open another SSH port that is open now, such as a user's `sshd` beside
+  root's, or
+- without such a port, keeps every rule that lets an SSH port in and every
+  allowlist entry, starts or lengthens no rule that drops an SSH port, and makes
+  geo allow mode no tighter.
+
+In both cases the change must add no block wider than an IPv4 /8 or an IPv6 /16,
+except an egress block of a whole family, which lets SSH replies through, and it
+must not grow the blocks to half an address family. The check compares rules. It
+does not know which address you administer from, so read a new block or drop
+rule as you would with no check at all. In this state the agent also reports the
+open SSH ports to the control plane, so that the policy can still be edited
+there.
+
+The listeners are read again for each change, except a block of single
+addresses, which uses a reading at most a minute old.
+
 ### Kill with BPF-LSM
 
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
@@ -133,8 +208,8 @@ in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
 exec, an open (including the creation of an `O_CREAT` open and a truncation),
 an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
-address, a `socket()` call, a module load or a `bpf()` call. The kill still
-follows. A policy goes into the kernel only when
+address or, over IPv4 and IPv6, to a port, a `socket()` call, a module load or a
+`bpf()` call. The kill still follows. A policy goes into the kernel only when
 the kernel can match it exactly: process names as whole names, absolute path
 prefixes, a user, one IPv4 address, up to 8 ports, and a minimum severity no
 higher than the lowest severity of the event. A policy on event types and
@@ -183,10 +258,49 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could
   but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
-  policies that deny in the kernel), `lsm_denied` (operations they denied) and
-  `lsm_denied_killed` (operations denied because SIGKILL was already pending).
+  policies that deny in the kernel), `lsm_denied` (operations they denied),
+  `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a
+  very long path: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
+
+### Coverage of a policy
+
+A policy has a coverage (`enforcement_coverage`), whatever its action. With
+`standard` it matches the calls in the first column of the table in
+[What the trace records](#what-the-trace-records), and `match_filename` against the
+path the event carries. A policy without the field, or with a value the agent does
+not know, is `standard`. With `full` it matches the same action done another way as
+well:
+
+- the calls in the second column of that table;
+- both names of a rename or a link, and the name of a symlink;
+- a path of 256 to 510 bytes to its end;
+- a path below `/proc/self/root`, read without that prefix;
+- a chown by a path that starts from a directory descriptor;
+- a program started as `./program`, below the directory it was started from.
+
+A Kill policy kills for these, and for what `standard` matches as before. For what
+follows it only records an alert, and the log entry says so:
+
+- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
+  32-bit system call: ordinary programs make them;
+- `tkill`, which names a thread that can be the caller's own;
+- a path whose directory is not known: a relative path of a process that has exited,
+  or a path below `/proc/self/cwd` or `/proc/self/fd`;
+- a path written with `..` behind a directory, which may step back over a symlink;
+- a relative program path without a recorded directory, because the directory is
+  very deep or the program has more than four arguments. It is joined to the
+  directory of the process when the file there is the program that runs. Otherwise
+  only its file name is known, so `./payload` run from any directory can match a
+  policy that names `/usr/bin/payload`;
+- the text of a symlink;
+- a path or address the kernel could not read from the process.
+
+A relative exec path stays as the process wrote it in the event, which also carries
+the directory. Correlation chains and what BPF-LSM denies are the same for both
+coverages.
 
 ### Correlation chains that kill
 
@@ -267,6 +381,13 @@ file is one that only root can write and sits on the filesystem of the directory
 its path names; for a path that is not bound to a unit the process must also be
 in the host mount namespace. `systemd-executor` is the helper
 systemd 255 and later run between PID 1 and each service.
+
+The checks of a process whose executable names a protected binary read its
+files, which can wait on the process or on a file system. They do not hold up the
+event reader: when they take longer than 50 ms, the event says the kill is
+`requested` and the outcome follows in the enforcement log. While two checks of
+one process, or 64 in all, are waiting, a further kill of theirs is not sent and
+is logged as failed.
 
 A protected process also gets `exe_verified` on its own trace events, so the
 control plane can tell the WAF agent reading its TLS key, or the nginx master
@@ -417,6 +538,10 @@ there, fix its directory and restart the process. `unit_check=unavailable` means
 namespace of its own and finds no readable `system.slice` under PID 1's root: the
 WAF agent and systemd-networkd are then not protected, and a warning names them.
 
+When more processes qualify than the kernel map holds (1,024), the processes
+matched by name come first and the configured executables share the rest, the
+oldest process of each first.
+
 Read that line first. It names the kernel map (`map=trace_protected_tgids`), says
 how many entries the agent wrote at start (`protected_tgids=`) against how many
 processes matched (`matched_processes=`), and shows `kernel_missing=` when fewer
@@ -437,12 +562,71 @@ each value the start time of that process in clock ticks (field 22 of
 `/proc/<pid>/stat`). The image map is the `hash` with `key 16B` and the budget map
 is the `array`.
 
+### What the trace records
+
+The trace object records system calls at their entry, by event type. A type also
+covers the calls that do the same thing, and the event names the one that was used,
+for example `setuid(0) requested [setresuid]`:
+
+| Event | Also recorded for | Only when |
+|---|---|---|
+| `kill` | `tgkill`, `tkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | the target is another process and the signal is not 0 |
+| `rename` | `link`, `linkat`, `symlink`, `symlinkat` | always; the file is the old name, the arguments hold the new one |
+| `chmod` | `fchmod` | the file gains a set-ID, execute or world-write bit |
+| `chown` | `chown`, `lchown`, `fchown` | `fchown`: the owner changes |
+| `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that is not root and holds ID 0 nowhere takes it with its capability |
+| `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
+| `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
+| `connect` | a send with `MSG_FASTOPEN` | always |
+| `mount` | `move_mount` | always |
+| `accept4` | `accept` | a policy with full coverage can match it |
+| `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
+
+A container can have a user namespace of its own (LXC, rootless Podman, Docker with
+`userns-remap`). Its root is an ordinary user of the host, so what the calls of the
+second column do there to an owner, a mode or an ID has severity low. So has a new
+owner or mode of a pseudo terminal (`/dev/pts/<number>`) anywhere: `sudo`, `sshd`
+and `login` give a terminal to its user that way.
+
+Kill chains and enforcement policies with standard coverage match the calls in the
+first column. The events of the second column are recorded, go to the detection rules
+and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial
+works on the operation itself, whichever call asks for it (see "Kill with BPF-LSM").
+
+A path is the one the call names, made absolute with the directory of that moment:
+the working directory or the directory descriptor. The kernel records that directory
+with the event when its names are up to 63 bytes long and at most 16 levels deep (8
+for a rename and for a program), else the agent asks `/proc` when it reads the event.
+Symbolic links in a path stay as they are. The event says how sure its values are:
+
+- `[path read at exit]`: the page of the path was not in memory when the call
+  started, so it was read when the call returned. An `exec` has the kernel's own copy
+  and needs no mark.
+- `[path unreadable]`, `[arguments unreadable]`, `[address unreadable]`: the value could
+  not be read. `args_unreadable` is set.
+- `[path of N bytes, the middle is missing]`: the event holds 255 bytes from each end
+  of a path. Up to 510 bytes it is whole.
+- `path_unresolved`: the directory of the path, or the file behind a descriptor, had
+  no name any more when the agent looked.
+
+The marks do not change what a policy with standard coverage matches.
+
+While one of the two trace rings is 6/8 full, one user in one cgroup gets 1,024
+events a second of what would otherwise always be kept, so one busy or hostile
+process does not take the room of the others. Events of a kernel Kill are not
+counted. The trace reports what it left out for this in the ring headroom alert, as
+events of any severity, with severity high.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the
 control plane takes events more slowly than the host produces them, a full queue
 drops the oldest event of the most droppable class first: noise, then watched,
-then significant. The trace status counts the drops by class (`queue_dropped_*`).
+then significant. Within significant, HIGH and alerted events go after the
+others, and kills and kill outcomes last. The trace status
+counts the drops by class (`queue_dropped_*`).
+
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.
 
@@ -516,6 +700,17 @@ directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. T
 slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
 
+The enforcement log is bounded too: when it is full it gives up its oldest
+least severe entry, so kills stay longest, then HIGH and CRITICAL events. A
+kill that fails again for the same policy or chain, process and kind of event
+within a minute goes before all of these; until then it is kept and sent like
+any other. The journal gets each line about one policy and process at most once
+a minute, with the number left out before it. The local API also shows the
+entries already sent to the control plane, until new ones need their room. Its
+event stream sends a new client the log once, then each new or changed entry.
+Clearing the log through the API empties what it shows. Entries not yet sent
+are still sent, unless the log fills up: it gives up cleared entries first.
+
 ### Memory use and map sizes
 
 The firewall keeps its state in BPF maps that the kernel preallocates when the
@@ -576,8 +771,8 @@ protection goes off without a signal.
 
 | Map | When full |
 |---|---|
-| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. |
-| `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. |
+| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
 | `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry); if the jail is still full the local API answers `409 IP_LIST_FULL` and the refusal is counted. A jailed address is never evicted, and the WAF agent still blocks at L7. |
@@ -601,29 +796,88 @@ which marks the host degraded in the fleet view. The agent logs a WARN when a ma
 becomes full, at most once every 10 minutes for each map. A full map during a flood
 is the table doing its job: raise the scale only when it is full without one.
 
-**Restart and upgrade.** Nothing is pinned: every start creates its maps at the
-size it computes, so a change of size or of the agent version cannot meet an old
-map. Every restart loses the conntrack table, the detection counters, the jail,
-the bandwidth accounting and the geoip cache, whatever the size; the policy comes
-back from the last good state. Inbound flows to allowed ports pass and TC adopts
-them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers on
-the host's next outbound packet. Jail entries return when the WAF agent jails the
-address again. Geo allow mode starts its grace again. The last good restore cannot
-fail on size, because the egress capacity does not depend on the scale. TC takes
-size and flags of every shared map from the XDP map, so a size difference between
-two objects cannot switch the firewall off. On a kernel that attaches TC through a
-legacy clsact filter (before 6.6), a start removes the `wafio_` filters that a
-killed agent left behind. Between the old programs detaching and the new ones
-attaching the host runs unfiltered; `docs/lab.md` has the measured time.
+**Restart and upgrade.** Every start creates its maps at the size it computes, so a
+change of size or of the agent version cannot meet an old map. One map outlives the
+agent: the conntrack table, pinned as `wafio_conntrack` in `--pin-path`
+(`/sys/fs/bpf/wafio`, for root only). The next start reads there which connections
+the firewall accepted, also after a crash, and then puts its own table in that place.
+The table keeps its memory while the agent is stopped, about 10 MB at the smallest
+scale and 76 MB at full scale; after an uninstall, remove the directory or reboot.
+Every restart begins with an empty conntrack table and loses the detection counters,
+the jail, the bandwidth accounting and the geoip cache, whatever the size; the policy
+comes back from the last good state. Inbound flows to allowed ports pass and TC
+adopts them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers
+on the host's next outbound packet.
+
+A TCP connection the host forwards, of a container or a guest, has no socket here:
+with the policy back, and before it connects to the control plane, the start copies
+those that cross the interface from the kernel's own table (netfilter conntrack,
+which address translation uses). The interface may be a member of a bond or a bridge,
+or carry VLANs. The start copies only connections that both sides use and that the
+policy would let open now (IP lists, jail, geo, port policy). A forwarded connection
+that the policy refuses ends, also one opened before the policy was back. One that a
+client opened must also have been accepted by the firewall, before the restart or
+after the attach, and keeps the time of its last packet: one that had ended stays
+ended. When a client opened it while no agent ran, it goes on under egress
+allow; under egress Deny All the client has to connect again. The first start after
+an upgrade from a version that did not keep the table (2.3.0 and older) treats all of
+them this way. The log says how many connections were taken over, how many were
+refused and how many the firewall did not see open. 240000 connections take about 7
+seconds, or twice that with half a CPU; after 30 seconds the start goes on without
+the rest. Every packet still meets the port policy. Jail entries return when the WAF
+agent jails the address again. Geo allow mode starts its grace again; a forwarded
+connection must come from an allowed country.
+
+The last good restore cannot fail on size, because the egress capacity does not
+depend on the scale. TC takes size and flags of every shared map from the XDP map, so
+a size difference between two objects cannot switch the firewall off. On a kernel
+that attaches TC through a legacy clsact filter (before 6.6), a start removes the
+`wafio_` filters that a killed agent left behind. Between the old programs detaching
+and the new ones attaching the host runs unfiltered; `docs/lab.md` has the measured
+time.
 
 **Known limits.** Under egress Deny All, a DNAT or container flow whose entry was
-evicted or lost is cut until the client reconnects: the socket proof sees only
-sockets of the host namespace, and a fix needs the netfilter conntrack kfuncs
-(kernel 6.0 and later). Host-opened UDP has no proof and recovers only on the
-host's next outbound packet. An agent with old objects ignores the setting, and a
-new agent with old objects sizes the maps by name but keeps an LRU jail (no full
-signal) and has no socket proof; the bundle ships the objects with the binary, so
-this happens only on a mixed manual install.
+evicted is cut until the client reconnects: the socket proof sees only sockets of
+the host namespace, and a fix needs the netfilter conntrack kfuncs (kernel 6.0 and
+later). After a restart the same holds for connections that are not in the netfilter
+table, such as those of a virtual machine on a bridge without `br_netfilter`. Host-opened
+UDP has no proof and recovers only on the host's next outbound packet. An agent with
+old objects ignores the setting, and a new agent with old objects sizes the maps by
+name but keeps an LRU jail (no full signal) and has no socket proof; the bundle ships
+the objects with the binary, so this happens only on a mixed manual install.
+
+### What a default deny drops
+
+A default deny (Deny All) of a direction drops every TCP and UDP packet that no
+rule allows and that is no reply. TCP and UDP port 0 is no service: no rule can
+allow it, and a default deny drops it. The control plane, DHCP and IPv6 neighbour
+and router discovery from the link (hop limit 255) always pass, to a global address
+too. So does the reset the host sends for a connection it does not know, for example
+after a reboot, and the peer's reset of a connection the host opened. A connection
+the host opens from a service port meets the egress policy like any other.
+
+Protocols without ports have a mode of their own for each direction: the policy names
+it in `other_protocols_ingress` and `other_protocols_egress`, and the objects read it
+from `other_proto` in `struct port_policy_config`. A policy without it means allow.
+The agent refuses an unknown name, and announces the firewall feature
+`other_protocols` when both loaded objects apply the mode.
+
+| Mode | Passes |
+|---|---|
+| allow (0) | Every protocol other than TCP and UDP. |
+| essential (1) | ICMP and ICMPv6 errors, a ping to this host and its answer, multicast listener and router discovery, and the answers to an SCTP, GRE, ESP or other flow that a protocol rule allowed. The list follows RFC 4890 section 4.4.1 and the ufw defaults. |
+| deny (2) | Only what the host would lose its network without: ICMP fragmentation needed, ICMPv6 packet too big, multicast listener reports, and neighbour and router discovery. |
+
+A port rule with port 0 and a protocol number allows that protocol in every mode:
+GRE is `{"port": 0, "proto": "gre"}`, or `"47"`. Such a rule can only allow. The
+tunnels (IPIP 4, GRE 47, ESP 50, AH 51), SCTP 132, VRRP 112, IGMP 2 and a ping that
+this host starts (ICMP 1, ICMPv6 58, egress) need one under essential and deny. A
+dropped packet gives an event with the protocol, the ICMP type (`icmp_type`, byte
+`tcp_flags` of the kernel event) and the reason `port_policy`; in monitor mode it
+passes and the event says `would_drop`.
+
+An XDP buffer can end before the ports of a packet with long IPv6 extension
+headers. TC ingress then applies the port policy.
 
 ### eBPF objects ship with the binary
 

@@ -123,6 +123,9 @@ func refreshControlPlaneEndpoints(ctx context.Context, serverAddr string) []neti
 	if mgr == nil {
 		return nil
 	}
+	if push := pushFallbackServer.Load(); push != nil {
+		return pinPushServer(ctx, mgr, *push, serverAddr, net.DefaultResolver.LookupNetIP)
+	}
 	return refreshPinnedEndpoints(ctx, serverAddr, mgr, net.DefaultResolver.LookupNetIP)
 }
 
@@ -141,6 +144,9 @@ func refreshPinnedEndpoints(ctx context.Context, serverAddr string, mgr cpEndpoi
 	answer := endpoints
 	endpoints = withProven(answer)
 	if err := mgr.SetControlPlaneEndpoints(endpoints); err != nil {
+		if errors.Is(err, wafebpf.ErrNotRunning) {
+			return nil // no dataplane to pin them in
+		}
 		if errors.Is(err, wafebpf.ErrNoControlPlaneMap) {
 			if cpMapMissingLogged.CompareAndSwap(false, true) {
 				log.Printf("[ebpf-grpc] control-plane pass-through unavailable: %v", err)

@@ -52,6 +52,9 @@ type priorityMaps struct {
 // serializes priorityNameKeys and keepNameKeys); it must not take tm.mu.
 func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	tm.writeLSM(routes.LSM)
+	if err := tm.acceptProbe.need(routes.Accept); err != nil {
+		tm.log.Printf("accept() probe not attached: %v", err)
+	}
 	// The push queue keeps what the kernel never sheds, and
 	// the kernel's own exemption is written whether or not the priority ring
 	// is read: neither touches the ring's maps or its attach flag.
@@ -64,7 +67,11 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	for et := uint32(1); et <= TraceEventMax; et++ {
 		var val [8]byte
 		if sev, ok := routes.Types[et]; ok {
-			binary.LittleEndian.PutUint32(val[0:4], 1)
+			on := uint32(1)
+			if _, full := routes.FullTypes[et]; full {
+				on = traceRuleFull
+			}
+			binary.LittleEndian.PutUint32(val[0:4], on)
 			binary.LittleEndian.PutUint32(val[4:8], sev)
 		}
 		if err := m.rules.Update(et, val, ebpf.UpdateAny); err != nil {
@@ -72,9 +79,9 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 			return
 		}
 	}
-	want := make(map[uint64]struct{}, len(routes.OpenNames))
-	for name := range routes.OpenNames {
-		want[traceNameHash(name)] = struct{}{}
+	want := make(map[uint64]uint8, len(routes.OpenNames))
+	for name, paths := range routes.OpenNames {
+		want[traceNameHash(name)] = paths
 	}
 	for key := range tm.priorityNameKeys {
 		if _, keep := want[key]; !keep {
@@ -84,15 +91,15 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 			delete(tm.priorityNameKeys, key)
 		}
 	}
-	for key := range want {
-		if _, have := tm.priorityNameKeys[key]; have {
+	for key, paths := range want {
+		if have, ok := tm.priorityNameKeys[key]; ok && have == paths {
 			continue
 		}
-		if err := m.names.Update(key, uint8(1), ebpf.UpdateAny); err != nil {
+		if err := m.names.Update(key, paths, ebpf.UpdateAny); err != nil {
 			tm.log.Printf("kill-candidate routing: openat name: %v (map full: those opens use the shared ring below the policy severity)", err)
 			continue
 		}
-		tm.priorityNameKeys[key] = struct{}{}
+		tm.priorityNameKeys[key] = paths
 	}
 	var ctl [8]byte
 	binary.LittleEndian.PutUint32(ctl[0:4], 1) // attached: the agent reads the ring
@@ -167,7 +174,7 @@ func (tm *TraceManager) readShedCounters() map[uint32]uint64 {
 		return nil
 	}
 	out := make(map[uint32]uint64)
-	for et := uint32(1); et <= TraceEventMax; et++ {
+	for et := traceShedShare; et <= TraceEventMax; et++ {
 		if n := sumPerCPU(tm.shedStatsMap, et); n > 0 {
 			out[et] = n
 		}

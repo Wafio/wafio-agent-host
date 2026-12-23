@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -119,9 +120,12 @@ func (m *Manager) readRawMetrics() (*MetricsVal, error) {
 // ReadMetrics returns the latest aggregated metrics snapshot.
 func (m *Manager) ReadMetrics() (*Metrics, error) {
 	m.lastMetricsMu.RLock()
-	defer m.lastMetricsMu.RUnlock()
-	if m.lastMetrics == nil {
+	last := m.lastMetrics
+	m.lastMetricsMu.RUnlock() // before m.mu: cleanup takes them the other way round
+	if last == nil {
 		// Compute on demand if poller hasn't run yet.
+		m.mu.RLock()
+		defer m.mu.RUnlock()
 		raw, err := m.readRawMetrics()
 		if err != nil {
 			return nil, err
@@ -150,8 +154,22 @@ func (m *Manager) ReadMetrics() (*Metrics, error) {
 			Timestamp:           time.Now(),
 		}, nil
 	}
-	snap := *m.lastMetrics
+	snap := *last
 	return &snap, nil
+}
+
+const (
+	// pruneVisitMax is how many entries of one detection map a tick reads, and
+	// pruneDeleteMax where it stops freeing: the next tick goes on from there.
+	pruneVisitMax  = 65536
+	pruneDeleteMax = 4096
+	pruneBatch     = 4096
+)
+
+// pruneState is where the prune of one detection map stands.
+type pruneState struct {
+	m      *ebpf.Map
+	cursor ebpf.MapBatchCursor
 }
 
 // Reclaim a bounded batch of idle entries. A deletion can race a first packet
@@ -175,31 +193,50 @@ func (m *Manager) pruneDetectionState() {
 	if scan.WindowNs == 0 {
 		scan.WindowNs = 10_000_000_000
 	}
-	for _, table := range []struct {
+	for i, table := range []struct {
 		m      *ebpf.Map
 		window uint64
 	}{{m.rateStateMap, rate.WindowNs}, {m.synStateMap, rate.WindowNs}, {m.portscanMap, scan.WindowNs}} {
 		if table.m == nil {
 			continue
 		}
-		value := make([]byte, table.m.ValueSize())
-		var key IPKey
-		keys := make([]IPKey, 0, 256)
-		iter := table.m.Iterate()
-		for iter.Next(&key, &value) {
-			start := binary.LittleEndian.Uint64(value[:8])
-			if now >= start && now-start > 2*table.window {
-				keys = append(keys, key)
-				if len(keys) >= 4096 {
-					break
-				}
-			}
+		st := &m.prune[i]
+		if st.m != table.m {
+			*st = pruneState{m: table.m}
 		}
-		for _, key := range keys {
-			if err := table.m.Delete(key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-				m.log.Printf("detection state cleanup: %v", err)
-				break
-			}
+		if err := st.step(now, 2*table.window); err != nil {
+			m.log.Printf("detection state cleanup: %v", err)
 		}
 	}
+}
+
+// step deletes the entries idle for longer than idle among the next
+// pruneVisitMax of the map. An entry starts with the time of its window.
+func (st *pruneState) step(now, idle uint64) error {
+	keys := make([]IPKey, pruneBatch)
+	values := newByteArrays(st.m.ValueSize(), pruneBatch)
+	at := reflect.ValueOf(values)
+	for visited, freed := 0, 0; visited < pruneVisitMax && freed < pruneDeleteMax; {
+		n, err := st.m.BatchLookup(&st.cursor, keys, values, nil)
+		if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			st.cursor = ebpf.MapBatchCursor{}
+			return err
+		}
+		for i := range n {
+			start := binary.LittleEndian.Uint64(at.Index(i).Slice(0, 8).Bytes())
+			if now < start || now-start <= idle {
+				continue
+			}
+			freed++
+			if err := st.m.Delete(keys[i]); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				return err
+			}
+		}
+		visited += n
+		if err != nil || n == 0 { // the end of the map: start over next tick
+			st.cursor = ebpf.MapBatchCursor{}
+			break
+		}
+	}
+	return nil
 }

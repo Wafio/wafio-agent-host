@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/cilium/ebpf/perf"
 )
@@ -28,6 +29,7 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 	if m.perfReader == nil {
 		return
 	}
+	var loss lossLog
 	for {
 		record, err := m.perfReader.Read()
 		if err != nil {
@@ -44,7 +46,9 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 		}
 		if record.LostSamples > 0 {
 			m.perfLostSamples.Add(record.LostSamples)
-			m.log.Printf("perf lost %d samples", record.LostSamples)
+			if n, ok := loss.note(time.Now(), record.LostSamples); ok {
+				m.log.Printf("perf lost %d samples", n)
+			}
 			continue
 		}
 		ev, err := ParsePerfEvent(record.RawSample)
@@ -65,6 +69,27 @@ func (m *Manager) perfReaderLoop(ctx context.Context) {
 		default:
 		}
 	}
+}
+
+// perfLossLogEvery spaces the log lines about lost perf samples; the status
+// counter has every one.
+const perfLossLogEvery = 10 * time.Second
+
+// lossLog adds up lost samples between two log lines.
+type lossLog struct {
+	last    time.Time
+	pending uint64
+}
+
+// note records n lost samples and returns the sum to log, if a line is due.
+func (l *lossLog) note(now time.Time, n uint64) (uint64, bool) {
+	l.pending += n
+	if !l.last.IsZero() && now.Sub(l.last) < perfLossLogEvery {
+		return 0, false
+	}
+	sum := l.pending
+	l.last, l.pending = now, 0
+	return sum, true
 }
 
 // recordEvent stores event in the recent ring for API reads and in the push

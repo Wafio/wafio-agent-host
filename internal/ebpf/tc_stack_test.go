@@ -187,6 +187,7 @@ var (
 	objdumpStack   = regexp.MustCompile(`r10 - (0x[0-9a-f]+|\d+)`)
 	objdumpCopy    = regexp.MustCompile(`^(r\d+) = r10$`)
 	objdumpAdd     = regexp.MustCompile(`^(r\d+) \+= -(0x[0-9a-f]+|\d+)$`)
+	objdumpWrite   = regexp.MustCompile(`^(r\d+) \S*= `)
 )
 
 // parseBPFStack reads `llvm-objdump -t` (symbols) and `llvm-objdump -dr`
@@ -271,6 +272,9 @@ func parseBPFStack(syms, dump string) (*bpfStackInfo, error) {
 			if v, err := strconv.ParseInt(c[2], 0, 32); err == nil && int(v) > fn.frame {
 				fn.frame = int(v)
 			}
+			delete(copies[fn], c[1])
+		} else if c := objdumpWrite.FindStringSubmatch(insn); c != nil {
+			delete(copies[fn], c[1]) // no stack address any more
 		}
 		for _, s := range objdumpStack.FindAllStringSubmatch(insn, -1) {
 			if v, err := strconv.ParseInt(s[1], 0, 32); err == nil && int(v) > fn.frame {

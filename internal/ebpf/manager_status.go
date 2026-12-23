@@ -20,7 +20,7 @@ func (m *Manager) Status() Status {
 		DecodeFailures:  m.decodeFailures.Load(),
 		QueueDropped:    m.pushQueue.dropped(),
 		QueueDepth:      m.pushQueue.len(),
-		Running:         m.running,
+		Running:         m.running && !m.xdpLost,
 		Interface:       m.ifName,
 		InterfaceIdx:    m.ifIndex,
 		XDPAttached:     m.xdpLink != nil,
@@ -28,6 +28,9 @@ func (m *Manager) Status() Status {
 		TCEgress:        m.tcEgressLink != nil || m.legacyTC != nil && m.legacyTC.attached(netlink.HANDLE_MIN_EGRESS),
 		XDPMode:         m.cfg.XDPMode.String(),
 		PinPath:         m.cfg.PinPath,
+	}
+	if m.running {
+		s.XDPMode = m.xdpMode.String()
 	}
 	s.EgressIPv6Supported = s.TCEgress && m.tcColl != nil && m.tcColl.Maps["wafio_packet_abi"] != nil
 	s.GeoAllowSupported = m.geoConfigMap != nil && m.geoCIDR4Map != nil && m.geoCIDR6Map != nil
@@ -48,6 +51,9 @@ func (m *Manager) Status() Status {
 		s.StartedAt = m.startedAt
 		s.UptimeSeconds = time.Since(m.startedAt).Seconds()
 	}
+	if m.downReason != "" {
+		m.addDownLocked(&s)
+	}
 	if kver, err := kernelVersion(); err == nil {
 		s.KernelVersion = kver
 	}
@@ -67,10 +73,33 @@ func (m *Manager) Status() Status {
 	return s
 }
 
+// addDownLocked says in s that the firewall, or a part of it, is not in place,
+// why, and when it is tried again. The reason is also a coverage warning, which
+// control planes show without knowing the other two fields.
+func (m *Manager) addDownLocked(s *Status) {
+	s.DownReason, s.NextRetryAt = m.downReason, m.nextRetry
+	note := func(what string) string {
+		return fmt.Sprintf("%s: %s; next try at %s", what, m.downReason, m.nextRetry.UTC().Format(time.RFC3339))
+	}
+	if m.running {
+		what := "kernel firewall is incomplete"
+		if !s.Running {
+			what = "kernel firewall is not running"
+		}
+		s.CoverageWarnings = append(s.CoverageWarnings, note(what))
+		return
+	}
+	s.Interface = m.cfg.Interface
+	// Nothing is attached: the notes on what the attached objects cannot do
+	// would only hide this one.
+	s.CoverageWarnings = []string{note("kernel firewall is not running")}
+}
+
 // coverageWarningsLocked lists what the attached objects and hooks cannot do,
 // from the baseline notes down to the unattached TC hooks.
 func (m *Manager) coverageWarningsLocked(s *Status) []string {
 	warnings := append([]string(nil), BaselineCoverageNotes...)
+	warnings = append(warnings, m.xdpUnfiltered...)
 	if !s.EgressIPv6Supported {
 		warnings = append(warnings, "IPv6 egress filtering unavailable on attached object")
 	}
@@ -188,6 +217,20 @@ func (m *Manager) AllowlistPortsSupported() bool {
 
 func (m *Manager) allowlistPortsSupportedLocked() bool {
 	return m.allow4Map != nil && m.allow6Map != nil && m.allowScopesMap != nil
+}
+
+// OtherProtocolsSupported reports whether both loaded objects apply the mode for
+// protocols without ports and port rules with port 0 (they have the
+// wafio_other_proto marker).
+func (m *Manager) OtherProtocolsSupported() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.otherProtocolsSupportedLocked()
+}
+
+func (m *Manager) otherProtocolsSupportedLocked() bool {
+	return m.xdpColl != nil && m.xdpColl.Maps[mapOtherProto] != nil &&
+		m.tcColl != nil && m.tcColl.Maps[mapOtherProto] != nil
 }
 
 // SetAllowlistScopedSkipped records how many port-scoped allowlist entries

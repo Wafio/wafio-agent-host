@@ -17,7 +17,8 @@
  *     event is never killed).
  * PID 1, the agent and the processes in trace_protected_tgids are never
  * denied; kernel threads and user-mode helpers (no mm) are never matched by a
- * policy, since they make no traced syscall. trace_protected_tgids and
+ * policy, since they make no traced syscall. A condition that cannot be checked
+ * denies nothing and is counted. trace_protected_tgids and
  * trace_config_map are the trace object's maps, shared at load.
  *
  * Hooks: bprm_check_security (exec), file_open, path_mknod (the creation of
@@ -42,6 +43,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define LSM_NAME_LEN  64
 #define LSM_COMM_LEN  16
 #define LSM_PORTS     8
+#define LSM_SCRATCHES 4 /* hooks of one CPU that can hold a scratch at once */
 
 #define LSM_HOOK_EXEC        0
 #define LSM_HOOK_OPEN        1
@@ -69,7 +71,8 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define LSM_STAT_POLICY  0 /* denied by a compiled Kill policy */
 #define LSM_STAT_PENDING 1 /* denied because SIGKILL was pending */
 #define LSM_STAT_ARMED   2 /* denied by an arm of a correlation chain */
-#define LSM_STATS        3
+#define LSM_STAT_UNSURE  3 /* a condition of a policy could not be checked: not denied for it */
+#define LSM_STATS        4
 
 /* lsm_arm.flags and lsm_view.armed: connect and send are denied only to a
  * public address (dest_scope public of the chain's last stage). */
@@ -145,6 +148,7 @@ struct lsm_path_key {
 };
 
 struct lsm_scratch {
+    __u64 busy; /* hooks that hold it or ask for it (lsm_scratch) */
     struct lsm_path_key path;
     char name[LSM_NAME_LEN];
     char raw[LSM_PATH_LEN];
@@ -203,7 +207,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __type(key, __u32);
     __type(value, struct lsm_scratch);
-    __uint(max_entries, 1);
+    __uint(max_entries, LSM_SCRATCHES);
 } wafio_lsm_scratch SEC(".maps");
 
 struct {
@@ -378,10 +382,31 @@ static __always_inline int lsm_extra(struct lsm_scratch *s)
     return 0;
 }
 
-/* The verdict once the gate passed. exec: s->name holds the exec basename,
- * path: s->path holds a resolved path. */
-static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct lsm_scratch *s,
-                                      int exec, int path, __be32 ip, __u16 port)
+/* A hook can be preempted by another task's on its CPU, so it claims a scratch of
+ * its own. The kernel keeps it on the CPU, and only the one hook that finds the
+ * count at 1 after adding itself has the scratch. 0: all are taken. */
+static __always_inline struct lsm_scratch *lsm_scratch(void)
+{
+    #pragma clang loop unroll(full)
+    for (__u32 i = 0; i < LSM_SCRATCHES; i++) {
+        __u32 key = i;
+        struct lsm_scratch *s = bpf_map_lookup_elem(&wafio_lsm_scratch, &key);
+        if (!s)
+            return 0;
+        __sync_fetch_and_add(&s->busy, 1);
+        if (*(volatile __u64 *)&s->busy == 1)
+            return s;
+        __sync_fetch_and_add(&s->busy, -1);
+    }
+    return 0;
+}
+
+/* The verdict once the gate passed. exec: 1 s->name holds the exec basename, -1
+ * its path is too long to know it. path: 1 s->path holds a resolved path, -1 the
+ * hook has one that did not resolve. A condition that cannot be checked does not
+ * deny: the agent sees the count, and the kill path decides on the event. */
+static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct lsm_scratch *s,
+                                       int exec, int path, __be32 ip, __u16 port)
 {
     if (pending) {
         lsm_count(LSM_STAT_PENDING);
@@ -392,11 +417,17 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
         return lsm_deny();
     }
     __u64 cand = v->cand;
-    if (cand & v->need_name)
-        cand &= ~v->need_name | (s ? lsm_name_mask(s, exec) : 0);
+    if (cand & v->need_name) {
+        __u64 names = s ? lsm_name_mask(s, exec > 0) : 0;
+        if ((!s || exec < 0) && (cand & v->need_name & ~names))
+            lsm_count(LSM_STAT_UNSURE);
+        cand &= ~v->need_name | names;
+    }
     if (cand & v->need_path) {
         __u64 pmask = 0;
-        if (path && s) {
+        if (path < 0)
+            lsm_count(LSM_STAT_UNSURE);
+        if (path > 0 && s) {
             s->path.prefixlen = LSM_PATH_LEN * 8;
             __u64 *m = bpf_map_lookup_elem(&wafio_lsm_paths, &s->path);
             if (m)
@@ -405,8 +436,12 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
         cand &= ~v->need_path | pmask;
     }
     if (!(cand & ~v->need_extra)) {
-        if (!cand || !s)
+        if (!cand)
             return lsm_allow();
+        if (!s) {
+            lsm_count(LSM_STAT_UNSURE);
+            return lsm_allow();
+        }
         s->cand = cand;
         s->uid = (__u32)bpf_get_current_uid_gid();
         s->ip = ip;
@@ -418,10 +453,14 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
     return lsm_deny();
 }
 
-static __always_inline struct lsm_scratch *lsm_scratch(void)
+/* lsm_verdict, and the scratch is free again. */
+static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct lsm_scratch *s,
+                                      int exec, int path, __be32 ip, __u16 port)
 {
-    __u32 zero = 0;
-    return bpf_map_lookup_elem(&wafio_lsm_scratch, &zero);
+    int ret = lsm_verdict(v, pending, s, exec, path, ip, port);
+    if (s)
+        __sync_fetch_and_add(&s->busy, -1);
+    return ret;
 }
 
 SEC("lsm/bprm_check_security")
@@ -433,7 +472,7 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
-        return lsm_decide(&v, pending, 0, 1, 0, 0, 0);
+        return lsm_decide(&v, pending, 0, -1, -1, 0, 0);
     /* Basename of the path as the caller gave it, as the trace event names
      * it: found by a backward scan of at most LSM_NAME_LEN bytes (a longer
      * basename matches no term), then read straight into s->name. */
@@ -463,8 +502,8 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
     }
     /* A direct load: bpf_d_path needs the BTF pointer, not a probe-read copy. */
     struct file *file = bprm->file;
-    int path = file && bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0;
-    return lsm_decide(&v, pending, s, 1, path, 0, 0);
+    int path = file && bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
+    return lsm_decide(&v, pending, s, n < LSM_PATH_LEN ? 1 : -1, path, 0, 0);
 }
 
 /* An open with O_CREAT has created the file before this hook runs: the denial
@@ -481,8 +520,8 @@ int BPF_PROG(wafio_lsm_open, struct file *file)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
-        return lsm_decide(&v, pending, 0, 0, 0, 0, 0);
-    int path = bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0;
+        return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
+    int path = bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
     return lsm_decide(&v, pending, s, 0, path, 0, 0);
 }
 
@@ -545,6 +584,14 @@ static __always_inline int lsm_v6_public(struct sockaddr *address, int addrlen)
     return 1;
 }
 
+/* A port is a port in both families: the agent kills for an IPv6 one too. */
+static __always_inline __u16 lsm_v6_port(struct sockaddr *address, int addrlen)
+{
+    if (addrlen < LSM_SIN6_LEN_RFC2133)
+        return 0;
+    return __builtin_bswap16(BPF_CORE_READ((struct sockaddr_in6 *)address, sin6_port));
+}
+
 SEC("lsm/socket_connect")
 int BPF_PROG(wafio_lsm_connect, struct socket *sock, struct sockaddr *address, int addrlen)
 {
@@ -557,15 +604,17 @@ int BPF_PROG(wafio_lsm_connect, struct socket *sock, struct sockaddr *address, i
     __u16 fam = BPF_CORE_READ(address, sa_family);
     if (lsm_ipv4(address, addrlen, fam, &ip, &port))
         v.dest_public = lsm_v4_public(ip);
-    else if (fam == AF_INET6)
+    else if (fam == AF_INET6) {
         v.dest_public = lsm_v6_public(address, addrlen);
+        port = lsm_v6_port(address, addrlen);
+    }
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, ip, port);
 }
 
 /* Every socket write passes here; only a send that names a destination
  * (sendto, sendmsg with msg_name) is a traced sendto's operation. A sendmsg
  * with a destination, and an AF_UNSPEC destination on an AF_INET socket, are
- * matched as well: the trace exports neither, so they would bypass a policy. */
+ * matched as well: a policy means them too. */
 SEC("lsm/socket_sendmsg")
 int BPF_PROG(wafio_lsm_send, struct socket *sock, struct msghdr *msg, int size)
 {
@@ -585,8 +634,10 @@ int BPF_PROG(wafio_lsm_send, struct socket *sock, struct msghdr *msg, int size)
     int namelen = BPF_CORE_READ(msg, msg_namelen);
     if (lsm_ipv4(name, namelen, fam, &ip, &port))
         v.dest_public = lsm_v4_public(ip);
-    else if (fam == AF_INET6)
+    else if (fam == AF_INET6) {
         v.dest_public = lsm_v6_public(name, namelen);
+        port = lsm_v6_port(name, namelen);
+    }
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, ip, port);
 }
 
@@ -659,8 +710,7 @@ static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d
  * its root, into s->path. bpf_d_path is not allowed in the path_* hooks
  * before 6.x (and never in path_mknod), so these hooks walk instead. A
  * chroot does not shorten the path, unlike bpf_d_path in exec and open.
- * Returns 1 when the whole path fits a key; 0 means no path condition can
- * match. */
+ * Returns 1 when the whole path fits a key. */
 static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
                                          struct dentry *start, struct dentry *leaf)
 {
@@ -717,8 +767,8 @@ static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struc
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
-        return lsm_decide(&v, pending, 0, 0, 0, 0, 0);
-    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), BPF_CORE_READ(p, dentry), name);
+        return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
+    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), BPF_CORE_READ(p, dentry), name) ? 1 : -1;
     return lsm_decide(&v, pending, s, 0, path, 0, 0);
 }
 

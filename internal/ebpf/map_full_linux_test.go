@@ -84,21 +84,30 @@ func newEventDrain(t *testing.T, c *cebpf.Collection) *eventDrain {
 	return &eventDrain{t: t, rd: rd}
 }
 
-// drain returns the events read since the last call.
+// drain returns how many events were written since the last call.
 func (d *eventDrain) drain() int {
 	d.t.Helper()
-	n := 0
+	return len(d.events())
+}
+
+// events returns the events written since the last call.
+func (d *eventDrain) events() (evs []PerfEventData) {
+	d.t.Helper()
 	for {
 		d.rd.SetDeadline(time.Now().Add(30 * time.Millisecond))
 		rec, err := d.rd.Read()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return n
+			return evs
 		}
 		if err != nil {
 			d.t.Fatalf("read events: %v", err)
 		}
 		if rec.LostSamples == 0 {
-			n++
+			ev, err := ParsePerfEvent(rec.RawSample)
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			evs = append(evs, ev)
 		}
 	}
 }
@@ -366,7 +375,7 @@ func TestKernelMapFullSynKeepsEstablishedFlows(t *testing.T) {
 	// not track.
 	estab := mfAddr(capacity + 1000)
 	putPacketMap(t, c, mapConntrack, ConnKey{Src: mfKey(estab), Dst: mfKey(mfLocal), Sport: ntohs(40000), Dport: ntohs(443), Proto: 6},
-		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10})
+		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10 | ConnVerified | ConnHostAcked})
 	if got := runPacket(t, c, mfTCP(estab, 40000, 443, 0x10)); got != xdpPas {
 		t.Errorf("ACK of an established flow: verdict %d, want pass", got)
 	}
@@ -432,12 +441,12 @@ func TestKernelMapFullConntrackSocketProof(t *testing.T) {
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedTCP, Proto: 6, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedUDP, Proto: 17, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 
-	// Twice the capacity in distinct spoofed ACK and UDP flows to allowed
+	// Twice the capacity in distinct spoofed SYN and UDP flows to allowed
 	// ports. All pass, and the table stays at its size.
 	for n := 0; n < capacity; n++ {
 		src := mfAddr(n)
-		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x10)); got != xdpPas {
-			t.Fatalf("spoofed ACK %d to an allowed port: verdict %d, want pass", n, got)
+		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x02)); got != xdpPas {
+			t.Fatalf("spoofed SYN %d to an allowed port: verdict %d, want pass", n, got)
 		}
 		if got := runPacket(t, c, mfUDP(src, 40000, allowedUDP)); got != xdpPas {
 			t.Fatalf("spoofed UDP %d to an allowed port: verdict %d, want pass", n, got)
@@ -821,6 +830,7 @@ func TestKernelMapFullLRUEvict(t *testing.T) {
 	})
 
 	t.Run("geoip", func(t *testing.T) {
+		pinToOneCPU(t) // an entry still pending on another CPU is never evicted
 		c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
 		mgr, _ := bareManager(t, sizes, c, nil)
 		capacity := int(c.Maps[mapGeoIP].MaxEntries())

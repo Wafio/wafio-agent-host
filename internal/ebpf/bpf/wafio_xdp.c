@@ -60,6 +60,15 @@ struct {
     __type(value, __u32);
 } wafio_allow_scopes SEC(".maps");
 
+/* Presence, here and in the TC object, tells the agent that the objects read
+ * port_policy_config.other_proto and protocol rules (port 0). */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} wafio_other_proto SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __type(key, struct subnet_v4_key);
@@ -807,31 +816,28 @@ syn_pressure_active(struct rate_config *rcfg, __u64 now_ns) {
     return ps->count > (__u64)rcfg->syn_pressure_pps;
 }
 
-/* conntrack_established: does this exact flow have an established entry? */
-static __always_inline int
-conntrack_established(struct conn_key *ck) {
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, ck);
-    return cv && cv->tcp_state == 1;
-}
-
 /* tcp_flow_accepted: the packet belongs to an inbound TCP connection
  * this host accepted: the conntrack entry for exactly this tuple is
- * established (tcp_state 1), TC verified it (CONN_VERIFIED: the host
- * answered the SYN with a SYN-ACK, or the kernel holds the connection and a
- * listener owns the port) and the host has since sent a segment
- * without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot complete the
- * handshake blind: the host resets the bad ACK and TC closes the entry. Out of line: the 48-byte key lives in
- * its own frame, not in the packet program's (TestXDPStackHeadroom). */
+ * established (tcp_state 1) or closing (2: the host sent its FIN), TC verified
+ * it (CONN_VERIFIED: the host answered the SYN with a SYN-ACK, or the kernel
+ * holds the connection and a listener owns the port) and the host has since
+ * sent a segment without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot
+ * complete the handshake blind: the host resets the bad ACK and TC closes the
+ * entry. Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom). */
 static __noinline int
 tcp_flow_accepted(struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport) {
-    struct conn_key ck = {};
-    __builtin_memcpy(&ck.src, src, sizeof(*src));
-    __builtin_memcpy(&ck.dst, dst, sizeof(*dst));
-    ck.sport = sport;
-    ck.dport = dport;
-    ck.proto = IPPROTO_TCP;
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &ck);
-    return cv && cv->tcp_state == 1 &&
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.sport = sport;
+    b->ck.dport = dport;
+    b->ck.proto = IPPROTO_TCP;
+    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    return cv && (cv->tcp_state == 1 || cv->tcp_state == 2) &&
            (cv->flags_seen & (CONN_VERIFIED | CONN_HOST_ACKED)) == (CONN_VERIFIED | CONN_HOST_ACKED);
 }
 
@@ -871,21 +877,13 @@ check_syn_flood(struct ip_key *src_ip, struct ip_key *dst_ip, __u32 ports,
      * flood the per-IP LRU table would be exhausted within seconds, evicting
      * legitimate flows. While global SYN pressure exceeds the threshold:
      *   1. allocate NO new per-IP state (spoofed sources cannot evict),
-     *   2. drop SYNs from sources without an established conntrack entry.
+     *   2. drop SYNs that do not belong to a connection the host accepted.
      * Established flows keep flowing; brand-new legitimate connections are
      * shed for the duration of the flood (full stateless SYN cookies are
      * tracked separately: kernel 5.17+ helpers). */
     if (syn_pressure_over(rcfg, now_ns)) {
-        /* The flow key is built here, in this helper's frame, not the
-         * packet program's (TestXDPStackHeadroom). ports: sport << 16 |
-         * dport, both as on the wire. */
-        struct conn_key ck = {};
-        __builtin_memcpy(&ck.src, src_ip, sizeof(*src_ip));
-        __builtin_memcpy(&ck.dst, dst_ip, sizeof(*dst_ip));
-        ck.sport = (__be16)(ports >> 16);
-        ck.dport = (__be16)ports;
-        ck.proto = IPPROTO_TCP;
-        if (!conntrack_established(&ck)) {
+        /* ports: sport << 16 | dport, both as on the wire. */
+        if (!tcp_flow_accepted(src_ip, dst_ip, (__be16)(ports >> 16), (__be16)ports)) {
             struct metrics_val *m = get_metrics();
             if (m) __sync_fetch_and_add(&m->syn_pressure_drops, 1);
             return configured_action;
@@ -1143,162 +1141,6 @@ geo_allow_verdict(__u8 *cidr, struct ip_key *src, struct ip_key *dst,
  *  CHECK: CONNECTION TRACKING
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* mark: CONN_REPLY when the packet was a reply to a host-opened flow, so TC
- * never mistakes this inbound-direction entry for a tracked inbound
- * connection (which would exempt the flow from the egress port filter).
- *
- * DHCP server replies (UDP 67 → 68, DHCPv6 547 → 546) are never tracked:
- * as an inbound connection they made TC pass the client's
- * next request to that server as a reply, past egress Deny All, family-wide
- * blocks and the expiry of the learned server. DHCP rides only on the
- * request-bound exemptions (xdp_dhcp4_reply / tc_dhcp_client). */
-
-/* Out of line (TestXDPStackHeadroom): the key and the new entry live in
- * wafio_xdp_ct_buf, not in wafio_xdp_v4/v6's frame. Arguments are
- * packed to fit the five registers: ports = sport << 16 | dport (wire order),
- * meta = proto | tcp_flags << 8 | CONN_REPLY mark << 16 | trusted << 17. The
- * clock is read here (nanoseconds after the packet program's). */
-static __noinline int
-update_conntrack_ool(struct ip_key *src, struct ip_key *dst, __u32 ports, __u32 meta,
-                     __u32 pkt_len) {
-    __be16 sport = (__be16)(ports >> 16);
-    __be16 dport = (__be16)ports;
-    __u8 proto = meta & 0xff;
-    __u8 tcp_flags = (meta >> 8) & 0xff;
-    __u32 mark = (meta & (1U << 16)) ? CONN_REPLY : 0;
-    int trusted = (meta >> 17) & 1;
-    __u64 now_ns = bpf_ktime_get_ns();
-    if (proto == IPPROTO_UDP &&
-        ((sport == bpf_htons(67) && dport == bpf_htons(68)) ||
-         (sport == bpf_htons(547) && dport == bpf_htons(546))))
-        return 0;
-    __u32 zero = 0;
-    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
-    if (!b)
-        return 0;
-    __builtin_memset(&b->ck, 0, sizeof(b->ck));
-    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
-    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
-    b->ck.sport = sport;
-    b->ck.dport = dport;
-    b->ck.proto = proto;
-
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
-    if (cv) {
-        cv->last_seen_ns = now_ns;
-        __sync_fetch_and_add(&cv->packets, 1);
-        __sync_fetch_and_add(&cv->bytes, pkt_len);
-        /* Plain read-modify-write, not an atomic OR (the fetch/OR atomics
-         * need Linux 5.12; 5.8–5.11 reject the object). TC egress sets
-         * CONN_VERIFIED / CONN_REPLY on this entry the same way
-         * (tc_verify_inbound), so a concurrent update can drop its mark: a
-         * lost CONN_REPLY means a re-check with the same result, a lost
-         * CONN_VERIFIED a re-check that can fail for a DNAT'd connection. */
-        cv->flags_seen |= tcp_flags | mark;
-
-        /* Update TCP state machine */
-        if (tcp_flags & 0x04) cv->tcp_state = 3; /* RST */
-        else if (tcp_flags & 0x01) cv->tcp_state = 2; /* FIN */
-        else if ((tcp_flags & 0x12) == 0x10 && cv->tcp_state == 0)
-            cv->tcp_state = 1; /* ACK after SYN → established */
-    } else {
-        /* Pressure mode: do not allocate new conntrack entries: a spoofed
-         * SYN flood must not evict legitimate flows from this LRU table.
-         * A pure ACK (a completed handshake) still allocates, and so does
-         * an allowlisted (trusted) source: TC exempts a
-         * connection's replies, its SYN-ACK included, only with the entry. */
-        struct rate_config *prcfg = get_rate_config();
-        if (!trusted && syn_pressure_active(prcfg, now_ns) && (tcp_flags & 0x17) != 0x10)
-            return 0;
-        __builtin_memset(&b->cv, 0, sizeof(b->cv));
-        b->cv.first_seen_ns = now_ns;
-        b->cv.last_seen_ns = now_ns;
-        b->cv.packets = 1;
-        b->cv.bytes = pkt_len;
-        b->cv.flags_seen = tcp_flags | mark;
-        /* A whole-value write: it replaces an entry TC adopted (already
-         * CONN_VERIFIED) between the lookup above and here: the same lost
-         * mark as the read-modify-write above. */
-        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
-            /* conntrack_entries counts entries created (both families, XDP
-             * and TC), not packets. */
-            struct metrics_val *cm = get_metrics();
-            if (cm) __sync_fetch_and_add(&cm->conntrack_entries, 1);
-        }
-    }
-    return 0;
-}
-
-static __always_inline void
-update_conntrack(struct ip_key *src, struct ip_key *dst,
-                 __be16 sport, __be16 dport, __u8 proto,
-                 __u8 tcp_flags, __u32 pkt_len, __u64 now_ns, __u32 mark,
-                 int trusted) {
-    (void)now_ns;
-    update_conntrack_ool(src, dst, (__u32)sport << 16 | (__u32)dport,
-                         (__u32)proto | (__u32)tcp_flags << 8 |
-                         (mark ? 1U << 16 : 0) | (trusted ? 1U << 17 : 0),
-                         pkt_len);
-}
-
-/* conntrack_reply: 1 when an inbound packet answers a fresh outbound flow
- * this host opened (CONN_OUTBOUND entry at the reverse key, written by TC
- * egress). Stale or foreign entries are removed. Inbound packets never renew
- * the authorization; only outbound packets do. */
-/* Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom); arguments
- * packed as for update_conntrack_ool: ports = sport << 16 | dport (wire
- * order), meta = proto | tcp_flags << 8. */
-static __noinline int
-conntrack_reply_ool(struct ip_key *src_key, struct ip_key *dst_key, __u32 ports,
-                    __u32 meta, __u32 pkt_len) {
-    __be16 sport = (__be16)(ports >> 16);
-    __be16 dport = (__be16)ports;
-    __u8 proto = meta & 0xff;
-    __u8 tcp_flags = (meta >> 8) & 0xff;
-    __u64 now_ns = bpf_ktime_get_ns();
-    __u32 zero = 0;
-    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
-    if (!b)
-        return 0;
-    struct conn_key *reply_ck = &b->ck;
-    __builtin_memset(reply_ck, 0, sizeof(*reply_ck));
-    __builtin_memcpy(&reply_ck->src, dst_key, sizeof(*dst_key)); /* our IP */
-    __builtin_memcpy(&reply_ck->dst, src_key, sizeof(*src_key)); /* remote IP */
-    reply_ck->sport = dport;  /* our port = dport of the incoming reply */
-    reply_ck->dport = sport;  /* remote port = sport of the incoming reply */
-    reply_ck->proto = proto;
-
-    struct conn_val *reply_cv = bpf_map_lookup_elem(&wafio_conntrack, reply_ck);
-    if (!reply_cv)
-        return 0;
-    __u64 ttl = proto == IPPROTO_TCP ? CONN_TCP_TTL_NS : CONN_UDP_TTL_NS;
-    if (!(reply_cv->flags_seen & CONN_OUTBOUND) || !ct_fresh(now_ns, reply_cv->last_seen_ns, ttl)) {
-        bpf_map_delete_elem(&wafio_conntrack, reply_ck);
-        return 0;
-    }
-    if (proto == IPPROTO_UDP ||
-        ((tcp_flags & 0x12) == 0x12 && reply_cv->tcp_state == 0) ||
-        ((tcp_flags & 0x10) && reply_cv->tcp_state == 1)) {
-        if (proto == IPPROTO_TCP)
-            reply_cv->tcp_state = 1; /* idempotent established transition */
-        __sync_fetch_and_add(&reply_cv->packets, 1);
-        __sync_fetch_and_add(&reply_cv->bytes, pkt_len);
-        if (tcp_flags & 0x05)
-            bpf_map_delete_elem(&wafio_conntrack, reply_ck);
-        return 1;
-    }
-    return 0;
-}
-
-static __always_inline int
-conntrack_reply(struct ip_key *src_key, struct ip_key *dst_key,
-                __be16 sport, __be16 dport, __u8 proto, __u8 tcp_flags,
-                __u32 pkt_len, __u64 now_ns) {
-    (void)now_ns;
-    return conntrack_reply_ool(src_key, dst_key, (__u32)sport << 16 | (__u32)dport,
-                               (__u32)proto | (__u32)tcp_flags << 8, pkt_len);
-}
-
 /* xdp_socket_state: the state of the socket the kernel holds for a TCP tuple
  * as the receiving side sees it (saddr = the packet's source), or -1 for none.
  * remote_port 0 matches the listener only. The tuple lives in the per-CPU
@@ -1326,6 +1168,216 @@ xdp_socket_state(struct xdp_md *ctx, struct xdp_ct_scratch *b, struct ip_key *sr
     int state = sk->state;
     bpf_sk_release(sk);
     return state;
+}
+
+/* mark: CONN_REPLY when the packet was a reply to a host-opened flow, so TC
+ * never mistakes this inbound-direction entry for a tracked inbound
+ * connection (which would exempt the flow from the egress port filter).
+ *
+ * DHCP server replies (UDP 67 → 68, DHCPv6 547 → 546) are never tracked:
+ * as an inbound connection they made TC pass the client's
+ * next request to that server as a reply, past egress Deny All, family-wide
+ * blocks and the expiry of the learned server. DHCP rides only on the
+ * request-bound exemptions (xdp_dhcp4_reply / tc_dhcp_client). */
+
+/* Out of line (TestXDPStackHeadroom): the key and the new entry live in
+ * wafio_xdp_ct_buf, not in wafio_xdp_v4/v6's frame. Arguments are
+ * packed to fit the five registers: ports = sport << 16 | dport (wire order),
+ * meta = proto | tcp_flags << 8 | CONN_REPLY mark << 16 | trusted << 17. The
+ * clock is read here (nanoseconds after the packet program's), the packet
+ * length from ctx. */
+static __noinline int
+update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
+                     __u32 ports, __u32 meta) {
+    __u32 pkt_len = (__u32)((long)ctx->data_end - (long)ctx->data);
+    __be16 sport = (__be16)(ports >> 16);
+    __be16 dport = (__be16)ports;
+    __u8 proto = meta & 0xff;
+    __u8 tcp_flags = (meta >> 8) & 0xff;
+    __u32 mark = (meta & (1U << 16)) ? CONN_REPLY : 0;
+    int trusted = (meta >> 17) & 1;
+    __u64 now_ns = bpf_ktime_get_ns();
+    if (proto == IPPROTO_UDP &&
+        ((sport == bpf_htons(67) && dport == bpf_htons(68)) ||
+         (sport == bpf_htons(547) && dport == bpf_htons(546))))
+        return 0;
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.sport = sport;
+    b->ck.dport = dport;
+    b->ck.proto = proto;
+
+    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    if (cv) {
+        /* Only TC writes the entry of a flow this host opened. An inbound
+         * frame matches it when it carries the host's address as source. */
+        if (cv->flags_seen & CONN_OUTBOUND)
+            return 0;
+        cv->last_seen_ns = now_ns;
+        __sync_fetch_and_add(&cv->packets, 1);
+        __sync_fetch_and_add(&cv->bytes, pkt_len);
+        /* A SYN on the ports of a closed connection starts a new one. After a
+         * connection the host accepted, the host's SYN-ACK does
+         * (tc_host_segment): until then its answer can be the ACK of the
+         * TIME_WAIT socket, which must pass. */
+        if ((tcp_flags & 0x12) == 0x02 && cv->tcp_state >= 2 && !(cv->flags_seen & CONN_VERIFIED)) {
+            cv->first_seen_ns = now_ns;
+            cv->tcp_state = 0;
+        }
+        /* Plain read-modify-write, not an atomic OR (the fetch/OR atomics
+         * need Linux 5.12; 5.8–5.11 reject the object). TC egress sets
+         * CONN_VERIFIED / CONN_REPLY on this entry the same way
+         * (tc_verify_inbound), so a concurrent update can drop its mark: a
+         * lost CONN_REPLY means a re-check with the same result, a lost
+         * CONN_VERIFIED a re-check that can fail for a DNAT'd connection. */
+        cv->flags_seen |= tcp_flags | mark;
+
+        /* Update TCP state machine. The kernel judges an inbound RST or FIN
+         * of a verified connection: the host's own closes it
+         * (tc_host_segment). */
+        if ((tcp_flags & 0x05) && !(cv->flags_seen & CONN_VERIFIED))
+            cv->tcp_state = (tcp_flags & 0x04) ? 3 : 2;
+        else if ((tcp_flags & 0x16) == 0x10 && cv->tcp_state == 0)
+            cv->tcp_state = 1; /* ACK after SYN → established */
+    } else {
+        /* The SYN-ACK writes the entry of the replies. TC removes it with the
+         * host's FIN or RST, and the last segments write none again: a closed
+         * connection keeps only its outbound entry. */
+        if (mark && proto == IPPROTO_TCP && !(tcp_flags & 0x02))
+            return 0;
+        /* A TCP segment that opens no connection allocates only when the
+         * kernel holds the connection: this LRU table is for real flows. Under
+         * SYN pressure nothing else allocates. Exempt: replies, and an
+         * allowlisted (trusted) source: TC exempts a connection's replies, its
+         * SYN-ACK included, only with the entry. */
+        if (!trusted && !mark) {
+            if (proto == IPPROTO_TCP && (tcp_flags & 0x12) != 0x02) {
+                int state = xdp_socket_state(ctx, b, src, dst, sport, dport);
+                if (state < 0 || state == BPF_TCP_LISTEN || state == BPF_TCP_TIME_WAIT ||
+                    state == BPF_TCP_CLOSE)
+                    return 0;
+            } else if (syn_pressure_active(get_rate_config(), now_ns)) {
+                return 0;
+            }
+        }
+        __builtin_memset(&b->cv, 0, sizeof(b->cv));
+        b->cv.first_seen_ns = now_ns;
+        b->cv.last_seen_ns = now_ns;
+        b->cv.packets = 1;
+        b->cv.bytes = pkt_len;
+        b->cv.flags_seen = tcp_flags | mark;
+        /* A whole-value write: it replaces an entry TC adopted (already
+         * CONN_VERIFIED) between the lookup above and here: the same lost
+         * mark as the read-modify-write above. */
+        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
+            /* conntrack_entries counts entries created (both families, XDP
+             * and TC), not packets. */
+            struct metrics_val *cm = get_metrics();
+            if (cm) __sync_fetch_and_add(&cm->conntrack_entries, 1);
+        }
+    }
+    return 0;
+}
+
+static __always_inline void
+update_conntrack(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
+                 __be16 sport, __be16 dport, __u8 proto,
+                 __u8 tcp_flags, __u32 mark, int trusted) {
+    update_conntrack_ool(ctx, src, dst, (__u32)sport << 16 | (__u32)dport,
+                         (__u32)proto | (__u32)tcp_flags << 8 |
+                         (mark ? 1U << 16 : 0) | (trusted ? 1U << 17 : 0));
+}
+
+/* note_l4_cut: the RX buffer ends before the ports, so the frame passes and TC
+ * ingress, which reads the whole packet, applies the port policy. The flow
+ * entry without ports tells it which frames these are. */
+static __noinline int
+note_l4_cut(struct ip_key *src, struct ip_key *dst, __u32 proto) {
+    __u32 zero = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &zero);
+    if (!pcfg || !pcfg->enabled)
+        return 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.proto = proto;
+    __builtin_memset(&b->cv, 0, sizeof(b->cv));
+    b->cv.first_seen_ns = bpf_ktime_get_ns();
+    b->cv.last_seen_ns = b->cv.first_seen_ns;
+    b->cv.packets = 1;
+    bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+    return 0;
+}
+
+/* conntrack_reply: 1 when an inbound packet answers a fresh outbound flow
+ * this host opened (CONN_OUTBOUND entry at the reverse key, written by TC
+ * egress). Stale or foreign entries are removed, except a stale TCP one: it
+ * still tells TC who opened the flow. Inbound packets never renew the
+ * authorization; only outbound packets do. */
+/* Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom); arguments
+ * packed as for update_conntrack_ool: ports = sport << 16 | dport (wire
+ * order), meta = proto | tcp_flags << 8. */
+static __noinline int
+conntrack_reply_ool(struct ip_key *src_key, struct ip_key *dst_key, __u32 ports,
+                    __u32 meta, __u32 pkt_len) {
+    __be16 sport = (__be16)(ports >> 16);
+    __be16 dport = (__be16)ports;
+    __u8 proto = meta & 0xff;
+    __u8 tcp_flags = (meta >> 8) & 0xff;
+    __u64 now_ns = bpf_ktime_get_ns();
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    struct conn_key *reply_ck = &b->ck;
+    __builtin_memset(reply_ck, 0, sizeof(*reply_ck));
+    __builtin_memcpy(&reply_ck->src, dst_key, sizeof(*dst_key)); /* our IP */
+    __builtin_memcpy(&reply_ck->dst, src_key, sizeof(*src_key)); /* remote IP */
+    reply_ck->sport = dport;  /* our port = dport of the incoming reply */
+    reply_ck->dport = sport;  /* remote port = sport of the incoming reply */
+    reply_ck->proto = proto;
+
+    struct conn_val *reply_cv = bpf_map_lookup_elem(&wafio_conntrack, reply_ck);
+    if (!reply_cv)
+        return 0;
+    __u64 ttl = proto == IPPROTO_UDP ? CONN_UDP_TTL_NS : CONN_TCP_TTL_NS;
+    if (!(reply_cv->flags_seen & CONN_OUTBOUND) || !ct_fresh(now_ns, reply_cv->last_seen_ns, ttl)) {
+        if (!(reply_cv->flags_seen & CONN_OUTBOUND) || proto != IPPROTO_TCP ||
+            (tcp_flags & 0x12) == 0x02)
+            bpf_map_delete_elem(&wafio_conntrack, reply_ck);
+        return 0;
+    }
+    /* Before the SYN-ACK too: a plain ACK is the answer of a peer that still
+     * holds an old connection on the ports, a reset, with or without ACK, that
+     * of a closed port or of a server that lost the connection. Only the
+     * SYN-ACK establishes the flow. */
+    if (proto != IPPROTO_TCP || (tcp_flags & 0x10) || (tcp_flags & 0x06) == 0x04) {
+        /* The kernel judges an inbound FIN or RST: the host's own reset or
+         * the TTL ends the entry. */
+        if (proto == IPPROTO_TCP && (tcp_flags & 0x16) == 0x12 && reply_cv->tcp_state == 0)
+            reply_cv->tcp_state = 1;
+        __sync_fetch_and_add(&reply_cv->packets, 1);
+        __sync_fetch_and_add(&reply_cv->bytes, pkt_len);
+        return 1;
+    }
+    return 0;
+}
+
+static __always_inline int
+conntrack_reply(struct ip_key *src_key, struct ip_key *dst_key,
+                __be16 sport, __be16 dport, __u8 proto, __u8 tcp_flags,
+                __u32 pkt_len, __u64 now_ns) {
+    (void)now_ns;
+    return conntrack_reply_ool(src_key, dst_key, (__u32)sport << 16 | (__u32)dport,
+                               (__u32)proto | (__u32)tcp_flags << 8, pkt_len);
 }
 
 /* conntrack_reply_proof: 1 when a TCP ACK (no SYN, no RST) that conntrack_reply
@@ -1453,6 +1505,10 @@ control_plane_peer(struct ip_key *peer, __be16 port, __u8 proto) {
  *  CHECK: PORT SCAN DETECTION
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* check_port_scan: over the limit, the ports the source reached within it stay
+ * open: a scan that forges the address of a client does not cut that client off
+ * the services it uses. New connections of that address to any other port drop
+ * until the window ends, since a SYN proves no address. */
 static __noinline int
 check_port_scan(struct ip_key *src_ip, __be16 dport, __u64 now_ns) {
     __u32 cfg_key = 0;
@@ -1491,21 +1547,21 @@ check_port_scan(struct ip_key *src_ip, __be16 dport, __u64 now_ns) {
         ps->drop_count = 0;
     }
     __u32 count = ps->unique_ports;
-    int seen = 0;
+    __u32 at = count; /* where the port stands in the list */
     for (__u32 i = 0; i < MAX_SCAN_PORTS; i++) {
         if (i >= count)
             break;
         if (ps->ports[i] == dport) {
-            seen = 1;
+            at = i;
             break;
         }
     }
-    if (!seen && count <= MAX_SCAN_PORTS) {
+    if (at == count && count <= MAX_SCAN_PORTS) {
         if (count < MAX_SCAN_PORTS)
             ps->ports[count] = dport;
         ps->unique_ports = count + 1;
     }
-    if (ps->unique_ports > threshold) {
+    if (at >= threshold) {
         ps->drop_count++;
         result = configured_action;
     }
@@ -1550,24 +1606,16 @@ match_port_rule(__u16 port, __u8 proto, __u8 direction, __u64 now_ns) {
     return live_port_rule(&k, now_ns);
 }
 
-static __always_inline int
-check_port_policy_ingress(__u16 dport_host, __u8 proto, __u64 now_ns, int is_reply) {
+/* other_proto_essential: a protocol without ports whose answers pass in the
+ * given direction, so its flows are tracked. Out of line: xdp_l4_stage's frame
+ * is full (TestXDPStackHeadroom). */
+static __noinline int
+other_proto_essential(__u32 proto, int egress) {
+    if (!other_proto_tracked(proto))
+        return 0;
     __u32 cfg_key = 0;
     struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
-    if (!pcfg || !pcfg->enabled)
-        return ACTION_ALLOW;
-
-    struct port_policy_val *pv = match_port_rule(dport_host, proto, PORT_DIR_INGRESS, now_ns);
-    if (pv) {
-        __sync_fetch_and_add(&pv->hit_count, 1);
-        return pv->action;
-    }
-
-    /* No live rule → default policy. Replies (and on-link DHCP replies)
-     * are exempt from the default deny only. */
-    if (!is_reply && pcfg->default_ingress == 1)
-        return ACTION_DROP;
-    return ACTION_ALLOW;
+    return pcfg && pcfg->enabled && other_proto_mode(pcfg, egress) == OTHER_PROTO_ESSENTIAL;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1615,11 +1663,12 @@ struct xdp_l4_args {
     __be16 sport;       /* wire order, 0 when unread */
     __be16 dport;
     __u8 proto;
-    __u8 tcp_flags;
+    __u8 tcp_flags;     /* ICMP and ICMPv6: the message type */
     __u8 is_reply;      /* reply to a flow this host opened (conntrack_reply) */
     __u8 dhcp_reply;    /* request-bound DHCP reply: skips the default deny only */
     __u8 l4_ok;         /* the TCP/UDP header was read */
-    __u8 pad[7];
+    __u8 icmp_aux;      /* see icmp_essential */
+    __u8 pad[6];
 };
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -1627,6 +1676,32 @@ struct {
     __type(key, __u32);
     __type(value, struct xdp_l4_args);
 } wafio_xdp_l4_args SEC(".maps");
+
+/* check_port_policy_ingress: the rule for the port, then the default deny.
+ * Replies (and on-link DHCP replies) are exempt from the default deny only. A
+ * protocol without ports asks for its rule last: one can only allow. */
+static __always_inline int
+check_port_policy_ingress(struct xdp_l4_args *a) {
+    __u32 cfg_key = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
+    if (!pcfg || !pcfg->enabled)
+        return ACTION_ALLOW;
+
+    int open = a->is_reply || a->dhcp_reply || pcfg->default_ingress != 1;
+    if (a->proto != IPPROTO_TCP && a->proto != IPPROTO_UDP) {
+        __u32 mode = other_proto_mode(pcfg, 0);
+        if (open || mode == OTHER_PROTO_ALLOW ||
+            icmp_essential(mode, a->proto, a->tcp_flags, a->icmp_aux, 0))
+            return ACTION_ALLOW;
+    }
+
+    struct port_policy_val *pv = match_port_rule(bpf_ntohs(a->dport), a->proto, PORT_DIR_INGRESS, a->now_ns);
+    if (pv) {
+        __sync_fetch_and_add(&pv->hit_count, 1);
+        return pv->action;
+    }
+    return open ? ACTION_ALLOW : ACTION_DROP;
+}
 
 __noinline int
 xdp_l4_stage(struct xdp_md *ctx) {
@@ -1652,6 +1727,14 @@ xdp_l4_stage(struct xdp_md *ctx) {
             if (a->proto == IPPROTO_TCP)
                 evt->tcp_flags = a->tcp_flags;
         }
+    } else {
+        struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_xdp_evt_buf, &zero);
+        if (evt)
+            evt->tcp_flags = a->tcp_flags;
+        /* An answer to a protocol without ports, SCTP or a tunnel. */
+        if (cfg->enable_conntrack && other_proto_essential(a->proto, 0))
+            a->is_reply = conntrack_reply(&a->src, &a->dst, 0, 0, a->proto, 0,
+                                          a->pkt_len, a->now_ns) != 0;
     }
 
     /* ── TCP: SYN flood, port scan ────────────────────────────────────── */
@@ -1679,13 +1762,17 @@ xdp_l4_stage(struct xdp_md *ctx) {
         }
 
         /* Port scan detection.
+         * Only a segment without ACK and RST counts and can be dropped: a SYN,
+         * or a NULL, FIN or XMAS probe. Open connections and answers to this
+         * host always carry one of the two.
          * Ports carrying an explicit ingress ALLOW rule are exempt from the
          * unique-dst-port tally: an administrator legitimately touches SSH +
          * dashboard + app ports from one address, and counting those ports
          * flagged the operator instead of the attacker, with the port
          * policy allow rules never consulted because this check drops
          * first. Scanners hitting non-allowed ports still trip it. */
-        if (!port_policy_has_explicit_allow(bpf_ntohs(a->dport), IPPROTO_TCP, a->now_ns)) {
+        if ((a->tcp_flags & 0x14) == 0 &&
+            !port_policy_has_explicit_allow(bpf_ntohs(a->dport), IPPROTO_TCP, a->now_ns)) {
             action = check_port_scan(&a->src, a->dport, a->now_ns);
             if (action == ACTION_DROP) {
                 struct metrics_val *metrics = get_metrics();
@@ -1705,30 +1792,28 @@ xdp_l4_stage(struct xdp_md *ctx) {
     }
 
     /* ── Port policy enforcement (ingress) ────────────────────────────── */
-    if (a->dport != 0) {
-        __u16 dport_host = bpf_ntohs(a->dport);
-        action = check_port_policy_ingress(dport_host, a->proto, a->now_ns, a->is_reply || a->dhcp_reply);
-        /* The default deny (no rule for the port) spares replies: one that
-         * lost its conntrack entry passes on socket proof. */
-        if (action == ACTION_DROP && !a->is_reply && cfg->enable_conntrack &&
-            reply_candidate(a->proto, a->tcp_flags) &&
-            !match_port_rule(dport_host, a->proto, PORT_DIR_INGRESS, a->now_ns) &&
-            conntrack_reply_proof(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags)) {
-            a->is_reply = 1;
-            action = ACTION_ALLOW;
+    /* No rule can name TCP or UDP port 0: such a packet meets the default. */
+    action = check_port_policy_ingress(a);
+    /* The default deny (no rule for the port) spares replies: one that
+     * lost its conntrack entry passes on socket proof. */
+    if (action == ACTION_DROP && !a->is_reply && cfg->enable_conntrack &&
+        reply_candidate(a->proto, a->tcp_flags) &&
+        !match_port_rule(bpf_ntohs(a->dport), a->proto, PORT_DIR_INGRESS, a->now_ns) &&
+        conntrack_reply_proof(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags)) {
+        a->is_reply = 1;
+        action = ACTION_ALLOW;
+    }
+    if (action == ACTION_DROP) {
+        struct metrics_val *metrics = get_metrics();
+        if (metrics) {
+            record_firewall_drop(metrics, a->pkt_len, cfg->mode);
+            if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
         }
-        if (action == ACTION_DROP) {
-            struct metrics_val *metrics = get_metrics();
-            if (metrics) {
-                record_firewall_drop(metrics, a->pkt_len, cfg->mode);
-                if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
-            }
-            if (cfg->log_blocked) {
-                xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, EVENT_REASON_PORT_POLICY);
-            }
-            if (cfg->mode == 1) return XDP_PASS;
-            return XDP_DROP;
+        if (cfg->log_blocked) {
+            xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, EVENT_REASON_PORT_POLICY);
         }
+        if (cfg->mode == 1) return XDP_PASS;
+        return XDP_DROP;
     }
 
     /* ── Per-IP rate limiting (new inbound flows only) ───────────────── */
@@ -1762,9 +1847,10 @@ xdp_l4_stage(struct xdp_md *ctx) {
     }
 
     /* ── Connection tracking ──────────────────────────────────────────── */
-    if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP)) {
-        update_conntrack(&a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags, a->pkt_len,
-                         a->now_ns, a->is_reply ? CONN_REPLY : 0, 0);
+    if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP ||
+                                  other_proto_essential(a->proto, 1))) {
+        update_conntrack(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags,
+                         a->is_reply ? CONN_REPLY : 0, 0);
     }
 
     return XDP_PASS;
@@ -1774,7 +1860,8 @@ xdp_l4_stage(struct xdp_md *ctx) {
 static __always_inline int
 xdp_l4_handoff(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
                __u64 now_ns, __u32 pkt_len, __be16 sport, __be16 dport,
-               __u8 proto, __u8 tcp_flags, int is_reply, int dhcp_reply, int l4_ok) {
+               __u8 proto, __u8 tcp_flags, __u8 icmp_aux, int is_reply, int dhcp_reply,
+               int l4_ok) {
     __u32 zero = 0;
     struct xdp_l4_args *a = bpf_map_lookup_elem(&wafio_xdp_l4_args, &zero);
     if (!a)
@@ -1790,6 +1877,7 @@ xdp_l4_handoff(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
     a->is_reply = is_reply != 0;
     a->dhcp_reply = dhcp_reply != 0;
     a->l4_ok = l4_ok != 0;
+    a->icmp_aux = icmp_aux;
     return xdp_l4_stage(ctx);
 }
 
@@ -1832,7 +1920,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
      * before the IP lists. Section 4 re-reads them with the full
      * bounds check. */
     __be16 sport = 0, dport = 0;
-    __u8 tcp_flags = 0;
+    __u8 tcp_flags = 0; /* ICMP: the message type */
+    __u8 icmp_code = 0;
     int l4_ok = 0;
     if (iph->protocol == IPPROTO_TCP) {
         struct tcphdr *tcph_e = (void *)iph + (iph->ihl * 4);
@@ -1848,6 +1937,13 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
             sport = udph_e->source;
             dport = udph_e->dest;
             l4_ok = 1;
+        }
+    } else if (iph->protocol == IPPROTO_ICMP) {
+        __u8 *icmp = (void *)iph + (iph->ihl * 4);
+        tcp_flags = ICMP_TYPE_UNREAD;
+        if ((void *)(icmp + 2) <= data_end) {
+            tcp_flags = icmp[0];
+            icmp_code = icmp[1];
         }
     }
 
@@ -1896,8 +1992,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
          * cannot tell the replies of an allowlisted SSH session from new
          * outbound traffic and egress Deny All drops them. */
         if (cfg->enable_conntrack && sport != 0 && dport != 0)
-            update_conntrack(&src_key, &dst_key, sport, dport, iph->protocol,
-                             tcp_flags, pkt_len, now_ns, is_reply ? CONN_REPLY : 0, 1);
+            update_conntrack(ctx, &src_key, &dst_key, sport, dport, iph->protocol,
+                             tcp_flags, is_reply ? CONN_REPLY : 0, 1);
         return XDP_PASS;
     }
     if (action == ACTION_DROP) {
@@ -1932,11 +2028,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
             action = ACTION_ALLOW;
         } else {
             action = ACTION_DROP;
-            if (iph->protocol == IPPROTO_ICMP) {
-                __u8 *icmp = (void *)iph + (iph->ihl * 4);
-                if ((void *)(icmp + 1) <= data_end && geo_icmp4_exempt(icmp[0]))
-                    action = ACTION_ALLOW;
-            }
+            if (iph->protocol == IPPROTO_ICMP && geo_icmp4_exempt(tcp_flags))
+                action = ACTION_ALLOW;
             if (action == ACTION_DROP) {
                 struct geo_cidr_v4_key glk = { .prefixlen = 32, .addr = iph->saddr };
                 action = geo_allow_verdict(bpf_map_lookup_elem(&wafio_geo_cidr4, &glk),
@@ -1967,12 +2060,13 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
         }
     }
 
-    /* The RX buffer cut the TCP/UDP header (parse_packet -3). The IP
-     * lists and geo above have decided on the sound IP header; the checks
-     * below need the L4 header, so the frame passes as it always did (TC
-     * and the stack see the full packet). */
-    if (l4_cut)
+    /* The RX buffer ends before the ports. The IP lists and geo above have
+     * decided on the sound IP header; TC ingress applies the port policy. A
+     * frame cut in the TCP options has ports and flags: it goes on. */
+    if (l4_cut && !l4_ok) {
+        note_l4_cut(&src_key, &dst_key, iph->protocol);
         return XDP_PASS;
+    }
 
     if (cfg->max_payload_bytes > 0) {
         __u32 ip_hdr_len = iph->ihl * 4;
@@ -1994,7 +2088,7 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
 
     /* ── 4.–7. SYN flood, port scan, port policy, rate limit, conntrack ── */
     return xdp_l4_handoff(ctx, &src_key, &dst_key, now_ns, pkt_len, sport, dport,
-                          iph->protocol, tcp_flags, is_reply, dhcp_reply, l4_ok);
+                          iph->protocol, tcp_flags, icmp_code, is_reply, dhcp_reply, l4_ok);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -2041,7 +2135,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
      * deny; control-plane replies always pass. Section 3 re-reads the
      * header with the full bounds check. */
     __be16 sport = 0, dport = 0;
-    __u8 tcp_flags = 0;
+    __u8 tcp_flags = 0; /* ICMPv6: the message type */
     int l4_ok = 0;
     if (headers->proto == IPPROTO_TCP) {
         volatile __u32 early_offset = headers->l4_offset;
@@ -2064,6 +2158,12 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             dport = udph_e->dest;
             l4_ok = 1;
         }
+    } else if (headers->proto == WAFIO_IPPROTO_ICMPV6) {
+        volatile __u32 early_offset = headers->l4_offset;
+        __u32 l4e = early_offset;
+        if (l4e > 16446) return XDP_PASS;
+        __u8 *icmp = data + l4e;
+        tcp_flags = (void *)(icmp + 1) <= data_end ? icmp[0] : ICMP_TYPE_UNREAD;
     }
     int cp_peer = control_plane_peer(&src_key, sport, headers->proto);
     int is_reply = 0;
@@ -2096,8 +2196,8 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             xdp_event(ctx, ACTION_ALLOW, EVENT_REASON_ALLOWLIST);
         /* Track allowlisted flows too (see IPv4). */
         if (cfg->enable_conntrack && sport != 0 && dport != 0)
-            update_conntrack(&src_key, &dst_key, sport, dport, headers->proto,
-                             tcp_flags, pkt_len, now_ns, is_reply ? CONN_REPLY : 0, 1);
+            update_conntrack(ctx, &src_key, &dst_key, sport, dport, headers->proto,
+                             tcp_flags, is_reply ? CONN_REPLY : 0, 1);
         return XDP_PASS;
     }
     if (action == ACTION_DROP) {
@@ -2127,15 +2227,8 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             action = ACTION_ALLOW;
         } else {
             action = ACTION_DROP;
-            if (headers->proto == WAFIO_IPPROTO_ICMPV6) {
-                volatile __u32 icmp_wire = headers->l4_offset;
-                __u32 icmp_off = icmp_wire;
-                if (icmp_off <= 16446) {
-                    __u8 *icmp = data + icmp_off;
-                    if ((void *)(icmp + 1) <= data_end && geo_icmp6_exempt(icmp[0]))
-                        action = ACTION_ALLOW;
-                }
-            }
+            if (headers->proto == WAFIO_IPPROTO_ICMPV6 && geo_icmp6_exempt(tcp_flags))
+                action = ACTION_ALLOW;
             if (action == ACTION_DROP) {
                 action = geo_allow_verdict(bpf_map_lookup_elem(&wafio_geo_cidr6, &glk),
                                            &src_key, &dst_key, sport, dport,
@@ -2163,9 +2256,10 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
         }
     }
 
-    /* L4 header cut by the RX buffer: lists and geo decided; pass. */
-    if (l4_cut)
+    if (l4_cut && !l4_ok) { /* as IPv4 */
+        note_l4_cut(&src_key, &dst_key, headers->proto);
         return XDP_PASS;
+    }
 
     /* ── 2.5. Payload size (as IPv4) ─────────────────────────────────── */
     /* The upper-layer length: the declared payload minus the extension
@@ -2185,7 +2279,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
 
     /* ── 3.–6. SYN flood, port scan, port policy, rate limit, conntrack ── */
     return xdp_l4_handoff(ctx, &src_key, &dst_key, now_ns, pkt_len, sport, dport,
-                          headers->proto, tcp_flags, is_reply, dhcp_reply, l4_ok);
+                          headers->proto, tcp_flags, ip6h->hop_limit, is_reply, dhcp_reply, l4_ok);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -2249,8 +2343,8 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
              * would bypass every L3/L4 check. Monitor mode stays
              * fail-open (would-drop visibility only). -3 (RX buffer
              * truncation, virtio mergeable RX) is never dropped for the
-             * truncation itself (dropping it locks the host out), but the
-             * IP lists and geo still apply to it (below). */
+             * truncation itself (dropping it locks the host out); the checks
+             * still apply to it (below). */
             if (parsed == -1 || parsed == -2) {
                 if (metrics)
                     record_firewall_drop(metrics, data_end - data, cfg->mode);
@@ -2262,12 +2356,10 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
         if (parsed != -3)
             return XDP_PASS;
         /* -3: the IP header is sound but the RX buffer cut the TCP/UDP
-         * header. It used to pass here, before every check, the IP lists
-         * included. It now goes to the family program, which applies
-         * the IP lists and geo (and the reply / control-plane exemptions
-         * when the ports are readable) and passes everything else, so the
-         * truncation case still never locks the host out. Fragments are -2
-         * and never reach this. */
+         * header. The family program applies the IP lists and geo, and the
+         * other checks when the ports are readable. Without ports it leaves
+         * the port policy to TC ingress (note_l4_cut). Fragments are -2 and
+         * never reach this. */
         __u32 cut_key = headers.family == 2 ? 0 : 1;
         bpf_tail_call(ctx, &wafio_xdp_progs, cut_key);
         return XDP_PASS;
