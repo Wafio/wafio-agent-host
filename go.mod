@@ -10,7 +10,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/valyala/fasthttp v1.83.0
 	github.com/vishvananda/netlink v1.3.1
-	github.com/wafio/wafio-cp-backend/shared v0.5.0
+	github.com/wafio/wafio-cp-backend/shared v0.5.1-0.20261223072803-a7fddd350391
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0
 )
