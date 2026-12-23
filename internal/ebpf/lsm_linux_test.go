@@ -27,6 +27,7 @@ import (
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/vishvananda/netlink"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
@@ -732,9 +733,14 @@ func TestKernelLSMArms(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	local := ln.Addr().String()
-	// A public address no lab VM can reach: without the arm the connect
-	// fails with ENETUNREACH or times out, never with EPERM.
+	// A public address without a way out: without the arm the connect fails with
+	// EHOSTUNREACH, and no late reset from outside meets a later test.
 	const public = "192.0.2.1:9"
+	noWay := &netlink.Route{Dst: &net.IPNet{IP: net.IPv4(192, 0, 2, 1), Mask: net.CIDRMask(32, 32)}, Type: unix.RTN_UNREACHABLE}
+	if err := netlink.RouteAdd(noWay); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netlink.RouteDel(noWay) })
 	armTask := func(hooks uint64, pub bool, rules ...string) func(pid uint32, ticks uint64) {
 		return func(pid uint32, ticks uint64) {
 			for _, id := range rules {
