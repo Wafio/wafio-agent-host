@@ -3,4 +3,4 @@
 package ebpf
 
 // readSSHDPorts: listener detection needs /proc; the guard falls back to 22.
-func readSSHDPorts(string) []uint16 { return nil }
+func readSSHDPorts(string) detectedSSHPorts { return detectedSSHPorts{} }

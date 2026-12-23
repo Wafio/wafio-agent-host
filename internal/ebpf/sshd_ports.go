@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // SSH listener detection for the firewall lockout guard: ingress
@@ -20,25 +22,78 @@ import (
 
 const sshdPortsTTL = time.Minute
 
+// detectedSSHPorts is what one look at the listeners found.
+type detectedSSHPorts struct {
+	// guard: the ports the lockout check takes, any one of them.
+	guard []uint16
+	// named: every port a process named as an SSH daemon listens on, whoever
+	// runs it.
+	named []uint16
+	// socketOnly: root's ports are those of a systemd socket that no SSH
+	// daemon holds, and guard has 22 besides them.
+	socketOnly bool
+}
+
 var sshdPortsCache struct {
 	mu    sync.Mutex
 	at    time.Time
-	ports []uint16
+	found detectedSSHPorts
+}
+
+func sshPorts() detectedSSHPorts {
+	sshdPortsCache.mu.Lock()
+	defer sshdPortsCache.mu.Unlock()
+	if sshdPortsCache.at.IsZero() || time.Since(sshdPortsCache.at) >= sshdPortsTTL {
+		sshdPortsCache.found = readSSHDPorts("/proc")
+		sshdPortsCache.at = time.Now()
+	}
+	found := sshdPortsCache.found
+	found.guard, found.named = slices.Clone(found.guard), slices.Clone(found.named)
+	return found
 }
 
 // DetectSSHDPorts returns the TCP ports the SSH daemon listens on (sorted,
 // unique), cached for a minute: those of sockets root owns or, when it owns
-// none, those of other users. Nil when none was found or the platform cannot
-// tell; the guard then falls back to 22.
-func DetectSSHDPorts() []uint16 {
-	sshdPortsCache.mu.Lock()
-	defer sshdPortsCache.mu.Unlock()
-	if !sshdPortsCache.at.IsZero() && time.Since(sshdPortsCache.at) < sshdPortsTTL {
-		return slices.Clone(sshdPortsCache.ports)
+// none, those of other users, and 22 besides a systemd socket no daemon holds.
+// Nil when none was found or the platform cannot tell; the guard then falls
+// back to 22.
+func DetectSSHDPorts() []uint16 { return sshPorts().guard }
+
+// NamedSSHPorts returns every TCP port a process named sshd or dropbear listens
+// on, whoever runs it: what a saved policy is checked against before the host
+// is left without a firewall.
+func NamedSSHPorts() []uint16 { return sshPorts().named }
+
+// ValidateHostFirewall is the lockout guard of the control plane and the local
+// API, with a warning when a state passes only by the 22 that DetectSSHDPorts
+// adds beside a systemd socket.
+func ValidateHostFirewall(in FirewallSafetyInput, exemptions bool) ([]FirewallWarning, error) {
+	warnings, err := hostpolicy.ValidateHostFirewall(in, exemptions)
+	if err != nil {
+		return warnings, err
 	}
-	sshdPortsCache.ports = readSSHDPorts("/proc")
-	sshdPortsCache.at = time.Now()
-	return slices.Clone(sshdPortsCache.ports)
+	found := sshPorts()
+	if !found.socketOnly || !slices.Equal(in.SSHPorts, found.guard) {
+		return warnings, nil
+	}
+	return append(warnings, assumedBesideSocket(in, exemptions)...), nil
+}
+
+// assumedBesideSocket is the warning for a state that passes the guard with 22
+// and not with the socket's ports alone.
+func assumedBesideSocket(in FirewallSafetyInput, exemptions bool) []FirewallWarning {
+	in.SSHPorts = slices.DeleteFunc(slices.Clone(in.SSHPorts), func(p uint16) bool { return p == hostpolicy.DefaultSSHPort })
+	if len(in.SSHPorts) == 0 {
+		return nil
+	}
+	if _, err := hostpolicy.ValidateHostFirewall(in, exemptions); err == nil {
+		return nil
+	}
+	return []FirewallWarning{{
+		Code: hostpolicy.WarnSSHPortAssumed,
+		Message: "A systemd socket listens for SSH and no SSH daemon runs, so the lockout check also takes 22/tcp. " +
+			"Make sure the port you administer the host on is allowed.",
+	}}
 }
 
 // sshDaemons are the process names (comm and executable base-name prefix)

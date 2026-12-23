@@ -3,35 +3,28 @@
 package ebpf
 
 import (
-	"cmp"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
-// maxOtherSSHPorts bounds the ports that listeners of other users than root add
-// to the lockout check.
-const maxOtherSSHPorts = 4
-
-// readSSHDPorts returns the TCP ports of the SSH listeners in the agent's
-// network namespace (the host's, where XDP sees the traffic). A listener is one
-// that an SSH daemon process holds (comm and executable base name), or that PID 1
-// holds for socket activation on a port of socketUnitPorts. The ports of the
-// sockets root owns count. When it owns none, those of other users do, beyond
-// loopback when there is one (a session's forwarded port listens there), at most
-// maxOtherSSHPorts, those of the oldest processes first. procRoot is where /proc
-// is mounted.
-func readSSHDPorts(procRoot string) []uint16 {
+// readSSHDPorts looks at the SSH listeners in the agent's network namespace
+// (the host's, where XDP sees the traffic). A listener is one that an SSH
+// daemon process holds (comm and executable base name), or that PID 1 holds for
+// socket activation on a port of socketUnitPorts. The ports of the sockets root
+// owns count. When it owns none, those of other users do, beyond loopback when
+// there is one (a session's forwarded port listens there). procRoot is where
+// /proc is mounted.
+func readSSHDPorts(procRoot string) detectedSSHPorts {
+	var found detectedSSHPorts
 	procs, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil
+		return found
 	}
-	daemons := make(map[uint64]uint64) // socket inode: start of its oldest holder
+	daemons := make(map[uint64]bool) // socket inodes SSH daemons hold
 	for _, p := range procs {
 		if _, err := strconv.Atoi(p.Name()); err != nil {
 			continue
@@ -46,11 +39,8 @@ func readSSHDPorts(procRoot string) []uint16 {
 		if err != nil || !isSSHDaemon(strings.TrimSpace(string(comm)), exe) {
 			continue
 		}
-		start, _ := startTicksAt(dir)
 		for _, inode := range socketInodes(dir) {
-			if old, seen := daemons[inode]; !seen || start < old {
-				daemons[inode] = start
-			}
+			daemons[inode] = true
 		}
 	}
 	activated := make(map[uint64]bool)
@@ -58,44 +48,46 @@ func readSSHDPorts(procRoot string) []uint16 {
 		activated[inode] = true
 	}
 	unitPorts := socketUnitPorts(filepath.Join(procRoot, "1", "root"))
-	var rootPorts []uint16
-	// Other users' ports, each with the start of its oldest holder.
-	outside, loopback := make(map[uint16]uint64), make(map[uint16]uint64)
+	var rootPorts, outside, loopback []uint16
+	rootDaemon := false
 	for _, table := range []string{"net/tcp", "net/tcp6"} {
 		f, err := os.Open(filepath.Join(procRoot, table))
 		if err != nil {
 			continue
 		}
 		for _, l := range parseListeners(f) {
-			start, daemon := daemons[l.inode]
+			daemon := daemons[l.inode]
+			if daemon {
+				found.named = append(found.named, l.port)
+			}
 			switch {
 			case l.uid == 0:
 				if daemon || activated[l.inode] && unitPorts[l.port] {
 					rootPorts = append(rootPorts, l.port)
+					rootDaemon = rootDaemon || daemon
 				}
+			case daemon && l.loopback:
+				loopback = append(loopback, l.port)
 			case daemon:
-				others := outside
-				if l.loopback {
-					others = loopback
-				}
-				if old, seen := others[l.port]; !seen || start < old {
-					others[l.port] = start
-				}
+				outside = append(outside, l.port)
 			}
 		}
 		_ = f.Close()
 	}
-	if len(rootPorts) > 0 {
-		return sortedUniquePorts(rootPorts)
+	found.named = sortedUniquePorts(found.named)
+	switch {
+	case len(rootPorts) > 0 && !rootDaemon:
+		// Nothing shows which port the daemon the socket starts is reached on.
+		found.socketOnly = true
+		found.guard = sortedUniquePorts(append(rootPorts, hostpolicy.DefaultSSHPort))
+	case len(rootPorts) > 0:
+		found.guard = sortedUniquePorts(rootPorts)
+	case len(outside) > 0:
+		found.guard = sortedUniquePorts(outside)
+	default:
+		found.guard = sortedUniquePorts(loopback)
 	}
-	others := outside
-	if len(others) == 0 {
-		others = loopback
-	}
-	oldest := slices.SortedFunc(maps.Keys(others), func(a, b uint16) int {
-		return cmp.Or(cmp.Compare(others[a], others[b]), cmp.Compare(a, b))
-	})
-	return sortedUniquePorts(oldest[:min(len(oldest), maxOtherSSHPorts)])
+	return found
 }
 
 // socketInodes returns the inodes of the sockets the process at dir holds.

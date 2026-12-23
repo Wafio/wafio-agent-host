@@ -8,13 +8,14 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // sshProc is one process of a fake /proc: an SSH daemon unless named.
 type sshProc struct {
-	name       string // comm and executable; "systemd" is PID 1
-	uid, start int
-	listen     []string // local_address of its listeners, hex
+	name   string // comm and executable; "systemd" is PID 1
+	uid    int
+	listen []string // local_address of its listeners, hex
 }
 
 func fakeSSHProc(t *testing.T, procs ...sshProc) string {
@@ -46,7 +47,6 @@ func fakeSSHProc(t *testing.T, procs ...sshProc) string {
 		}
 		dir := filepath.Join(root, fmt.Sprint(pid))
 		write(filepath.Join(dir, "comm"), name+"\n")
-		write(filepath.Join(dir, "stat"), fmt.Sprintf("%d (sshd) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, p.start))
 		link("/usr/sbin/"+name, filepath.Join(dir, "exe"))
 		for fd, addr := range p.listen {
 			inode++
@@ -65,7 +65,7 @@ func loop4(port int) string { return fmt.Sprintf("0100007F:%04X", port) }
 // The ports of the listeners, and which single allowed port then passes the
 // lockout check.
 func TestReadSSHDPorts(t *testing.T) {
-	flood := sshProc{uid: 1001, start: 900}
+	flood := sshProc{uid: 1001}
 	for port := 1100; port < 1110; port++ {
 		flood.listen = append(flood.listen, any4(port))
 	}
@@ -81,12 +81,13 @@ func TestReadSSHDPorts(t *testing.T) {
 		"other user only":            {procs: []sshProc{user}, ports: []uint16{2222}, accepts: []uint16{2222}},
 		"both":                       {procs: []sshProc{root, user}, ports: []uint16{22}, accepts: []uint16{22}},
 		"socket activated on 22":     {procs: []sshProc{{name: "systemd", listen: []string{any4(22), any4(111)}}, user}, ports: []uint16{22}, accepts: []uint16{22}},
-		"socket activated elsewhere": {procs: []sshProc{{name: "systemd", listen: []string{any4(2200), any4(111)}}, user}, unit: "[Socket]\nListenStream=\nListenStream = [::]:2200\nListenStream=/run/ssh.sock\n", ports: []uint16{2200}, accepts: []uint16{2200}},
+		"socket activated elsewhere": {procs: []sshProc{{name: "systemd", listen: []string{any4(2200), any4(111)}}, user}, unit: "[Socket]\nListenStream=\nListenStream = [::]:2200\nListenStream=/run/ssh.sock\n", ports: []uint16{22, 2200}, accepts: []uint16{22, 2200}},
+		"socket a root daemon holds": {procs: []sshProc{{name: "systemd", listen: []string{any4(2200)}}, {uid: 0, listen: []string{any4(2200)}}}, unit: "[Socket]\nListenStream=2200\n", ports: []uint16{2200}, accepts: []uint16{2200}},
 		"nothing found":              {accepts: []uint16{22}},
 		"22 held by another service": {procs: []sshProc{{name: "docker-proxy", listen: []string{any4(22)}}, user}, ports: []uint16{2222}, accepts: []uint16{2222}},
 		"session forward":            {procs: []sshProc{user, {uid: 1000, listen: []string{loop4(6010)}}}, ports: []uint16{2222}, accepts: []uint16{2222}},
 		"other user on loopback":     {procs: []sshProc{{uid: 1000, listen: []string{loop4(2222)}}}, ports: []uint16{2222}, accepts: []uint16{2222}},
-		"many ports":                 {procs: []sshProc{flood, {uid: 1000, start: 5, listen: []string{any4(2222)}}}, ports: []uint16{1100, 1101, 1102, 2222}, accepts: []uint16{2222}},
+		"many ports":                 {procs: []sshProc{flood, {uid: 1000, listen: []string{any4(2222)}}}, ports: []uint16{1100, 1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 2222}, accepts: []uint16{2222}},
 		"many ports beside root":     {procs: []sshProc{flood, root}, ports: []uint16{22}, accepts: []uint16{22}},
 	} {
 		proc := fakeSSHProc(t, tc.procs...)
@@ -99,7 +100,8 @@ func TestReadSSHDPorts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ports := readSSHDPorts(proc)
+		found := readSSHDPorts(proc)
+		ports := found.guard
 		if !slices.Equal(ports, tc.ports) {
 			t.Errorf("%s: ports=%v, want %v", name, ports, tc.ports)
 		}
@@ -114,6 +116,31 @@ func TestReadSSHDPorts(t *testing.T) {
 			if passes && err != nil || !passes && !errors.Is(err, ErrIngressDenyNeedsAllow) {
 				t.Errorf("%s: only %d allowed: %v, passes want %t", name, allowed, err, passes)
 			}
+		}
+	}
+}
+
+// The 22 taken beside a systemd socket is named in a warning where the state
+// passes by it alone.
+func TestPortBesideSocketWarns(t *testing.T) {
+	sshdPortsCache.mu.Lock()
+	sshdPortsCache.found = detectedSSHPorts{guard: []uint16{22, 2222}, socketOnly: true}
+	sshdPortsCache.at = time.Now()
+	sshdPortsCache.mu.Unlock()
+	t.Cleanup(func() {
+		sshdPortsCache.mu.Lock()
+		defer sshdPortsCache.mu.Unlock()
+		sshdPortsCache.found, sshdPortsCache.at = detectedSSHPorts{}, time.Time{}
+	})
+	for allowed, warns := range map[uint16]bool{22: true, 2222: false} {
+		warnings, err := ValidateHostFirewall(FirewallSafetyInput{
+			Config:           guardConfig(),
+			PortPolicyConfig: &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"},
+			PortPolicies:     []PortPolicyAPI{{Port: allowed, Proto: "tcp", Direction: "ingress", Action: "allow"}},
+			SSHPorts:         DetectSSHDPorts(),
+		}, true)
+		if got := slices.ContainsFunc(warnings, func(w FirewallWarning) bool { return w.Code == "SSH_PORT_ASSUMED" }); err != nil || got != warns {
+			t.Errorf("only %d allowed: warns=%t err=%v, want warns=%t", allowed, got, err, warns)
 		}
 	}
 }

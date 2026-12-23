@@ -32,6 +32,8 @@ type ebpfDesiredState struct {
 	PortPolicyConfig     *wafebpf.PortPolicyConfigAPI   `json:"port_policy_config,omitempty"`
 	EgressBlocklist      []wafebpf.EgressBlocklistEntry `json:"egress_blocklist"`
 	TraceConfig          *wafebpf.TraceConfigAPI        `json:"trace_config,omitempty"`
+	// saved: this is the saved policy, being restored (restoreDespite).
+	saved bool
 }
 
 // firewallEnv is what the lockout guard needs from the running host.
@@ -48,12 +50,18 @@ type firewallEnv struct {
 	allowlistPorts bool
 }
 
+// The SSH ports of the running host; replaced in tests.
+var (
+	detectSSHPorts = wafebpf.DetectSSHDPorts
+	namedSSHPorts  = wafebpf.NamedSSHPorts
+)
+
 func currentFirewallEnv() firewallEnv {
 	ebpfGRPCMu.Lock()
 	cfg := ebpfGRPCCfg
 	mgr := ebpfGRPCEBPFMgr
 	ebpfGRPCMu.Unlock()
-	env := firewallEnv{sshPorts: wafebpf.DetectSSHDPorts()}
+	env := firewallEnv{sshPorts: detectSSHPorts()}
 	if cfg != nil {
 		if _, port, err := agentcore.SplitControlPlaneAddr(cfg.serverAddr); err == nil {
 			env.controlPlanePort = port
@@ -138,12 +146,32 @@ func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.Fire
 	// Same guard as the control plane and the local API; objects
 	// without the exemptions refuse states that need them.
 	warnings, err := wafebpf.ValidateHostFirewall(in, env.exemptions)
+	if err != nil && s.saved {
+		warnings, err = restoreDespite(in, env.exemptions, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := validateEBPFRepresentable(s); err != nil {
 		return nil, err
 	}
+	return warnings, nil
+}
+
+// restoreDespite is the check of a saved policy that was refused with refusal.
+// The policy was in force, so it is restored all the same when it keeps open a
+// port that a process named sshd or dropbear listens on (22 when none does):
+// the check of the SSH port must not leave the host without a firewall.
+func restoreDespite(in wafebpf.FirewallSafetyInput, exemptions bool, refusal error) ([]wafebpf.FirewallWarning, error) {
+	if code, _ := wafebpf.FirewallErrorCode(refusal); code != "SSH_ALLOW_REQUIRED" && code != "WILDCARD_BLOCK_NEEDS_ALLOWLIST" {
+		return nil, refusal
+	}
+	in.SSHPorts = namedSSHPorts()
+	warnings, err := wafebpf.ValidateHostFirewall(in, exemptions)
+	if err != nil {
+		return nil, refusal
+	}
+	log.Printf("[ebpf-grpc] warning: the saved firewall policy is restored, though it does not open the port SSH is found on now; allow that port in the policy: %v", refusal)
 	return warnings, nil
 }
 

@@ -36,7 +36,7 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
-		if state, scopedSkipped, err = parseBundleState(raw); err != nil {
+		if state, scopedSkipped, err = parseBundleState(raw, !save); err != nil {
 			return err
 		}
 	}
@@ -125,8 +125,8 @@ func parseBundlePolicies(raw json.RawMessage) ([]wafebpf.EnforcementPolicy, erro
 
 // parseBundleState decodes and validates the ebpf_state section before
 // anything is applied. skipped counts the port-scoped allowlist entries this
-// agent leaves out.
-func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int, err error) {
+// agent leaves out. restoring: the section is the saved policy.
+func parseBundleState(raw json.RawMessage, restoring bool) (state *ebpfDesiredState, skipped int, err error) {
 	if string(raw) == "null" {
 		return nil, 0, fmt.Errorf("ebpf_state must be an object")
 	}
@@ -140,6 +140,7 @@ func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int
 	// the lockout check, so an entry this agent never enforces cannot
 	// count as an escape hatch.
 	skipped = mergeScopedAllowlist(state, allowlistPortsSupported())
+	state.saved = restoring
 	if err := validateEBPFState(state); err != nil {
 		return nil, 0, refuseApply(err)
 	}
