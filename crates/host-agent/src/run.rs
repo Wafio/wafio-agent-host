@@ -11,6 +11,13 @@ use rustix::{
     process::{Resource, Rlimit, getrlimit, setrlimit},
 };
 
+use crate::settings::Settings;
+
+/// Runs the agent until it is asked to stop.
+pub(crate) fn run(_settings: Settings) -> anyhow::Result<()> {
+    anyhow::bail!("this build does not start the agent yet")
+}
+
 const DEFAULT_PIN_PATH: &str = "/sys/fs/bpf/wafio";
 const BPF_FS_MAGIC: FsWord = 0xcafe_4a11;
 
