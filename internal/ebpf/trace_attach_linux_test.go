@@ -118,7 +118,7 @@ func TestKernelUnitCapabilities(t *testing.T) {
 		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
 	}
 	const tests = "^(TestBPFObjectsPassVerifier|TestBPFLSMObjectLoads|TestKernelAttachFunction|TestKernelAcceptProbeFollowsThePolicies)$"
-	cmd := exec.Command(os.Args[0], "-test.run="+tests, "-test.count=1", "-test.v")
+	cmd := exec.Command(testBinary(t), "-test.run="+tests, "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), unitCapabilitiesEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--- PASS: TestKernelAcceptProbeFollowsThePolicies") {

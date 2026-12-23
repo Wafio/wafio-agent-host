@@ -392,7 +392,7 @@ func lsmScratchBusy(l *lsmMaps, key uint32) ([]uint64, error) {
 // before the child starts on the ops.
 func runLSMHelper(t *testing.T, ops []string, setup func(pid uint32, ticks uint64)) []string {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestLSMHelper$", "-test.count=1")
+	cmd := exec.Command(testBinary(t), "-test.run=^TestLSMHelper$", "-test.count=1")
 	cmd.Env = append(os.Environ(), lsmHelperEnv+"="+strings.Join(ops, "\n"))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
