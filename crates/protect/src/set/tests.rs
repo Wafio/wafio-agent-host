@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::Path,
     process::{Child, Command, Stdio},
 };
@@ -78,11 +78,12 @@ struct Running(Child);
 
 impl Running {
     fn start(tree: &Tree, program: &Path) -> Self {
-        let child = loop {
+        let mut child = loop {
             let spawned = Command::new(program)
-                .args(["-c", "read line"])
+                .args(["-c", "echo; read line"])
                 .env_clear()
                 .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn();
             match spawned {
                 // Another test may have forked while the copy was still open for writing.
@@ -90,6 +91,9 @@ impl Running {
                 spawned => break spawned.unwrap(),
             }
         };
+        // The spawn can return while the child still shows this binary; its first line shows that the shell runs.
+        let stdout = child.stdout.as_mut().unwrap();
+        stdout.read_exact(&mut [0]).unwrap();
         tree.link(
             format!("/proc/{}", child.id()),
             &format!("proc/{}", child.id()),
