@@ -111,7 +111,17 @@ func TestGoldenRetention(t *testing.T) {
 		}}},
 		{"capacity ends at the batch limit", small(add(0, "a", 1, 1), add(0, "b", 1, 1), capacity)},
 	} {
-		cases = append(cases, golden.Case{Name: c.name, Input: c.in, Expected: runRetention(t, c.in)})
+		gc := golden.Case{Name: c.name, Input: c.in, Expected: runRetention(t, c.in)}
+		if c.name == "capacity keeps one MiB free" {
+			rust, full := runRetention(t, c.in), false
+			rust[2].HasCapacity = &full
+			gc.Differs = &golden.Difference{
+				Reason: "The Rust agent keeps 6 MiB free, more than a batch of cut strings can take, " +
+					"so a drained batch is not refused for its size.",
+				Expected: rust,
+			}
+		}
+		cases = append(cases, gc)
 	}
 	golden.Check(t, "control", "retention", cases)
 }

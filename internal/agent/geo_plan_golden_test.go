@@ -84,6 +84,19 @@ func runGeoPlan(name string, in geoPlanInput) golden.Case {
 	return golden.Case{Name: name, Input: in, Expected: want}
 }
 
+func noDatasetDifference(rust geoPlanExpected) *golden.Difference {
+	rust.DegradedCode, rust.StatusCode = "GEO_DATASET_MISSING", "GEO_DATASET_MISSING"
+	rust.StatusState = "ranges_cleared"
+	rust.StatusReason = "no GeoIP country database is loaded on the host agent (security data geoip-country): " +
+		"the blocked countries are not blocked"
+	rust.Writes = []string{"unblock CN", "block ID", "block SG", "ranges block  0"}
+	return &golden.Difference{
+		Reason: "Only the addresses looked up in the GeoIP country database reach the blocked-country map, so " +
+			"without a database no country is blocked. The status says so instead of reporting success.",
+		Expected: rust,
+	}
+}
+
 func TestGoldenGeoPlan(t *testing.T) {
 	yes, no := true, false
 	data := &geoDataset{Ranges: map[string][]string{"ID": {"10.0.0.0/8", "2001:db8::/32"}, "SG": {"11.0.0.0/8"}}}
@@ -126,7 +139,11 @@ func TestGoldenGeoPlan(t *testing.T) {
 	}
 	cases := make([]golden.Case, 0, len(inputs))
 	for _, c := range inputs {
-		cases = append(cases, runGeoPlan(c.name, c.in))
+		gc := runGeoPlan(c.name, c.in)
+		if c.name == "block without a dataset" {
+			gc.Differs = noDatasetDifference(gc.Expected.(geoPlanExpected))
+		}
+		cases = append(cases, gc)
 	}
 	golden.Check(t, "firewall", "geo_plan", cases)
 }

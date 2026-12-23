@@ -45,11 +45,13 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
-/// Runs `actual` on every case and compares with what the Go agent produced.
+/// Runs `actual` on every case and compares with what the Go agent produced, or with what differs on purpose.
 pub(super) fn each(file: &str, mut actual: impl FnMut(&str, &Value) -> Value) {
     for case in load::<Vec<Value>>(file) {
         let name = case["name"].as_str().expect("name");
-        assert_matches(name, &case["expected"], &actual(name, &case));
+        let differs = case.pointer("/differs/expected");
+        let expected = differs.unwrap_or(&case["expected"]);
+        assert_matches(name, expected, &actual(name, &case));
     }
 }
 

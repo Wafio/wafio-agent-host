@@ -95,8 +95,15 @@ func TestGoldenGeoMerge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cases = append(cases, golden.Case{Name: c.name, Input: c.prefixes,
-			Expected: mergedExpected{prefixStrings(v4), prefixStrings(v6)}})
+		gc := golden.Case{Name: c.name, Input: c.prefixes,
+			Expected: mergedExpected{prefixStrings(v4), prefixStrings(v6)}}
+		if c.name == "mapped prefixes count as IPv4" {
+			gc.Differs = &golden.Difference{
+				Reason:   "A mapped prefix shorter than /96 is no IPv4 range, so it stays the IPv6 prefix it is.",
+				Expected: mergedExpected{[]string{"10.0.0.0/7"}, []string{"::/80"}},
+			}
+		}
+		cases = append(cases, gc)
 	}
 	golden.Check(t, "firewall", "geo_merge", cases)
 }

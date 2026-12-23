@@ -774,7 +774,7 @@
   ]
  },
  {
-  "name": "capacity keeps six MiB free",
+  "name": "capacity keeps one MiB free",
   "input": {
    "max_batches": 64,
    "max_bytes": 16777216,
@@ -788,7 +788,7 @@
      "op": "add",
      "at_ms": 0,
      "id": "a",
-     "bytes": 10485759,
+     "bytes": 15728639,
      "events": 1
     },
     {
@@ -830,7 +830,7 @@
     "added": true,
     "delivery": {
      "pending_batches": 1,
-     "pending_bytes": 10485759,
+     "pending_bytes": 15728639,
      "process_accepted_batches": 0,
      "dropped_batches": 0,
      "dropped_events": 0,
@@ -847,7 +847,7 @@
     "has_capacity": true,
     "delivery": {
      "pending_batches": 1,
-     "pending_bytes": 10485759,
+     "pending_bytes": 15728639,
      "process_accepted_batches": 0,
      "dropped_batches": 0,
      "dropped_events": 0,
@@ -864,7 +864,7 @@
     "added": true,
     "delivery": {
      "pending_batches": 2,
-     "pending_bytes": 10485760,
+     "pending_bytes": 15728640,
      "process_accepted_batches": 0,
      "dropped_batches": 0,
      "dropped_events": 0,
@@ -881,7 +881,7 @@
     "has_capacity": false,
     "delivery": {
      "pending_batches": 2,
-     "pending_bytes": 10485760,
+     "pending_bytes": 15728640,
      "process_accepted_batches": 0,
      "dropped_batches": 0,
      "dropped_events": 0,
@@ -894,7 +894,97 @@
      0
     ]
    }
-  ]
+  ],
+  "differs": {
+   "reason": "The Rust agent keeps 6 MiB free, more than a batch of cut strings can take, so a drained batch is not refused for its size.",
+   "expected": [
+    {
+     "has_capacity": true,
+     "delivery": {
+      "pending_batches": 0,
+      "pending_bytes": 0,
+      "process_accepted_batches": 0,
+      "dropped_batches": 0,
+      "dropped_events": 0,
+      "persisted_acknowledgements": false,
+      "resent_batches": 0
+     },
+     "trace_lost": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "added": true,
+     "delivery": {
+      "pending_batches": 1,
+      "pending_bytes": 15728639,
+      "process_accepted_batches": 0,
+      "dropped_batches": 0,
+      "dropped_events": 0,
+      "persisted_acknowledgements": false,
+      "resent_batches": 0
+     },
+     "trace_lost": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "has_capacity": false,
+     "delivery": {
+      "pending_batches": 1,
+      "pending_bytes": 15728639,
+      "process_accepted_batches": 0,
+      "dropped_batches": 0,
+      "dropped_events": 0,
+      "persisted_acknowledgements": false,
+      "resent_batches": 0
+     },
+     "trace_lost": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "added": true,
+     "delivery": {
+      "pending_batches": 2,
+      "pending_bytes": 15728640,
+      "process_accepted_batches": 0,
+      "dropped_batches": 0,
+      "dropped_events": 0,
+      "persisted_acknowledgements": false,
+      "resent_batches": 0
+     },
+     "trace_lost": [
+      0,
+      0,
+      0
+     ]
+    },
+    {
+     "has_capacity": false,
+     "delivery": {
+      "pending_batches": 2,
+      "pending_bytes": 15728640,
+      "process_accepted_batches": 0,
+      "dropped_batches": 0,
+      "dropped_events": 0,
+      "persisted_acknowledgements": false,
+      "resent_batches": 0
+     },
+     "trace_lost": [
+      0,
+      0,
+      0
+     ]
+    }
+   ]
+  }
  },
  {
   "name": "capacity ends at the batch limit",
