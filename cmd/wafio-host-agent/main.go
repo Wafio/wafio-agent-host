@@ -58,8 +58,8 @@ func init() {
 	// eBPF firewall (XDP/TC).
 	rootCmd.Flags().BoolVar(&cfg.EBPFEnabled, "ebpf", true, "enable eBPF kernel-level firewall (requires CAP_BPF)")
 	rootCmd.Flags().StringVar(&cfg.EBPFInterface, "interface", "eth0", "network interface for XDP/TC attachment")
-	rootCmd.Flags().StringVar(&cfg.EBPFXDPObject, "xdp-obj", "internal/ebpf/bpf/wafio_xdp.o", "path to compiled XDP BPF object")
-	rootCmd.Flags().StringVar(&cfg.EBPFTCObject, "tc-obj", "internal/ebpf/bpf/wafio_tc.o", "path to compiled TC BPF object")
+	rootCmd.Flags().StringVar(&cfg.EBPFXDPObject, "xdp-obj", "/etc/wafio/ebpf/wafio_xdp.o", "path to compiled XDP BPF object")
+	rootCmd.Flags().StringVar(&cfg.EBPFTCObject, "tc-obj", "/etc/wafio/ebpf/wafio_tc.o", "path to compiled TC BPF object")
 	rootCmd.Flags().StringVar(&cfg.EBPFPinPath, "pin-path", "/sys/fs/bpf/wafio", "bpffs pin path for eBPF maps")
 	rootCmd.Flags().StringVar(&cfg.EBPFXDPMode, "xdp-mode", "auto", "XDP attach mode: auto|skb|driver|hw")
 	rootCmd.Flags().StringVar(&cfg.EBPFMapScale, flagMapScale, "auto",
@@ -67,7 +67,7 @@ func init() {
 
 	// eBPF runtime security tracing.
 	rootCmd.Flags().BoolVar(&cfg.TraceEnabled, "trace", false, "enable eBPF runtime security tracing")
-	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "internal/ebpf/bpf/wafio_trace.o", "path to compiled trace BPF object")
+	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "/etc/wafio/ebpf/wafio_trace.o", "path to compiled trace BPF object")
 	rootCmd.Flags().BoolVar(&cfg.LSMDeny, flagLSMDeny, false,
 		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
 	// The flags of the old BPF-LSM blocklist stay accepted and do nothing, so a

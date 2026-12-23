@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -208,6 +209,16 @@ func TestRunDefaultsTheTokenFile(t *testing.T) {
 	_ = run(rootCmd, nil)
 	if cfg.LocalAPITokenFile != agentcore.DefaultLocalAPITokenFile {
 		t.Fatalf("token file %q, want the default %q", cfg.LocalAPITokenFile, agentcore.DefaultLocalAPITokenFile)
+	}
+}
+
+// The root agent loads no object from a path relative to where it was started
+// unless the operator names one.
+func TestDefaultObjectPathsAreAbsolute(t *testing.T) {
+	for _, name := range []string{"xdp-obj", "tc-obj", "trace-obj"} {
+		if def := rootCmd.Flags().Lookup(name).DefValue; !filepath.IsAbs(def) {
+			t.Errorf("--%s defaults to %q", name, def)
+		}
 	}
 }
 
