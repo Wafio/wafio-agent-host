@@ -581,9 +581,11 @@ severe entry, so kills stay longest, then HIGH and CRITICAL events. A kill that
 fails again for the same policy and process within a minute goes before all of
 these; until then it is kept and sent like any other. The journal gets each line
 about one policy and process at most once a minute, with the number left out
-before it. Clearing it
-through the local API empties what the API shows. Entries not yet sent are still
-sent, unless the log fills up: it gives up cleared entries first.
+before it. The local
+API also shows the entries already sent to the control plane, until new ones
+need their room. Clearing the log through the API empties what it shows. Entries
+not yet sent are still sent, unless the log fills up: it gives up cleared
+entries first.
 
 ### Memory use and map sizes
 
