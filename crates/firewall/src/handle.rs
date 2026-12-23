@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wafio_host_bpf::{FirewallMaps, FirewallProgram, MapError, ObjectFeatures};
+use wafio_host_bpf::{FirewallMaps, FirewallProgram, MapError, ObjectFeatures, TcHooks};
 use wafio_host_geo::{CountryCode, CountryDb};
 use wafio_host_model::{
     RecentPage,
@@ -68,6 +68,8 @@ struct Inner {
     features: FeatureSet,
     attached: Option<Attached>,
     running: AtomicBool,
+    /// As last read from the kernel; `status` takes them from here, so it never asks netlink.
+    hooks: Mutex<TcHooks>,
     events: Arc<EventStore>,
     readings: Mutex<Readings>,
     usage: Mutex<Usage>,
@@ -197,6 +199,11 @@ impl Firewall {
         events: Arc<EventStore>,
     ) -> Self {
         let running = AtomicBool::new(attached.is_some());
+        // An attach puts both on their hooks or fails.
+        let hooks = Mutex::new(TcHooks {
+            ingress: attached.is_some(),
+            egress: attached.is_some(),
+        });
         Self {
             inner: Arc::new(Inner {
                 program: Mutex::new(program),
@@ -206,6 +213,7 @@ impl Firewall {
                 features,
                 attached,
                 running,
+                hooks,
                 events,
                 readings: Mutex::default(),
                 usage: Mutex::default(),
@@ -227,6 +235,9 @@ impl Firewall {
     /// One tick of the metrics job: frees idle detection state, counts the maps now and then, and reads the counters.
     fn read_counters(&self, run: u64) {
         let now = Now::read();
+        if run.is_multiple_of(READINGS_PER_SAMPLE) {
+            self.read_hooks();
+        }
         let mut dataplane = lock(&self.inner.dataplane);
         if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime) {
             tracing::warn!("detection state cleanup: {error}");
@@ -280,10 +291,33 @@ impl Firewall {
         self.inner.running.load(Ordering::Acquire)
     }
 
+    /// The TC hooks as the kernel has them now; a failed lookup counts as gone. It blocks on netlink.
+    fn read_hooks(&self) -> TcHooks {
+        let read = lock(&self.inner.program)
+            .as_ref()
+            .map(FirewallProgram::tc_hooks);
+        let mut hooks = lock(&self.inner.hooks);
+        if let Some(read) = read {
+            *hooks = read.unwrap_or_else(|error| {
+                tracing::warn!("read the TC hooks: {error}");
+                TcHooks::default()
+            });
+        }
+        *hooks
+    }
+
     fn host(&self) -> Host<'_> {
+        let running = self.running();
+        let egress_hook = running && self.read_hooks().egress;
+        let mut features = self.inner.features;
+        // Both need the egress program on its hook.
+        if running && !egress_hook {
+            features.egress_ipv6 = false;
+            features.lockout_exemptions = false;
+        }
         Host {
-            features: self.inner.features,
-            egress_hook: self.running(),
+            features,
+            egress_hook,
             interface: &self.inner.settings.interface,
             control_plane_port: self.inner.settings.control_plane_port,
             ssh_ports: self.ssh_ports(),
@@ -303,7 +337,8 @@ impl Firewall {
         Ok(pinned)
     }
 
-    /// Ignores `trace_config`. After an error other than a refusal the caller restores its snapshot.
+    /// Ignores `trace_config`. After an error other than a refusal the caller restores its snapshot. Call from
+    /// `spawn_blocking`, never from an async task: the egress hook is asked over netlink.
     pub fn apply(&self, state: &DesiredState) -> Result<ApplyReport, ApplyError> {
         let host = self.host();
         let countries = apply::countries(&host, state, self.inner.geo.as_ref());
@@ -325,6 +360,7 @@ impl Firewall {
             .map_err(|failures| ApplyError::Invalid(failures.join("; ")))
     }
 
+    /// Call from `spawn_blocking`, as [`apply`](Self::apply).
     pub fn change_list(&self, change: ListChange) -> Result<ListOutcome, LocalError> {
         let host = self.host();
         let mut dataplane = lock(&self.inner.dataplane);
@@ -382,11 +418,13 @@ impl Firewall {
 
     pub fn status(&self) -> FirewallStatus {
         let inner = &self.inner;
+        let hooks = *lock(&inner.hooks);
         let around = Surroundings {
             settings: &inner.settings,
             sizes: &inner.settings.sizes,
             attached: inner.attached.as_ref(),
             running: self.running(),
+            hooks,
             features: inner.features,
             counters: inner.events.counters(),
             queue_depth: inner.events.pending(),

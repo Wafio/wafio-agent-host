@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use wafio_host_bpf::{MapSizes, UnfilteredFamily};
+use wafio_host_bpf::{MapSizes, TcHooks, UnfilteredFamily};
 use wafio_host_model::{
     Timestamp,
     firewall::{BASELINE_COVERAGE_NOTES, FeatureSet},
@@ -35,6 +35,8 @@ pub(crate) struct Surroundings<'a> {
     /// `None` when nothing was ever attached.
     pub attached: Option<&'a Attached>,
     pub running: bool,
+    /// The TC hooks as last read.
+    pub hooks: TcHooks,
     /// What the loaded objects can do.
     pub features: FeatureSet,
     pub counters: Counters,
@@ -51,22 +53,24 @@ pub(crate) fn report(
         settings,
         running,
         features,
+        hooks,
         ..
     } = *around;
+    let egress = running && hooks.egress;
     let mut status = FirewallStatus {
         perf_lost_samples: around.counters.lost,
         decode_failures: around.counters.decode_failures,
         queue_dropped: around.counters.dropped,
         queue_depth: around.queue_depth,
-        egress_ipv6_supported: running && features.egress_ipv6,
+        egress_ipv6_supported: egress && features.egress_ipv6,
         running,
         xdp_attached: running,
-        tc_ingress_attached: running,
-        tc_egress_attached: running,
+        tc_ingress_attached: running && hooks.ingress,
+        tc_egress_attached: egress,
         xdp_mode: xdp_mode_name(settings.xdp_mode),
         pin_path: settings.pin_dir.display().to_string(),
         kernel_version: kernel_version().unwrap_or_default(),
-        lockout_exemptions: running && features.lockout_exemptions,
+        lockout_exemptions: egress && features.lockout_exemptions,
         geo_allow_supported: features.geo_allow,
         allowlist_ports_supported: features.allowlist_ports,
         allowlist_scoped_skipped: dataplane.scoped_skipped,

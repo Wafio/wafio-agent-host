@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use wafio_host_bpf::{HostMemory, MemorySource, ScaleSource, XdpMode};
+use wafio_host_bpf::{HostMemory, MemorySource, ScaleSource, TcHooks, XdpMode};
 
 use super::*;
 use crate::test_support::{dataplane, every_feature, now};
@@ -37,6 +37,10 @@ fn around<'a>(
         sizes: &settings.sizes,
         attached,
         running: attached.is_some(),
+        hooks: TcHooks {
+            ingress: attached.is_some(),
+            egress: attached.is_some(),
+        },
         features,
         counters: Counters {
             lost: 1,
@@ -159,4 +163,25 @@ fn a_family_that_xdp_passes_unfiltered_is_a_coverage_warning() {
             "XDP does not filter IPv6: wafio_xdp_ipv6 is not armed (rejected by the verifier)"
         ])
     );
+}
+
+#[test]
+fn an_egress_hook_that_is_gone_takes_with_it_what_needs_it() {
+    let settings = settings();
+    let attached = Attached {
+        interface_index: 2,
+        started_at: Timestamp::ZERO,
+        unfiltered: Vec::new(),
+    };
+    let mut around = around(&settings, Some(&attached), every_feature());
+    around.hooks.egress = false;
+    let status = report(&mut dataplane(), &around, &Usage::default(), now());
+    assert!(status.running && status.tc_ingress_attached && !status.tc_egress_attached);
+    assert!(!status.egress_ipv6_supported && !status.lockout_exemptions);
+    for warning in [DETACHED[0], DETACHED[1], DETACHED[3]] {
+        assert!(
+            status.coverage_warnings.iter().any(|w| w == warning),
+            "{warning}"
+        );
+    }
 }

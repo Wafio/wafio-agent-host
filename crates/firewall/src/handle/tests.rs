@@ -96,3 +96,28 @@ fn a_pin_remembers_the_port_of_the_control_plane() {
     firewall.pin_control_plane(&[]).unwrap_err();
     assert_eq!(lock(&firewall.inner.dataplane).control_plane_port, 8443);
 }
+
+/// A legacy filter can be removed under a run.
+#[test]
+fn an_egress_hook_that_is_gone_refuses_what_needs_it() {
+    let firewall = firewall();
+    firewall.inner.running.store(true, Ordering::Release);
+    lock(&firewall.inner.hooks).egress = true;
+    let add = || {
+        let entries = vec![IpEntry {
+            ip: "2001:db8::1".to_owned(),
+            ..IpEntry::default()
+        }];
+        let change = ListChange::AddEgressBlocked(entries);
+        firewall.change_list(change).unwrap().errors
+    };
+    assert_eq!(add(), [""; 0]);
+
+    lock(&firewall.inner.hooks).egress = false;
+    let errors = add();
+    assert!(
+        errors[0].contains("IPv6 egress filtering unavailable"),
+        "{errors:?}"
+    );
+    assert!(!firewall.status().tc_egress_attached);
+}
