@@ -82,6 +82,9 @@ type HostConfig struct {
 	// start: the failure is logged and the listener still runs.
 	LocalAPITokenFile  string
 	LocalAPITokenGroup string
+	// LocalAPIJailTokenGroup may read the jail-push token (empty:
+	// LocalAPITokenGroup).
+	LocalAPIJailTokenGroup string
 }
 
 // DefaultHostConfig returns the host agent defaults.
@@ -151,7 +154,7 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 		return err
 	}
 	errCh := make(chan error, 1)
-	closeListeners, err := startLocalAPI(ctx, cfg, localToken, ebpfMgr, traceMgr, errCh)
+	closeListeners, err := startLocalAPI(ctx, cfg, localToken, localJailTokenFor(cfg), ebpfMgr, traceMgr, errCh)
 	if err != nil {
 		return err
 	}
@@ -328,7 +331,7 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 // startLocalAPI serves the local HTTP API (--listen) behind the token until
 // ctx ends. A serve error other than a closed listener goes to errCh. The
 // returned function closes the listeners; it is a no-op when the API is off.
-func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
+func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
 	if !servesLocalAPI(cfg) {
 		log.Printf("local API: off (--listen is empty); the control plane is the only control path")
 		return func() {}, nil
@@ -346,7 +349,7 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *w
 
 	server := &fasthttp.Server{
 		Name:                         "wafio-agent",
-		Handler:                      withLocalAPIAuth(token, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		Handler:                      withLocalAPIAuth(token, jailToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
 		DisablePreParseMultipartForm: true,
 		NoDefaultContentType:         true,
 		ReduceMemoryUsage:            true,

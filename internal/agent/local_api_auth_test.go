@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"log"
 	"net"
+	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +44,7 @@ func hostAgentHandler(token string) fasthttp.RequestHandler {
 	ebpfHTTP := &wafebpf.FastHTTPHandler{AuthToken: token}
 	traceHTTP := &wafebpf.TraceFastHTTPHandler{AuthToken: token}
 	sseHTTP := &wafebpf.SSEHandler{AuthToken: token}
-	return withLocalAPIAuth(token, agentHandler(ebpfHTTP, traceHTTP, sseHTTP))
+	return withLocalAPIAuth(token, "", agentHandler(ebpfHTTP, traceHTTP, sseHTTP))
 }
 
 func serveAgent(t *testing.T, h fasthttp.RequestHandler) func(method, path, auth string) (int, string) {
@@ -190,7 +193,7 @@ func TestLocalAPITokenFor(t *testing.T) {
 // An empty token (none could be generated) refuses everything except
 // /healthz: the gate fails closed.
 func TestLocalAPIEmptyTokenFailsClosed(t *testing.T) {
-	do := serveAgent(t, withLocalAPIAuth("", agentHandler(nil, nil, &wafebpf.SSEHandler{})))
+	do := serveAgent(t, withLocalAPIAuth("", "", agentHandler(nil, nil, &wafebpf.SSEHandler{})))
 	for _, auth := range []string{"", "Bearer ", "Bearer x"} {
 		if code, _ := do("GET", "/api/ebpf/status", auth); code != fasthttp.StatusUnauthorized {
 			t.Errorf("/api/ebpf/status auth=%q with empty token = %d, want 401", auth, code)
@@ -198,5 +201,116 @@ func TestLocalAPIEmptyTokenFailsClosed(t *testing.T) {
 	}
 	if code, _ := do("GET", "/healthz", ""); code != fasthttp.StatusOK {
 		t.Errorf("/healthz = %d", code)
+	}
+}
+
+// The jail token opens one call: one address with a TTL into the jail.
+func TestJailTokenAuthorizesOnlyTheJailPush(t *testing.T) {
+	const jail = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ebpfHTTP := &wafebpf.FastHTTPHandler{AuthToken: testAgentToken}
+	traceHTTP := &wafebpf.TraceFastHTTPHandler{AuthToken: testAgentToken}
+	sseHTTP := &wafebpf.SSEHandler{AuthToken: testAgentToken}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &fasthttp.Server{Handler: withLocalAPIAuth(testAgentToken, jail, agentHandler(ebpfHTTP, traceHTTP, sseHTTP))}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	call := func(method, path, token, body string) int {
+		req := fasthttp.AcquireRequest()
+		resp := fasthttp.AcquireResponse()
+		defer fasthttp.ReleaseRequest(req)
+		defer fasthttp.ReleaseResponse(resp)
+		req.Header.SetMethod(method)
+		req.SetRequestURI("http://" + ln.Addr().String() + path)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.SetBodyString(body)
+		if err := fasthttp.DoTimeout(req, resp, 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode()
+	}
+	const push = `{"entries":[{"ip":"203.0.113.7","ttl_ms":60000}],"origin":"jail"}`
+	// No dataplane here: a request that passes the gate answers 503.
+	for _, token := range []string{jail, testAgentToken} {
+		if code := call("POST", "/api/ebpf/blocklist", token, push); code != fasthttp.StatusServiceUnavailable {
+			t.Fatalf("jail push = %d, want it at the handler", code)
+		}
+	}
+	for name, body := range map[string]string{
+		"two addresses":  `{"entries":[{"ip":"203.0.113.7","ttl_ms":1},{"ip":"203.0.113.8","ttl_ms":1}],"origin":"jail"}`,
+		"no TTL":         `{"entries":[{"ip":"203.0.113.7"}],"origin":"jail"}`,
+		"not the jail":   `{"entries":[{"ip":"203.0.113.7","ttl_ms":1}]}`,
+		"a range":        `{"entries":[{"ip":"203.0.113.0/24","ttl_ms":1}],"origin":"jail"}`,
+		"another field":  `{"entries":[{"ip":"203.0.113.7","ttl_ms":1,"ports":[]}],"origin":"jail"}`,
+		"not a document": `x`,
+	} {
+		if code := call("POST", "/api/ebpf/blocklist", jail, body); code != fasthttp.StatusUnauthorized {
+			t.Errorf("%s = %d, want 401", name, code)
+		}
+	}
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/ebpf/blocklist"}, {"DELETE", "/api/ebpf/blocklist"}, {"POST", "/api/ebpf/allowlist"},
+		{"PUT", "/api/ebpf/config"}, {"GET", "/api/ebpf/stream"}, {"DELETE", "/api/ebpf/trace/enforcement-log"},
+	} {
+		if code := call(c.method, c.path, jail, push); code != fasthttp.StatusUnauthorized {
+			t.Errorf("%s %s with the jail token = %d, want 401", c.method, c.path, code)
+		}
+	}
+}
+
+// The jail token goes to the group that reads the full one, or to its own.
+func TestLocalJailTokenFor(t *testing.T) {
+	g, err := user.LookupGroupId(strconv.Itoa(os.Getgid()))
+	if err != nil {
+		t.Skip("no name for the test's group")
+	}
+	dir := t.TempDir()
+	cfg := HostConfig{ListenAddr: "127.0.0.1:18089", LocalAPITokenFile: filepath.Join(dir, "host-agent.token")}
+	if tok := localJailTokenFor(cfg); tok != "" {
+		t.Fatalf("no group to read it, token %q", tok)
+	}
+	for name, edit := range map[string]func(*HostConfig){
+		"group of the full token": func(c *HostConfig) { c.LocalAPITokenGroup = g.Name },
+		"own group":               func(c *HostConfig) { c.LocalAPIJailTokenGroup = g.Name },
+	} {
+		c := cfg
+		edit(&c)
+		full, err := localAPITokenFor(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jail := localJailTokenFor(c)
+		path := filepath.Join(dir, "host-agent-jail.token")
+		got, err := agentcore.ReadLocalAPIToken(path)
+		if err != nil || got != jail || jail == full {
+			t.Fatalf("%s: jail file %q (%v), token %q, full %q", name, got, err, jail, full)
+		}
+		fi, err := os.Stat(path)
+		if err != nil || fi.Mode().Perm() != 0o640 {
+			t.Fatalf("%s: jail file mode %v (%v)", name, fi.Mode(), err)
+		}
+		if c.LocalAPITokenGroup == "" {
+			if fi, err := os.Stat(c.LocalAPITokenFile); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Fatalf("%s: full token mode %v (%v), want root only", name, fi.Mode(), err)
+			}
+		}
+	}
+}
+
+// The handler reads a jail push as it was checked, not as it was sent.
+func TestJailPushBodyIsRewritten(t *testing.T) {
+	const jail = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var got string
+	h := withLocalAPIAuth(testAgentToken, jail, func(ctx *fasthttp.RequestCtx) { got = string(ctx.PostBody()) })
+	var ctx fasthttp.RequestCtx
+	ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+	ctx.Request.SetRequestURI("/api/ebpf/blocklist")
+	ctx.Request.Header.Set("Authorization", "Bearer "+jail)
+	ctx.Request.SetBodyString(`{ "ORIGIN":"jail", "entries":[{"IP":"203.0.113.7","ttl_ms":60000}] }`)
+	h(&ctx)
+	if want := `{"entries":[{"ip":"203.0.113.7","ttl_ms":60000}],"origin":"jail"}`; got != want {
+		t.Fatalf("handler read %q, want %q", got, want)
 	}
 }

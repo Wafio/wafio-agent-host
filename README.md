@@ -89,6 +89,8 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
 
 - Local API: `127.0.0.1:18089` (`--listen`). Every route except `/healthz` needs
   the per-start token written to `/run/wafio/host-agent.token` (`0600`).
+  `host-agent-jail.token` beside it opens only the IP-jail push, for the group
+  of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of `WAFIO_LOCAL_API_TOKEN_GROUP`).
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`

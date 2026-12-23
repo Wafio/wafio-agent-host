@@ -99,6 +99,8 @@ func init() {
 		"where the per-start local API token is written (default "+agentcore.DefaultLocalAPITokenFile+"; env "+agentcore.EnvLocalAPITokenFile+")")
 	rootCmd.Flags().StringVar(&cfg.LocalAPITokenGroup, "local-api-token-group", "",
 		"group allowed to read the token file (mode 0640 instead of 0600), e.g. the WAF agent's service group for IP-jail pushes (env "+agentcore.EnvLocalAPITokenGroup+")")
+	rootCmd.Flags().StringVar(&cfg.LocalAPIJailTokenGroup, "local-api-jail-token-group", "",
+		"group allowed to read host-agent-jail.token (beside the token file), which authorizes the jail push alone (default: --local-api-token-group; env "+agent.EnvLocalAPIJailTokenGroup+")")
 
 	// Control plane identity and the HTTP fallback transport.
 	rootCmd.Flags().StringVar(&cfg.ServerURL, "server-url", "", "WAFio control plane base URL (e.g. https://wafio.example.com) for the HTTP telemetry fallback; used only when the gRPC stream is not configured or cannot start, and needs --host-key")
@@ -198,6 +200,9 @@ func applyEnvFallbacks() {
 	}
 	if cfg.LocalAPITokenFile == "" {
 		cfg.LocalAPITokenFile = agentcore.DefaultLocalAPITokenFile
+	}
+	if cfg.LocalAPIJailTokenGroup == "" {
+		cfg.LocalAPIJailTokenGroup = os.Getenv(agent.EnvLocalAPIJailTokenGroup)
 	}
 	if cfg.LocalAPITokenGroup == "" {
 		cfg.LocalAPITokenGroup = os.Getenv(agentcore.EnvLocalAPITokenGroup)
