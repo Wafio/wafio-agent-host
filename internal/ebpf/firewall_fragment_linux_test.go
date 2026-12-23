@@ -183,7 +183,7 @@ func TestKernelEgressFragmentedReply(t *testing.T) {
 	putPacketMap(t, c, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: 1})
 	putPacketMap(t, c, mapEgressBlocklist, IPKeyWildcard("0.0.0.0/0"), IPListVal{})
 	in := ConnKey{Src: IPKeyFromIP(net.ParseIP(remote)), Dst: IPKeyFromIP(net.ParseIP(local)), Sport: ntohs(50000), Dport: ntohs(53), Proto: 17}
-	putPacketMap(t, c, mapConntrack, in, ConnVal{LastSeenNs: monoNow(t)})
+	putPacketMap(t, c, mapConntrackIn, in, ConnVal{LastSeenNs: monoNow(t)})
 	head, middle, last := udpFragments4(0x8888, 53, 50000)
 	for i, p := range [][]byte{head, middle, last} {
 		if got := runTC(t, c, p); got != tcOK {

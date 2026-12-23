@@ -18,12 +18,15 @@ import (
 // SEC(".maps") names in C).
 const (
 	mapConntrack = "wafio_conntrack"
-	mapSynState  = "wafio_syn_state"
-	mapRateState = "wafio_rate_state"
-	mapPortscan  = "wafio_portscan"
-	mapBandwidth = "wafio_bandwidth"
-	mapGeoIP     = "wafio_geoip"
-	mapJail      = "wafio_jail" // WAF-agent jail
+	// mapConntrackIn holds the inbound entries of everything but TCP
+	// (useConntrackIn).
+	mapConntrackIn = "wafio_conntrack_in"
+	mapSynState    = "wafio_syn_state"
+	mapRateState   = "wafio_rate_state"
+	mapPortscan    = "wafio_portscan"
+	mapBandwidth   = "wafio_bandwidth"
+	mapGeoIP       = "wafio_geoip"
+	mapJail        = "wafio_jail" // WAF-agent jail
 	// mapStateFull counts the inserts the three per-source state maps refused
 	// (slots stateFullRate, stateFullSyn, stateFullPortscan). Optional: older
 	// objects lack it.
@@ -88,6 +91,7 @@ type sizedMap struct {
 //   - wafio_conntrack: the concurrent flows of a small server plus headroom.
 //     An evicted flow is tracked again, and a host-opened TCP flow recovers by
 //     socket proof.
+//   - wafio_conntrack_in: the clients that wait for a UDP answer at once.
 //   - wafio_syn_state, wafio_rate_state: the prune frees 4096 idle sources a
 //     second and keeps each for two windows and a second, so about 12288
 //     entries stand at that rate.
@@ -101,6 +105,7 @@ type sizedMap struct {
 // wafio_egress_blocklist is not here: it is allocated on insert instead.
 var sizedMaps = []sizedMap{
 	{mapConntrack, 500000, 65536, true, 152},
+	{mapConntrackIn, 100000, 16384, true, 152},
 	{mapSynState, 200000, 16384, false, 132},
 	{mapRateState, 100000, 16384, false, 124},
 	{mapPortscan, 100000, 16384, false, 172},
@@ -323,10 +328,10 @@ type MapSizing struct {
 }
 
 // MapCapacity is one sized map. Entries is the live count (absent for the
-// ring and before the first sample); for wafio_conntrack, the flows still
+// ring and before the first sample); for the conntrack tables, the flows still
 // fresh. FullCount is the number of inserts the map refused since start, absent
 // for an LRU map, which evicts instead. LastFullAt is the last time FullCount
-// grew; for wafio_conntrack, the last sample that found its fresh flows within
+// grew; for a conntrack table, the last sample that found its fresh flows within
 // one eviction margin of full. The LRU caches (wafio_bandwidth, wafio_geoip)
 // fill up by design and never have one.
 type MapCapacity struct {

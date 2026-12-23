@@ -234,10 +234,17 @@ func (m *Manager) dropRefused(earlier *ebpf.Map) error {
 		return err
 	}
 	defer release()
+	for _, table := range m.flowTables() {
+		err = errors.Join(err, m.dropRefusedIn(table, policy, earlier))
+	}
+	return err
+}
+
+func (m *Manager) dropRefusedIn(table *ebpf.Map, policy *flowPolicy, earlier *ebpf.Map) error {
 	var refused []ctEntry
 	var k ConnKey
 	var v ConnVal
-	iter := m.conntrackMap.Iterate()
+	iter := table.Iterate()
 	for iter.Next(&k, &v) {
 		out := v.FlagsSeen&ConnOutbound != 0
 		opened := k.Proto == unix.IPPROTO_UDP || k.Proto == unix.IPPROTO_TCP && v.FlagsSeen&(0x02|ConnOutbound) != 0
@@ -245,7 +252,7 @@ func (m *Manager) dropRefused(earlier *ebpf.Map) error {
 			refused = append(refused, ctEntry{k, v.FlagsSeen})
 		}
 	}
-	err = iter.Err()
+	err := iter.Err()
 	for _, r := range refused {
 		// Only this mark says that a client opened it. An entry kept for a UDP flow
 		// of the host would make its next packet an answer.
@@ -254,9 +261,9 @@ func (m *Manager) dropRefused(earlier *ebpf.Map) error {
 		case r.mark&ConnVerified != 0:
 			m.holdInbound(r.key, policy.refusedVal())
 		case r.key.Proto == unix.IPPROTO_TCP && hasOpened(earlier, r.key):
-			e = m.conntrackMap.Update(r.key, openedVal(policy.now), ebpf.UpdateExist)
+			e = table.Update(r.key, openedVal(policy.now), ebpf.UpdateExist)
 		default:
-			e = m.conntrackMap.Delete(r.key)
+			e = table.Delete(r.key)
 		}
 		if e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
 			err = errors.Join(err, e)

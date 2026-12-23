@@ -598,7 +598,8 @@ tc_inbound_state(struct ip_key *local, struct ip_key *remote,
     ik.sport = rport;
     ik.dport = lport;
     ik.proto = proto;
-    struct conn_val *iv = bpf_map_lookup_elem(&wafio_conntrack, &ik);
+    struct conn_val *iv = conntrack_in(proto) ? conntrack_in_lookup(&ik)
+                                              : bpf_map_lookup_elem(&wafio_conntrack, &ik);
     if (!iv)
         return INBOUND_ABSENT;
     __u32 handshake = tcp_flags & 0x16; /* SYN, RST, ACK */
@@ -1084,7 +1085,8 @@ tc_ingress_cut(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto) {
 
     __u64 now_ns = bpf_ktime_get_ns();
     ck.proto = proto;
-    struct conn_val *cut = bpf_map_lookup_elem(&wafio_conntrack, &ck);
+    struct conn_val *cut = conntrack_in_shared ? conntrack_in_lookup(&ck)
+                                               : bpf_map_lookup_elem(&wafio_conntrack, &ck);
     if (!cut || !ct_fresh(now_ns, cut->last_seen_ns, L4_CUT_TTL_NS))
         return TC_ACT_OK;
 
@@ -1154,7 +1156,8 @@ tc_egress_other(struct __sk_buff *skb, __u32 l4_offset, __u32 network_offset) {
         __builtin_memcpy(&b->rk.src, &b->ik.dst, sizeof(b->rk.src));
         __builtin_memcpy(&b->rk.dst, &b->ik.src, sizeof(b->rk.dst));
         b->rk.proto = proto;
-        struct conn_val *iv = bpf_map_lookup_elem(&wafio_conntrack, &b->rk);
+        struct conn_val *iv = conntrack_in(proto) ? conntrack_in_lookup(&b->rk)
+                                                  : bpf_map_lookup_elem(&wafio_conntrack, &b->rk);
         answer = iv && !(iv->flags_seen & (CONN_OUTBOUND | CONN_REPLY)) &&
                  ct_fresh(now_ns, iv->last_seen_ns, CONN_TCP_TTL_NS);
     }

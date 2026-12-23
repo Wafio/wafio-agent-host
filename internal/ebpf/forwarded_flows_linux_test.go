@@ -308,14 +308,18 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	asked := key("203.0.113.9:443", "198.51.100.1:5559")
 	wrote(asked, ConnVal{FlagsSeen: 0x02})
 	expect("asked for before the policy, refused, answers may leave", asked, none, 0)
-	udp := key("203.0.113.9:40015", "198.51.100.1:5555")
+	udps := map[string]*ConnKey{}
+	for _, port := range []string{"40015", "443"} { // egress is open to 443
+		udp := key("203.0.113.9:"+port, "198.51.100.1:5555")
+		udp.Proto = protoUDP
+		udps["refused, from "+port] = &udp
+		putPacketMap(t, xdp, mapConntrackIn, udp, ConnVal{LastSeenNs: monoNow(t)})
+	}
+	udp := key("203.0.113.9:40016", "198.51.100.1:5353")
 	udp.Proto = protoUDP
-	wrote(udp, ConnVal{FlagsSeen: 0})
-	expect("UDP before the policy, refused", udp, none, 0)
-	udp = key("203.0.113.9:443", "198.51.100.1:5555")
-	udp.Proto = protoUDP
-	wrote(udp, ConnVal{FlagsSeen: 0})
-	expect("UDP before the policy, refused, answers may leave", udp, none, 0)
+	udps["admitted"] = &udp
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 5353, Proto: protoUDP, Direction: PortDirIngress}, PortPolicyVal{})
+	putPacketMap(t, xdp, mapConntrackIn, udp, ConnVal{LastSeenNs: monoNow(t)})
 
 	// Nothing is read from a kernel that has no table.
 	path, limit := ctCountPath, takeoverLimit
@@ -376,6 +380,11 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 			t.Errorf("%s: no entry", w.what)
 		case v.TCPState != w.state || v.FlagsSeen != w.mark:
 			t.Errorf("%s: entry %+v, want state %d and marks %#x", w.what, *v, w.state, w.mark)
+		}
+	}
+	for what, k := range udps {
+		if got := xdp.Maps[mapConntrackIn].Lookup(k, &ConnVal{}) == nil; got != (what == "admitted") {
+			t.Errorf("UDP before the policy, %s: entry %v", what, got)
 		}
 	}
 	if v := flowEntry(t, xdp, live); v == nil || v.Packets != 7 {

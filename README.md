@@ -733,6 +733,7 @@ above its ceiling, and the same formula applies to every map.
 | Map | Type | Ceiling | Floor |
 |---|---|---|---|
 | `wafio_conntrack` | LRU | 500000 | 65536 |
+| `wafio_conntrack_in` | LRU | 100000 | 16384 |
 | `wafio_syn_state` | hash | 200000 | 16384 |
 | `wafio_rate_state` | hash | 100000 | 16384 |
 | `wafio_portscan` | hash | 100000 | 16384 |
@@ -749,9 +750,9 @@ bytes an entry, estimated):
 
 | Host memory | 1 GB | 2 GB | 4 GB | 8 GB and more |
 |---|---|---|---|---|
-| Sized maps | 28 MB | 45 MB | 90 MB | 180 MB |
+| Sized maps | 30 MB | 49 MB | 98 MB | 195 MB |
 
-At the smallest scale the sized maps take about 26 MB, at full scale about 180 MB.
+At the smallest scale the sized maps take about 29 MB, at full scale about 195 MB.
 The LPM tries (allow, block, geo CIDR, egress subnets) are allocated on insert and
 grow with their content.
 
@@ -763,7 +764,7 @@ unit's `ExecStart` stays as it is. Any other value stops the start with
 Every start logs the sizes in use, for example:
 
 ```
-eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=41MiB
+eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_conntrack_in=23950 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=44MiB
 ```
 
 **When a map is full.** A full map never makes legitimate traffic drop, and no
@@ -772,6 +773,7 @@ protection goes off without a signal.
 | Map | When full |
 |---|---|
 | `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_conntrack_in` (LRU) | Evicts the entries used least recently. It holds the inbound packets that need no handshake: UDP, protocols without ports and frames whose ports XDP cannot read. However many of them come, the flows the host opened and all TCP connections keep their entries in `wafio_conntrack`. Under an egress default deny, a UDP client whose entry was evicted gets no answer until its next packet. |
 | `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
@@ -783,11 +785,11 @@ protection goes off without a signal.
 firewall maps, `trace_status` for the trace maps): the scale and where it came
 from, the memory it came from, and for each sized map `max_entries`, the size the
 object declares, the live `entries` (sampled every 30 s), `full_count` (inserts
-refused since start; absent for the LRU maps) and `last_full_at`. The conntrack
-table keeps the entries of ended flows until it needs their room, so on a busy
-host it always sits at capacity: its `entries` counts only the flows still fresh
+refused since start; absent for the LRU maps) and `last_full_at`. The two conntrack
+tables keep the entries of ended flows until they need their room, so on a busy
+host they always sit at capacity: their `entries` counts only the flows still fresh
 (30 s for UDP, 300 s for TCP since their last packet), and `last_full_at` is the
-last sample that found those within one eviction margin of full, when the table
+last sample that found those within one eviction margin of full, when a table
 evicts live flows. `wafio_bandwidth` and `wafio_geoip` are caches that fill up and
 evict by design; they report `entries` and never count as full. While a
 firewall map was full in the last 10 minutes the status adds one coverage warning,

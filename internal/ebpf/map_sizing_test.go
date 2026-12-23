@@ -53,7 +53,7 @@ func TestComputeMapSizesBounds(t *testing.T) {
 func TestComputeMapSizesCeilingsAndCPUFloor(t *testing.T) {
 	full := ComputeMapSizes(1, 1)
 	for name, want := range map[string]uint32{
-		mapConntrack: 500000, mapSynState: 200000, mapRateState: 100000, mapPortscan: 100000,
+		mapConntrack: 500000, mapConntrackIn: 100000, mapSynState: 200000, mapRateState: 100000, mapPortscan: 100000,
 		mapBandwidth: 100000, mapGeoIP: 100000, mapJail: 65536, traceMapOpenPending: 2048, traceMapEvents: 16 << 20,
 	} {
 		if got := full.Entries[name]; got != want {

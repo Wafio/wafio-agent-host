@@ -34,6 +34,7 @@
 #define MAX_ALLOWLIST_SIZE    10000    /* up to 10k IPs in allowlist */
 #define MAX_RATELIMIT_SIZE    100000   /* per-IP rate counters */
 #define MAX_CONNTRACK_SIZE    500000   /* connection tracking entries */
+#define MAX_CONNTRACK_IN_SIZE 100000   /* inbound flows without a handshake */
 #define MAX_METRICS_SIZE      1024     /* per-interface/per-port metrics */
 #define MAX_CONFIG_ENTRIES    64       /* runtime config key-value pairs */
 #define MAX_GEO_ENTRIES       100000   /* IP→country mappings for geo-block */

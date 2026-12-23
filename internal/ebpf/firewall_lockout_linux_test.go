@@ -53,8 +53,13 @@ func packetPairSized(t *testing.T, sizes MapSizes) (xdp, tc *cebpf.Collection) {
 		}
 	}
 	applyMapSizes(spec.Maps, sizes)
+	if hasConntrackIn(spec) && !oneFlowTable {
+		if err := useConntrackIn(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
 	repl := make(map[string]*cebpf.Map)
-	for _, name := range []string{mapConfig, mapConntrack, mapEvents, mapMetrics, mapPortPolicy, mapPortPolicyConfig, mapEgressBlocklist, mapCPEndpoints, mapDHCPPending, mapDHCPServers} {
+	for _, name := range []string{mapConfig, mapConntrack, mapConntrackIn, mapEvents, mapMetrics, mapPortPolicy, mapPortPolicyConfig, mapEgressBlocklist, mapCPEndpoints, mapDHCPPending, mapDHCPServers} {
 		if xm := xdp.Maps[name]; xm != nil && spec.Maps[name] != nil {
 			spec.Maps[name].MaxEntries = xm.MaxEntries()
 			spec.Maps[name].Flags = xm.Flags()

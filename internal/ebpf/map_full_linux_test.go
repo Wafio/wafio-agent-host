@@ -127,6 +127,7 @@ func bareManager(t *testing.T, sizes MapSizes, xdp, tc *cebpf.Collection) (*Mana
 		rateStateMap:       xdp.Maps[mapRateState],
 		synStateMap:        xdp.Maps[mapSynState],
 		conntrackMap:       xdp.Maps[mapConntrack],
+		conntrackInMap:     xdp.Maps[mapConntrackIn],
 		geoipMap:           xdp.Maps[mapGeoIP],
 		portscanMap:        xdp.Maps[mapPortscan],
 		portscanCfgMap:     xdp.Maps[mapPortscanCfg],
@@ -442,8 +443,8 @@ func TestKernelMapFullConntrackSocketProof(t *testing.T) {
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedUDP, Proto: 17, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 
 	// Twice the capacity in distinct spoofed SYN and UDP flows to allowed
-	// ports. All pass, and the table stays at its size.
-	for n := 0; n < capacity; n++ {
+	// ports. All pass, and the tables stay at their size.
+	for n := 0; n < 2*capacity; n++ {
 		src := mfAddr(n)
 		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x02)); got != xdpPas {
 			t.Fatalf("spoofed SYN %d to an allowed port: verdict %d, want pass", n, got)
@@ -452,22 +453,23 @@ func TestKernelMapFullConntrackSocketProof(t *testing.T) {
 			t.Fatalf("spoofed UDP %d to an allowed port: verdict %d, want pass", n, got)
 		}
 	}
-	entries := countEntries(t, c.Maps[mapConntrack])
-	margin := uint64(2 * mapLRUFreeNodesPerCPU * sizes.CPUs)
-	if entries > uint64(capacity) || entries+margin < uint64(capacity) {
-		t.Fatalf("conntrack holds %d entries after %d flows, want about its size %d", entries, 2*capacity, capacity)
-	}
-
-	// The flows of the flood are fresh: the sampler finds the table full of
-	// live flows, names it in the warning and reports no refused inserts.
+	// The flows of the flood are fresh: the sampler finds the tables full of
+	// live flows, names them in the warning and reports no refused inserts.
 	now := time.Now()
 	mgr.sampleMaps(now)
 	status := mgr.mapSizingStatus()
-	if ct := mapSizingEntry(t, status, mapConntrack); ct.FullCount != nil || ct.LastFullAt == nil || ct.Entries == nil || *ct.Entries+margin < uint64(capacity) {
-		t.Errorf("conntrack sample %+v: want about %d fresh entries and last_full_at, no full_count", ct, capacity)
-	}
-	if w := mapFullWarning(status, now); !strings.Contains(w, mapConntrack) {
-		t.Errorf("coverage warning %q does not name %s", w, mapConntrack)
+	margin := uint64(2 * mapLRUFreeNodesPerCPU * sizes.CPUs)
+	for _, name := range []string{mapConntrack, mapConntrackIn} {
+		size := uint64(c.Maps[name].MaxEntries())
+		if n := countEntries(t, c.Maps[name]); n > size || n+margin < size {
+			t.Fatalf("%s holds %d entries after %d flows, want about its size %d", name, n, 2*capacity, size)
+		}
+		if ct := mapSizingEntry(t, status, name); ct.FullCount != nil || ct.LastFullAt == nil || ct.Entries == nil || *ct.Entries+margin < size {
+			t.Errorf("%s sample %+v: want about %d fresh entries and last_full_at, no full_count", name, ct, size)
+		}
+		if w := mapFullWarning(status, now); !strings.Contains(w, name+",") && !strings.Contains(w, name+".") {
+			t.Errorf("coverage warning %q does not name %s", w, name)
+		}
 	}
 
 	for _, fam := range adoptFamilies {

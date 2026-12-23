@@ -1212,7 +1212,9 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
     b->ck.dport = dport;
     b->ck.proto = proto;
 
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    int in = conntrack_in(proto);
+    struct conn_val *cv = in ? conntrack_in_lookup(&b->ck)
+                             : bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
     if (cv) {
         /* Only TC writes the entry of a flow this host opened. An inbound
          * frame matches it when it carries the host's address as source. */
@@ -1274,7 +1276,9 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
         /* A whole-value write: it replaces an entry TC adopted (already
          * CONN_VERIFIED) between the lookup above and here: the same lost
          * mark as the read-modify-write above. */
-        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
+        long err = in ? bpf_map_update_elem(&wafio_conntrack_in, &b->ck, &b->cv, BPF_ANY)
+                      : bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+        if (err == 0) {
             /* conntrack_entries counts entries created (both families, XDP
              * and TC), not packets. */
             struct metrics_val *cm = get_metrics();
@@ -1313,7 +1317,10 @@ note_l4_cut(struct ip_key *src, struct ip_key *dst, __u32 proto) {
     b->cv.first_seen_ns = bpf_ktime_get_ns();
     b->cv.last_seen_ns = b->cv.first_seen_ns;
     b->cv.packets = 1;
-    bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+    if (conntrack_in_shared)
+        bpf_map_update_elem(&wafio_conntrack_in, &b->ck, &b->cv, BPF_ANY);
+    else
+        bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
     return 0;
 }
 

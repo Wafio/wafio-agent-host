@@ -82,6 +82,7 @@ type Manager struct {
 	rateStateMap       *ebpf.Map
 	synStateMap        *ebpf.Map
 	conntrackMap       *ebpf.Map
+	conntrackInMap     *ebpf.Map // nil while conntrackMap holds its entries too
 	takenOver          *ebpf.Map // conntrackMap once TakeOverForwarded ran on it
 	geoipMap           *ebpf.Map
 	geoBlockedMap      *ebpf.Map
@@ -356,6 +357,15 @@ func (m *Manager) loadXDP() error {
 		pa.Pinning = ebpf.PinNone
 	}
 	applyMapSizes(spec.Maps, m.cfg.MapSizes)
+	// Both objects use the table or none does. loadTC reports a TC object that
+	// cannot be read.
+	tc, _ := m.loadSpec(m.cfg.TCObjectPath)
+	conntrackIn := hasConntrackIn(spec) && hasConntrackIn(tc)
+	if conntrackIn {
+		if err := useConntrackIn(spec); err != nil {
+			return err
+		}
+	}
 
 	opts := ebpf.CollectionOptions{
 		Maps: ebpf.MapOptions{
@@ -379,6 +389,9 @@ func (m *Manager) loadXDP() error {
 	m.rateStateMap = coll.Maps[mapRateState]
 	m.synStateMap = coll.Maps[mapSynState]
 	m.conntrackMap = coll.Maps[mapConntrack]
+	if conntrackIn {
+		m.conntrackInMap = coll.Maps[mapConntrackIn]
+	}
 	m.geoipMap = coll.Maps[mapGeoIP]
 	m.geoBlockedMap = coll.Maps[mapGeoBlocked]
 	m.geoCIDR4Map = coll.Maps[mapGeoCIDR4]
@@ -466,7 +479,12 @@ func (m *Manager) loadTC() error {
 	// leave the firewall without TC.
 	applyMapSizes(spec.Maps, m.cfg.MapSizes)
 	replacements := make(map[string]*ebpf.Map)
-	shared := []string{mapConfig, mapConntrack, mapEvents, mapMetrics,
+	if m.conntrackInMap != nil {
+		if err := useConntrackIn(spec); err != nil {
+			return err
+		}
+	}
+	shared := []string{mapConfig, mapConntrack, mapConntrackIn, mapEvents, mapMetrics,
 		mapPortPolicy, mapPortPolicyConfig, mapEgressBlocklist, mapCPEndpoints,
 		mapDHCPPending, mapDHCPServers}
 	for _, name := range shared {
@@ -492,6 +510,23 @@ func (m *Manager) loadTC() error {
 	m.egressSubnetV6Map = coll.Maps[mapEgressSubnetV6]
 	m.lockoutExemptions = m.cpEndpointsMap != nil && replacements[mapCPEndpoints] != nil
 
+	return nil
+}
+
+// conntrackInShared is the constant of an object that turns wafio_conntrack_in on.
+const conntrackInShared = "conntrack_in_shared"
+
+func hasConntrackIn(spec *ebpf.CollectionSpec) bool {
+	return spec != nil && spec.Maps[mapConntrackIn] != nil && spec.Variables[conntrackInShared] != nil
+}
+
+// useConntrackIn makes an object keep the inbound entries that need no handshake
+// in a table of their own. An object that is loaded without it keeps them in
+// wafio_conntrack.
+func useConntrackIn(spec *ebpf.CollectionSpec) error {
+	if err := spec.Variables[conntrackInShared].Set(uint32(1)); err != nil {
+		return fmt.Errorf("set %s: %w", conntrackInShared, err)
+	}
 	return nil
 }
 
@@ -680,6 +715,7 @@ func (m *Manager) cleanup() {
 	m.rateStateMap = nil
 	m.synStateMap = nil
 	m.conntrackMap = nil
+	m.conntrackInMap = nil
 	m.geoipMap = nil
 	m.geoBlockedMap = nil
 	m.geoCIDR4Map = nil
