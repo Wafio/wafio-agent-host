@@ -8,8 +8,10 @@ use support::{Host, Setup, policy};
 use wafio_host_bpf::abi::{
     LSM_HOOK_CHMOD, LSM_HOOK_CHOWN, LSM_HOOK_CONNECT, LSM_HOOK_EXEC, LSM_HOOK_MODULE_DATA,
     LSM_HOOK_MODULE_FILE, LSM_HOOK_OPEN, LSM_HOOK_RENAME, LSM_HOOK_SEND, LSM_HOOK_SOCKET,
-    LSM_HOOK_UNLINK, LSM_NEED_IP, LSM_NEED_PORT, LSM_NEED_UID,
+    LSM_HOOK_UNLINK, LSM_NEED_IP, LSM_NEED_PORT, LSM_NEED_UID, LSM_STAT_ARMED, LSM_STAT_PENDING,
+    LSM_STAT_POLICY,
 };
+use wafio_host_bpf::{Map, PerCpu};
 use wafio_host_model::trace::EnforcementPolicy;
 
 async fn denying(policies: Vec<EnforcementPolicy>) -> Host {
@@ -252,9 +254,17 @@ async fn a_policy_denies_only_where_a_program_runs() {
 
 #[tokio::test]
 async fn a_failed_write_leaves_matching_off_until_the_next_change() {
-    let host = denying(Vec::new()).await;
+    let host = denying(vec![file(1, &[], "/srv/old")]).await;
+    // Matching could not be switched off, so the tables before keep denying.
+    host.lsm.ctl.fail_after(0);
+    host.replace(vec![file(2, &[], "/srv/data")]);
+    assert_eq!(host.enforcer.status().lsm_policies, [1]);
+    host.lsm.ctl.heal();
+
     host.lsm.paths.fail_after(0);
-    host.replace(vec![file(1, &[], "/srv/data")]);
+    let report = host.replace(vec![file(1, &[], "/srv/data")]);
+    assert_eq!(report.lsm_policies, 0);
+    assert!(host.enforcer.status().lsm_policies.is_empty());
     let control = host.lsm.control();
     assert_eq!(control.hook_mask, [0; 12]);
     assert_eq!(control.need_path, u64::MAX);
@@ -268,4 +278,31 @@ async fn a_failed_write_leaves_matching_off_until_the_next_change() {
     host.replace(vec![comm(1, &[], "nc")]);
     assert!(paths(&host).is_empty());
     assert_eq!(names(&host).len(), 1);
+
+    // The tables go through and the control that switches matching on does not.
+    host.lsm.ctl.fail_after(1);
+    host.replace(vec![comm(1, &[], "ncat")]);
+    assert!(host.enforcer.status().lsm_policies.is_empty());
+}
+
+#[tokio::test]
+async fn the_status_counts_each_kind_of_denial_over_all_cpus() {
+    let host = denying(Vec::new()).await;
+    let mut stats = host.lsm.stats.clone();
+    for (kind, per_cpu) in [
+        (LSM_STAT_POLICY, vec![1, 2]),
+        (LSM_STAT_PENDING, vec![5]),
+        (LSM_STAT_ARMED, vec![7]),
+    ] {
+        stats.insert(&kind, &PerCpu(per_cpu)).unwrap();
+    }
+    let status = host.enforcer.status();
+    assert_eq!(
+        (
+            status.lsm_denied,
+            status.lsm_denied_killed,
+            status.lsm_denied_armed
+        ),
+        (3, 5, 7)
+    );
 }

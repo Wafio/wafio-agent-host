@@ -1,5 +1,7 @@
 //! Reads the maps into the rows of the listings and of the lockout check.
 
+use std::ops::ControlFlow;
+
 use wafio_host_bpf::{FirewallMaps, MapError, abi};
 use wafio_host_model::firewall::{AllowlistEntry, BlocklistEntry, PortPolicy, PortPolicySnapshot};
 
@@ -166,12 +168,15 @@ pub(crate) fn connections(
     limit: usize,
 ) -> Result<Vec<Connection>, MapError> {
     let mut rows = Vec::new();
-    maps.conntrack.for_each(&mut |key, value| {
-        if rows.len() >= limit || !is_fresh(key.proto, value.last_seen_ns, now.ktime) {
-            return;
+    maps.conntrack.walk_until(&mut |key, value| {
+        if rows.len() >= limit {
+            return ControlFlow::Break(());
+        }
+        if !is_fresh(key.proto, value.last_seen_ns, now.ktime) {
+            return ControlFlow::Continue(());
         }
         let (Some(src_ip), Some(dst_ip)) = (key.src.address(), key.dst.address()) else {
-            return;
+            return ControlFlow::Continue(());
         };
         rows.push(Connection {
             src_ip,
@@ -185,6 +190,7 @@ pub(crate) fn connections(
             packets: value.packets,
             bytes: value.bytes,
         });
+        ControlFlow::Continue(())
     })?;
     Ok(rows)
 }
@@ -192,10 +198,11 @@ pub(crate) fn connections(
 /// At most `limit` sources with their byte counts; the rates stay 0.
 pub(crate) fn bandwidth(maps: &FirewallMaps, limit: usize) -> Result<Vec<BandwidthRow>, MapError> {
     let mut rows = Vec::new();
-    maps.bandwidth.for_each(&mut |key, value| {
-        if rows.len() < limit
-            && let Some(ip) = key.address()
-        {
+    maps.bandwidth.walk_until(&mut |key, value| {
+        if rows.len() >= limit {
+            return ControlFlow::Break(());
+        }
+        if let Some(ip) = key.address() {
             rows.push(BandwidthRow {
                 ip,
                 ingress_bytes: value.ingress_bytes,
@@ -206,6 +213,7 @@ pub(crate) fn bandwidth(maps: &FirewallMaps, limit: usize) -> Result<Vec<Bandwid
                 egress_bps: 0.0,
             });
         }
+        ControlFlow::Continue(())
     })?;
     Ok(rows)
 }

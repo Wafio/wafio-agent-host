@@ -234,6 +234,19 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
 }
 
 #[tokio::test]
+async fn an_answer_that_does_not_name_the_address_that_passed_is_not_kept_with_it() {
+    let ours = pki();
+    let (address, _peers) = control_plane(&ours, &ours.ca);
+    let other: SocketAddr = "127.0.0.1:1".parse().expect("address");
+    let sink = Arc::new(Sink::default());
+    *lock(&sink.verified) = vec![address, other];
+    *lock(&sink.pinned) = vec![address, other];
+    let mut dialer = Dialer::new(&settings_for(&ours, other), sink.clone()).expect("settings");
+    dialer.dial().await.expect("connected");
+    assert_eq!(*lock(&sink.verified), [address]);
+}
+
+#[tokio::test]
 async fn a_client_the_control_plane_does_not_know_gets_no_stream() {
     let ours = pki();
     let other = pki();

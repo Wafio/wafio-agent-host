@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use wafio_host_bpf::{
-    abi::{PortScanState, RateConfig, RateState},
+    abi::{PortScanState, RateConfig, RateState, SynState},
     fake::{FakeMap, firewall_maps},
 };
 
@@ -24,7 +24,7 @@ fn started(seconds_ago: u64) -> RateState {
 }
 
 #[test]
-fn sources_quiet_for_two_windows_are_removed() {
+fn one_tick_removes_the_sources_quiet_for_two_windows_from_every_table() {
     let rates = FakeMap::new(8);
     let scans = FakeMap::new(8);
     let mut maps = firewall_maps();
@@ -42,23 +42,21 @@ fn sources_quiet_for_two_windows_are_removed() {
         };
         maps.port_scan.insert(&source(number), &state).unwrap();
     }
-    prune(&mut maps, NOW, 0).unwrap();
+    prune(&mut maps, NOW).unwrap();
     assert_eq!(rates.entries().len(), 1);
     assert_eq!(rates.entries()[0].0, source(1));
-    assert_eq!(scans.entries().len(), 2, "one table a tick");
-    for tick in 1..TABLES {
-        prune(&mut maps, NOW, tick).unwrap();
-    }
     assert_eq!(scans.entries().len(), 1);
     assert_eq!(scans.entries()[0].0, source(1));
 }
 
 #[test]
-fn the_configured_window_counts_and_one_tick_removes_a_batch() {
+fn the_configured_window_counts_and_one_tick_removes_a_batch_of_each_table() {
     let count = BATCH as u32 + 1;
     let rates = FakeMap::new(count + 1);
+    let syns = FakeMap::new(count);
     let mut maps = firewall_maps();
     maps.rate_state = rates.boxed();
+    maps.syn_state = syns.boxed();
     let config = RateConfig {
         window_ns: 10 * SECOND,
         ..RateConfig::default()
@@ -68,10 +66,16 @@ fn the_configured_window_counts_and_one_tick_removes_a_batch() {
         maps.rate_state
             .insert(&source(number), &started(60))
             .unwrap();
+        let state = SynState {
+            window_start_ns: NOW - 60 * SECOND,
+            ..SynState::default()
+        };
+        maps.syn_state.insert(&source(number), &state).unwrap();
     }
     maps.rate_state
         .insert(&source(count), &started(15))
         .unwrap();
-    prune(&mut maps, NOW, TABLES).unwrap();
+    prune(&mut maps, NOW).unwrap();
     assert_eq!(rates.entries().len(), 2);
+    assert_eq!(syns.entries().len(), 1);
 }

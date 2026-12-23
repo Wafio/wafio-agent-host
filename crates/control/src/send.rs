@@ -86,7 +86,9 @@ impl Session<'_> {
         for n in 0..BATCHES_PER_TICK {
             // What is left of an earlier drain goes before anything new is taken.
             if !self.encode_deferred()
-                || !self.agent.retention(|retention, _| retention.has_capacity())
+                || !self
+                    .agent
+                    .retention(|retention, _| retention.has_capacity())
             {
                 return;
             }
@@ -314,7 +316,9 @@ impl Session<'_> {
     async fn last_batches(&self) {
         for _ in 0..BATCHES_PER_TICK {
             if !self.encode_deferred()
-                || !self.agent.retention(|retention, _| retention.has_capacity())
+                || !self
+                    .agent
+                    .retention(|retention, _| retention.has_capacity())
             {
                 break;
             }

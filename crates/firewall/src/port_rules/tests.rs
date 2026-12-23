@@ -311,3 +311,18 @@ fn an_ingress_deny_needs_the_egress_hook() {
     };
     assert!(check_policy(&off, false).is_ok());
 }
+
+#[test]
+fn a_read_that_fails_leaves_no_part_of_a_batch() {
+    let mut maps = holding(&[rule(22, "allow")]);
+    let before = policy_dump(&maps);
+    let watcher = Watcher::default();
+    watcher.watch(&mut maps);
+    let (allow_web, allow_tls) = (rule(80, "allow"), rule(443, "allow"));
+    for failing in 0..4 {
+        watcher.fail_read_after(failing);
+        let error = batch(&mut maps, &[&allow_web, &allow_tls], now()).unwrap_err();
+        assert!(error.starts_with(BATCH_REFUSED), "{error}");
+        assert_eq!(policy_dump(&maps), before, "read {failing}");
+    }
+}

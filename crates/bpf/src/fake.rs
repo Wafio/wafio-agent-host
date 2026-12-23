@@ -6,6 +6,7 @@ mod map_sets;
 use std::{
     collections::BTreeMap,
     io,
+    ops::ControlFlow,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -130,8 +131,17 @@ impl<K: Ord + Clone + Send, V: Clone + Send> Map<K, V> for FakeMap<K, V> {
     }
 
     fn for_each(&self, visit: &mut dyn FnMut(&K, &V)) -> Result<(), MapError> {
+        self.walk_until(&mut |key, value| {
+            visit(key, value);
+            ControlFlow::Continue(())
+        })
+    }
+
+    fn walk_until(&self, visit: &mut dyn FnMut(&K, &V) -> ControlFlow<()>) -> Result<(), MapError> {
         for (key, value) in self.entries() {
-            visit(&key, &value);
+            if visit(&key, &value).is_break() {
+                break;
+            }
         }
         Ok(())
     }
@@ -190,6 +200,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(config.entries()[0].1.enabled, 1);
+    }
+
+    #[test]
+    fn a_walk_ends_where_it_is_broken_off() {
+        let mut map = FakeMap::new(4);
+        for key in 0..3u32 {
+            map.insert(&key, &key).unwrap();
+        }
+        let (mut early, mut all) = (0, 0);
+        map.walk_until(&mut |_, _| {
+            early += 1;
+            ControlFlow::Break(())
+        })
+        .unwrap();
+        map.walk_until(&mut |_, _| {
+            all += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!((early, all), (1, 3));
     }
 
     #[test]

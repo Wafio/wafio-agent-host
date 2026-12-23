@@ -55,6 +55,8 @@ impl Enforcer {
                     Queued::Requested => log.requested(event),
                     Queued::Coalesced => log.coalesced(event),
                 }
+                drop(log);
+                drop(deferred);
                 info!("deferred signal requested pid={pid} policy={policy}");
             }
             Err(failure) => {
@@ -81,8 +83,15 @@ impl Enforcer {
         lock(&self.inner.log).outcome(event, result.as_ref().copied(), labels);
     }
 
-    /// Collects the results of the kills left to the kernel, as updates of events that were stored before.
+    /// Collects the results of the kills left to the kernel; they go to the send queue as updates of events that were
+    /// stored before. It also ends the arms whose time is up, so call it every 50 ms, also when no kill is left to the
+    /// kernel.
     pub fn take_outcomes(&self, out: &mut Vec<TraceEvent>) {
+        if let Some(lsm) = &self.inner.lsm
+            && let Err(error) = lock(lsm).expire_arms()
+        {
+            warn!("BPF-LSM: end an expired arm: {error}");
+        }
         let finished = lock(&self.inner.deferred).collect(monotonic_ns());
         for request in finished {
             let labels = self.labels(request.event.policy_id);

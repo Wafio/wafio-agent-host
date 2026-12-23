@@ -2,7 +2,7 @@ use std::{sync::Arc, time::SystemTime};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wafio_host_golden::{Case, load};
+use wafio_host_golden::{Case, assert_matches, load};
 use wafio_host_model::{
     Refusal, Timestamp,
     firewall::{FeatureSet, HostFacts},
@@ -118,14 +118,18 @@ fn golden_state_checks() {
         if let Some(config) = &handed.config {
             actual["config"] = json!(config);
         }
+        let mut expected = case.expected().clone();
         if let Some(scoped) = &handed.allowlist_scoped {
             assert_eq!(scoped.len(), 2, "{}", case.name);
             assert_eq!(handed.allowlist.map_or(0, |list| list.len()), 2);
-            for key in ["allowlist", "allowlist_scoped_skipped"] {
-                actual[key] = case.expected()[key].clone();
+            // The firewall folds the scoped entries into the allowlist, and its own golden cases cover that.
+            for columns in [&mut actual, &mut expected] {
+                let columns = columns.as_object_mut().unwrap();
+                columns.remove("allowlist");
+                columns.remove("allowlist_scoped_skipped");
             }
         }
-        case.check(&actual);
+        assert_matches(&case.name, &expected, &actual);
     }
 }
 

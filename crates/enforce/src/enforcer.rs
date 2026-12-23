@@ -16,7 +16,7 @@ use crate::deferred::Deferred;
 use crate::kernel_rules::{self, Rules};
 use crate::log::{Labels, Log};
 use crate::lsm::Lsm;
-use crate::matcher::{Matcher, Rule};
+use crate::matcher::{ALERT_ONLY, Matcher, Rule};
 use crate::names;
 use crate::routes::RouteMaps;
 use crate::{EnforceSettings, EnforceStatus, ReplaceError, ReplaceReport, Signals};
@@ -183,7 +183,6 @@ impl Enforcer {
             policies: current.matcher.rules().len(),
             kernel_rules,
             lsm_policies,
-            kills_downgraded: Vec::new(),
         })
     }
 
@@ -231,16 +230,20 @@ impl Enforcer {
         if event.action == Action::Kill {
             return;
         }
-        let (policy_id, action, labels) = {
+        let (policy_id, action, alert_only, labels) = {
             let current = self.read();
             let verdict = current.matcher.evaluate(event);
             let Some(rule) = verdict.rule else {
                 return;
             };
-            (rule.id(), verdict.action, Labels::of(rule.policy()))
+            let labels = Labels::of(rule.policy());
+            (rule.id(), verdict.action, verdict.alert_only, labels)
         };
         let awaiting = (action == Action::Kill).then(Instant::now);
-        let entry = labels.entry(policy_id, action, EnforcementMode::Userspace, event.clone());
+        let mut entry = labels.entry(policy_id, action, EnforcementMode::Userspace, event.clone());
+        if alert_only {
+            entry.failure_reason = ALERT_ONLY.to_owned();
+        }
         lock(&self.inner.log).push(entry, awaiting, false);
         event.action = action;
         event.policy_id = policy_id;

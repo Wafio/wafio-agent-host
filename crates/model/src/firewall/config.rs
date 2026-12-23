@@ -4,6 +4,8 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
+use crate::wire;
+
 /// The distinct ports the table of one source holds (`MAX_SCAN_PORTS`); a higher threshold is never reached.
 const SCAN_PORTS: u32 = 32;
 /// The rate and port scan windows the nanosecond arithmetic of the dataplane allows.
@@ -12,9 +14,13 @@ const WINDOW_MS: RangeInclusive<u64> = 10..=60_000;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FullConfig {
+    #[serde(deserialize_with = "wire::object")]
     pub global: GlobalConfig,
+    #[serde(deserialize_with = "wire::object")]
     pub rate: RateConfig,
+    #[serde(deserialize_with = "wire::object")]
     pub anomaly: AnomalyConfig,
+    #[serde(deserialize_with = "wire::object")]
     pub port_scan: PortScanConfig,
 }
 

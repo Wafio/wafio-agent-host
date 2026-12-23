@@ -275,7 +275,8 @@ async fn an_agent_without_a_name_takes_the_host_name() {
 /// The binary looks at the files; the stream wraps what it reports.
 #[tokio::test]
 async fn the_state_of_the_data_files_goes_as_an_ack() {
-    let status = r#"{"geoip-country":{"exists":false,"size_bytes":0,"modified_at":"","path":"/x"}}"#;
+    let status =
+        r#"{"geoip-country":{"exists":false,"size_bytes":0,"modified_at":"","path":"/x"}}"#;
     let (source, sink) = parts();
     let report = Report {
         security_data: status.into(),

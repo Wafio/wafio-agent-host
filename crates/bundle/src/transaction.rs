@@ -35,6 +35,11 @@ impl Targets {
         state: Option<&DesiredState>,
         policies: Option<Vec<EnforcementPolicy>>,
     ) -> Result<ApplyReport, Refusal> {
+        // Refused before the first write: a tracer that did not start takes neither its config nor policies.
+        let traces = policies.is_some() || state.is_some_and(|state| state.trace_config.is_some());
+        if traces && !self.policies.running() {
+            return Err(Refusal::Bundle(NO_TRACING.to_owned()));
+        }
         let mut undo = Undo::default();
         let report = self
             .write(state, policies, &mut undo)

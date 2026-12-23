@@ -16,7 +16,7 @@ mod tests;
 
 /// Codes with no counterpart among the refusals of the control plane.
 const DATASET_UNREADABLE: &str = "GEO_DATASET_UNREADABLE";
-const NO_DATASET: &str = "GEO_NO_DATASET";
+const NO_DATASET: &str = "GEO_DATASET_MISSING";
 
 /// Why a geo policy, or a part of it, is not in force.
 #[derive(Clone, Debug, PartialEq, Eq)]

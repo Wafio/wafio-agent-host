@@ -96,10 +96,7 @@ impl FastBatch {
         traced
             .chain(enforced)
             .map(|event| {
-                event.filename.len()
-                    + event.args.len()
-                    + event.cwd.len()
-                    + event.description.len()
+                event.filename.len() + event.args.len() + event.cwd.len() + event.description.len()
             })
             .sum()
     }

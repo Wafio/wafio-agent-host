@@ -81,7 +81,9 @@ impl TraceRuntime {
         todo!()
     }
 
-    /// Drops the progress and the arms of the chains before. An equal list in the same order changes nothing.
+    /// Drops the progress and the arms of the chains before. An equal list in the same order changes nothing; another
+    /// one replaces the tracker and calls `Enforcer::clear_arms` with the tracker still locked, so no step of the old
+    /// chains arms afterwards.
     pub fn set_kill_chains(&self, chains: Vec<KillChain>) {
         todo!()
     }

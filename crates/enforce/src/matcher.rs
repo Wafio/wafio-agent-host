@@ -22,6 +22,16 @@ pub(crate) fn rank(action: Action) -> u8 {
     }
 }
 
+/// The log row of a Kill policy that matched without certainty.
+pub(crate) const ALERT_ONLY: &str = "alert only, no kill: the match is on a rename target, or a path or argument that is not certain";
+
+/// How sure a match is. A Kill policy kills on a certain one only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Certainty {
+    Certain,
+    Uncertain,
+}
+
 /// A term of exact mode as the kernel cuts a long name; `None` when the cut falls inside a character.
 pub(crate) fn cut_to_comm(term: &str) -> Option<&str> {
     term.get(..COMM_LEN).filter(|cut| cut.len() < term.len())
@@ -74,18 +84,14 @@ impl Rule {
         self.hits.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn matches(&self, event: &TraceEvent) -> bool {
+    fn matches(&self, event: &TraceEvent) -> Option<Certainty> {
         let kinds = &self.policy.event_types;
-        (kinds.is_empty() || kinds.iter().any(|k| k.eq_ignore_ascii_case(event.name)))
+        let others = (kinds.is_empty() || kinds.iter().any(|k| k.eq_ignore_ascii_case(event.name)))
             && event.severity >= self.min_severity
             && self
                 .comm
                 .as_ref()
                 .is_none_or(|terms| self.runs(terms, event))
-            && self
-                .files
-                .as_ref()
-                .is_none_or(|terms| touches(terms, event))
             && self.policy.match_uid.is_none_or(|uid| uid == event.uid)
             && self
                 .ports
@@ -93,7 +99,11 @@ impl Rule {
                 .is_none_or(|ports| ports.contains(&event.port))
             && self
                 .address
-                .is_none_or(|wanted| wanted.is_some_and(|ip| destination(event) == Some(ip)))
+                .is_none_or(|wanted| wanted.is_some_and(|ip| destination(event) == Some(ip)));
+        if !others {
+            return None;
+        }
+        (self.files.as_ref()).map_or(Some(Certainty::Certain), |terms| touches(terms, event))
     }
 
     /// Before an exec the process still has the name of its caller, so the file to be run counts too.
@@ -118,16 +128,17 @@ impl Rule {
     }
 }
 
-/// A rename counts at both of its paths: moving a file into a watched directory creates it there.
-fn touches(terms: &[String], event: &TraceEvent) -> bool {
-    let target = event
-        .name
-        .eq_ignore_ascii_case("rename")
-        .then_some(&*event.args);
-    terms.iter().any(|term| {
-        fold::contains(&event.filename, term)
-            || target.is_some_and(|path| fold::contains(path, term))
-    })
+/// A rename counts at both of its paths: moving a file into a watched directory creates it there. The new name alone is
+/// not certain: the rename may only replace a watched file, as a password tool does.
+fn touches(terms: &[String], event: &TraceEvent) -> Option<Certainty> {
+    let watched = |path: &str| terms.iter().any(|term| fold::contains(path, term));
+    if watched(&event.filename) {
+        Some(Certainty::Certain)
+    } else if event.name.eq_ignore_ascii_case("rename") && watched(&event.args) {
+        Some(Certainty::Uncertain)
+    } else {
+        None
+    }
 }
 
 fn base_name(path: &str) -> &str {
@@ -152,6 +163,8 @@ fn destination(event: &TraceEvent) -> Option<Ipv4Addr> {
 pub(crate) struct Verdict<'a> {
     pub action: Action,
     pub rule: Option<&'a Rule>,
+    /// The rule is a Kill policy that only alerts for this event.
+    pub alert_only: bool,
 }
 
 /// The rules in the order they are tried: by ascending policy id, so the lowest id wins among equals.
@@ -182,17 +195,28 @@ impl Matcher {
         let mut verdict = Verdict {
             action: event.action,
             rule: None,
+            alert_only: false,
         };
         for rule in &self.rules {
             let counted = event.action != Action::Monitor && rule.id() == event.policy_id;
-            if !rule.policy.enabled || counted || !rule.matches(event) {
+            if !rule.policy.enabled || counted {
                 continue;
             }
+            let Some(certainty) = rule.matches(event) else {
+                continue;
+            };
             rule.count_hit();
-            if rank(rule.action) > rank(verdict.action) {
+            let alert_only = certainty == Certainty::Uncertain && rule.action == Action::Kill;
+            let action = if alert_only {
+                Action::Alert
+            } else {
+                rule.action
+            };
+            if rank(action) > rank(verdict.action) {
                 verdict = Verdict {
-                    action: rule.action,
+                    action,
                     rule: Some(rule),
+                    alert_only,
                 };
             }
         }
