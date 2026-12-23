@@ -193,6 +193,9 @@ func bootTicksNow() (uint64, error) {
 // with a protected name in a watched directory starts one.
 const protectedChangeGap = time.Second
 
+// protectedTickEvery is how often the protected set is rescanned.
+var protectedTickEvery = 5 * time.Second
+
 // protectedRefreshLoop mirrors the protected set into trace_protected_tgids
 // so the kernel kill paths (enforce_check, check_deferred_signal) skip those
 // processes too. The kernel also inserts children forked by a
@@ -207,7 +210,7 @@ const protectedChangeGap = time.Second
 // or were moved, are watched again before each refresh.
 func (tm *TraceManager) protectedRefreshLoop(done <-chan struct{}) {
 	defer tm.wg.Done()
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(protectedTickEvery)
 	defer ticker.Stop()
 	var watch *imageWatch
 	var changed <-chan struct{}
@@ -305,7 +308,7 @@ func (tm *TraceManager) syncProtectedTGIDs() (int, error) {
 			tm.protectedOverflowLogged = true
 			tm.log.Printf("protected-process set has %d entries, kernel map holds %d; extra entries rely on the userspace guard", len(tgids), maxProtectedTGIDs)
 		}
-		tgids = tgids[:maxProtectedTGIDs]
+		tgids = keepImportant(tgids, maxProtectedTGIDs)
 	}
 	want := make(map[uint32]uint64, len(tgids))
 	scanned := make(map[uint32]protectedTGID, len(tgids))

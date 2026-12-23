@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -674,6 +675,12 @@ var hostExeCheck = func(procRoot, dir, link string, walk *exeWalk) (tri, string,
 	if err != nil {
 		return triUnknown, "", nil
 	}
+	// The same, for a name that exists only in the process's own mount namespace.
+	if _, deleted := protectedExeCandidate(link); deleted {
+		if named, err := os.Stat(filepath.Join(dir, "root", link)); err == nil && os.SameFile(running, named) {
+			return triNo, "", running
+		}
+	}
 	ok, path := runningIsHostExe(procRoot, running, link, walk)
 	return ok, path, running
 }
@@ -681,6 +688,13 @@ var hostExeCheck = func(procRoot, dir, link string, walk *exeWalk) (tri, string,
 // runningIsHostExe is hostExeCheck for the running image, once it is read.
 func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *exeWalk) (tri, string) {
 	exe, deleted := protectedExeCandidate(link)
+	// A name may itself end in " (deleted)": the image is then the file at the
+	// full link text, not a replaced one.
+	if deleted {
+		if named, err := os.Stat(filepath.Join(procRoot, "1", "root", link)); err == nil && os.SameFile(running, named) {
+			return triNo, ""
+		}
+	}
 	if walk != nil {
 		return configuredExeCheck(running, link, deleted, walk)
 	}
@@ -793,8 +807,9 @@ type protectedTGID struct {
 	// the image this process runs keeps the entry only inside that unit.
 	unit string
 	// name: the basename of the executable of a process matched by name; ""
-	// for one matched by a configured path.
+	// for one matched by a configured path, which path then holds.
 	name string
+	path string
 	// file is the image the process ran when the scan verified it. The PID and
 	// the start time stay the same across an exec, so a later read of the image
 	// counts only if it is this file (kernelImages).
@@ -862,7 +877,9 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 		exe, _ := protectedExeCandidate(id.exe)
 		_, configured := s.exes[exe]
 		p := protectedTGID{tgid: uint32(pid), startTicks: ticks, configured: configured, unit: s.units[exe], file: id.exeFile}
-		if !configured {
+		if configured {
+			p.path = exe
+		} else {
 			p.name = filepath.Base(exe)
 		}
 		out = append(out, p)
@@ -872,6 +889,35 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 	}
 	slices.Sort(untrusted)
 	return out, slices.Compact(untrusted), nil
+}
+
+// keepImportant is the n of tgids a kernel map too small for all of them
+// holds: processes matched by name (root only) first, then the configured paths
+// in turn, the oldest process of each first. However many processes one path
+// has, it takes no other's place. tgids is not reordered.
+func keepImportant(tgids []protectedTGID, n int) []protectedTGID {
+	out := slices.Clone(tgids)
+	slices.SortFunc(out, func(a, b protectedTGID) int {
+		return cmp.Or(cmp.Compare(a.startTicks, b.startTicks), cmp.Compare(a.tgid, b.tgid))
+	})
+	turn := make(map[uint32]int, len(out))
+	seen := map[string]int{}
+	for _, p := range out {
+		if p.path != "" {
+			turn[p.tgid] = seen[p.path]
+			seen[p.path]++
+		}
+	}
+	configured := func(p protectedTGID) int {
+		if p.configured {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(out, func(a, b protectedTGID) int {
+		return cmp.Or(configured(a)-configured(b), turn[a.tgid]-turn[b.tgid])
+	})
+	return out[:min(n, len(out))]
 }
 
 // protectedImageDirs are the directories searched for the built-in and extra

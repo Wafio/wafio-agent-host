@@ -9,14 +9,23 @@ import (
 func TestParseListenPorts(t *testing.T) {
 	const tcp = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1111 1 0000000000000000 100 0 0 10 0
-   1: 00000000:08AE 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2222 1 0000000000000000 100 0 0 10 0
+   1: 00000000:08AE 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2222 1 0000000000000000 100 0 0 10 0
    2: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3333 1 0000000000000000 100 0 0 10 0
    3: 0A00000A:0016 0B00000A:D431 01 00000000:00000000 02:00000000 00000000     0        0 1111 1 0000000000000000 20 4 30 10 -1
    4: garbage
 `
-	ports := parseListenPorts(strings.NewReader(tcp), map[uint64]bool{1111: true, 2222: true})
-	if !slices.Equal(sortedUniquePorts(ports), []uint16{22, 2222}) {
-		t.Fatalf("ports %v", ports)
+	want := []listener{{inode: 1111, port: 22}, {inode: 2222, port: 2222, uid: 1000}, {inode: 3333, port: 8080, loopback: true}}
+	if got := parseListeners(strings.NewReader(tcp)); !slices.Equal(got, want) {
+		t.Fatalf("listeners %v", got)
+	}
+	for addr, loopback := range map[string]bool{
+		"00000000": false, "0100007F": true, "0200007F": true, "7F000001": false,
+		"00000000000000000000000000000000": false, "00000000000000000000000001000000": true,
+		"0000000000000000FFFF00000100007F": true, "0000000000000000FFFF00000A00000A": false,
+	} {
+		if loopbackHex(addr) != loopback {
+			t.Errorf("loopbackHex(%q) = %t", addr, !loopback)
+		}
 	}
 	if got := sortedUniquePorts([]uint16{22, 2222, 22}); !slices.Equal(got, []uint16{22, 2222}) {
 		t.Fatalf("dedupe %v", got)

@@ -126,6 +126,16 @@ before 5.11 charge BPF maps to the memlock limit). `CAP_KILL` is for enforcement
 across users. `CAP_SYS_PTRACE` lets the agent read `/proc/<pid>/exe` of root
 daemons to protect them; without it only PID 1 and the agent are protected.
 
+### SSH ports in the lockout check
+
+The agent refuses a firewall state that drops ingress by default without a
+permanent ALLOW rule for SSH, and one SSH port must be allowed. A listener is an
+SSH one when an `sshd` or `dropbear` process holds it, or when systemd holds it
+for socket activation, on 22 or on a port that an `ssh.socket` or `sshd.socket`
+unit names. The ports of sockets that root owns count. When root owns none,
+those of other users count, beyond loopback when there is one (at most 4, those
+of the oldest processes first). With no SSH listener at all, the port is 22.
+
 ### Kill with BPF-LSM
 
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
@@ -432,6 +442,10 @@ process ran: find out how a file that an account other than root could write ran
 there, fix its directory and restart the process. `unit_check=unavailable` means the agent is in a cgroup
 namespace of its own and finds no readable `system.slice` under PID 1's root: the
 WAF agent and systemd-networkd are then not protected, and a warning names them.
+
+When more processes qualify than the kernel map holds (1,024), the processes
+matched by name come first and the configured executables share the rest, the
+oldest process of each first.
 
 Read that line first. It names the kernel map (`map=trace_protected_tgids`), says
 how many entries the agent wrote at start (`protected_tgids=`) against how many

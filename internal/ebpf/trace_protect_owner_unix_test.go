@@ -173,6 +173,34 @@ func TestHostExeCheckRefusesWhatOthersCanWrite(t *testing.T) {
 	if got, _ := check("/opt/missing/agentd (deleted)"); got != triNo {
 		t.Errorf("a replaced image whose directory is not on the host: %v, want no", got)
 	}
+	// A file that carries the suffix in its name was not replaced, whether the
+	// name is the host's or only in the process's own view.
+	view := filepath.Join(base, "view")
+	own := filepath.Join(view, deleted)
+	if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, own); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(view, filepath.Join(pidDir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := check(deleted); got != triNo {
+		t.Errorf("a file named like a replaced image in the process's view: %v, want no", got)
+	}
+	if err := os.Remove(filepath.Join(pidDir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	named := file + " (deleted)"
+	if err := os.WriteFile(named, []byte("z"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(named)
+	if got, _ := check(deleted); got != triNo {
+		t.Errorf("a file named like a replaced image: %v, want no", got)
+	}
+	run(other)
 	// An image on another filesystem than its directory is another file whatever
 	// its owner: a copy a container or a mount put there.
 	if st, err := os.Stat("/proc/self/status"); err == nil {

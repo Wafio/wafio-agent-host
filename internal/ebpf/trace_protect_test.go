@@ -393,8 +393,8 @@ func TestScanProtectedTGIDs(t *testing.T) {
 	want := []protectedTGID{
 		{tgid: 100, startTicks: 1100, name: "sshd"},
 		{tgid: 104, startTicks: 1104, name: "dockerd"},
-		{tgid: 108, startTicks: 1108, configured: true, unit: wafUnit},
-		{tgid: 114, startTicks: 1114, configured: true, unit: wafUnit},
+		{tgid: 108, startTicks: 1108, configured: true, unit: wafUnit, path: "/usr/local/bin/wafio-waf-agent"},
+		{tgid: 114, startTicks: 1114, configured: true, unit: wafUnit, path: "/opt/wafio/wafio-waf-agent"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("protected tgids %v, want %v", got, want)
@@ -656,5 +656,34 @@ func TestVerifyStartTime(t *testing.T) {
 	}
 	if err := verifyStartTime([]byte("garbage"), ticks*10_000_000); err == nil {
 		t.Error("malformed stat verified")
+	}
+}
+
+func TestKernelSetCapLeavesEveryPathItsPlace(t *testing.T) {
+	var all []protectedTGID
+	for i := range uint32(1100) {
+		all = append(all, protectedTGID{tgid: 10000 + i, startTicks: uint64(5000 + i), configured: true, path: "/opt/many"})
+	}
+	all = append(all,
+		protectedTGID{tgid: 20000, startTicks: 900000, configured: true, path: "/opt/db"},
+		protectedTGID{tgid: 20001, startTicks: 900001, configured: true, path: "/opt/db"},
+		protectedTGID{tgid: 30000, startTicks: 999999, name: "sshd"})
+	kept := map[uint32]bool{}
+	for _, p := range keepImportant(all, maxProtectedTGIDs) {
+		kept[p.tgid] = true
+	}
+	if len(kept) != maxProtectedTGIDs {
+		t.Fatalf("kept %d entries", len(kept))
+	}
+	for _, tgid := range []uint32{30000, 20000, 20001, 10000} {
+		if !kept[tgid] {
+			t.Errorf("tgid %d lost its place", tgid)
+		}
+	}
+	if kept[11099] {
+		t.Error("the newest process of the crowded path was kept")
+	}
+	if all[0].tgid != 10000 {
+		t.Error("the input was reordered")
 	}
 }
