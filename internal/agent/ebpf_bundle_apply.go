@@ -37,6 +37,10 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
 		if state, scopedSkipped, err = parseBundleState(raw, !save); err != nil {
+			// A refused firewall part does not take the trace policies with it.
+			if hasPolicies {
+				err = errors.Join(err, applyTracePoliciesFromBundle(policies))
+			}
 			return err
 		}
 	}

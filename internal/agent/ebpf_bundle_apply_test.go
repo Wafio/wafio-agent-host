@@ -61,3 +61,17 @@ func TestTraceSettingsWithoutTracingDoNotRefuseTheFirewall(t *testing.T) {
 		t.Fatalf("trace settings on a host without tracing: %v", err)
 	}
 }
+
+// A refused firewall part does not take the trace policies with it.
+func TestRefusedFirewallPartLeavesTheTracePolicies(t *testing.T) {
+	previous := ebpfGRPCTraceMgr
+	t.Cleanup(func() { ebpfGRPCTraceMgr = previous })
+	ebpfGRPCTraceMgr = wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+	err := applyEBPFBundleWith([]byte(`{"trace_policies":[{"id":5,"name":"p","action":"alert"}],"ebpf_state":{"port_policies":[{"port":22,"action":"nope"}]}}`), 1, false)
+	if err == nil || !strings.HasPrefix(err.Error(), applyRefusedPrefix) {
+		t.Fatalf("error %v, want the firewall refusal", err)
+	}
+	if got := ebpfGRPCTraceMgr.ListPolicies(); len(got) != 1 || got[0].ID != 5 {
+		t.Fatalf("trace policies %v", got)
+	}
+}
