@@ -8,7 +8,48 @@ use std::{
 };
 
 use serde::Serialize;
+use wafio_host_control::{HostInfo, HostReport};
 use wafio_host_model::Timestamp;
+
+use super::Parts;
+
+/// What the control plane is told about the host and the parts on it.
+pub(crate) struct Reports {
+    pub parts: Parts,
+    /// What does not change while the agent runs.
+    pub host: HostInfo,
+    pub data: DataFiles,
+}
+
+/// Where the data files are.
+pub(crate) struct DataFiles {
+    pub dir: PathBuf,
+    /// Components the operator placed elsewhere.
+    pub configured: BTreeMap<String, PathBuf>,
+}
+
+impl Reports {
+    /// The host as it is now.
+    pub(super) fn host(&self) -> HostInfo {
+        let mut info = self.host.clone();
+        info.refresh();
+        if let Some(firewall) = &self.parts.firewall {
+            info.ssh_ports = firewall.ssh_ports();
+            info.firewall_features = firewall.features();
+        }
+        info
+    }
+}
+
+impl HostReport for Reports {
+    fn host_info(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.host()).unwrap_or_default()
+    }
+
+    fn security_data(&self) -> Vec<u8> {
+        security_data(&self.data.dir, &self.data.configured)
+    }
+}
 
 #[derive(Default, Serialize)]
 struct DataFile {
@@ -20,8 +61,7 @@ struct DataFile {
 }
 
 /// Which data files the host has: the country database under `dir`, and each component with a configured path.
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller yet"))]
-pub(super) fn security_data(dir: &Path, configured: &BTreeMap<String, PathBuf>) -> Vec<u8> {
+fn security_data(dir: &Path, configured: &BTreeMap<String, PathBuf>) -> Vec<u8> {
     let mut paths = BTreeMap::from([("geoip-country", dir.join("geoip/country.mmdb"))]);
     for (component, path) in configured {
         // An empty configured path keeps the default.

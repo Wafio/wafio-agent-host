@@ -1,75 +1,143 @@
-//! Starts the parts in order, waits for a signal, and stops them in reverse.
+//! One run of the agent: starts the parts in order, waits for a reason to stop, and stops them in reverse.
 
+mod firewall;
+mod host;
+mod jobs;
+mod local_api;
+mod part;
+mod start;
+mod stop;
 #[cfg(test)]
 mod tests;
+mod tracer;
 
-use std::path::{Path, PathBuf};
+use std::{future::pending, time::Instant};
 
-use rustix::{
-    fs::{FsWord, statfs},
-    io::Errno,
-    process::{Resource, Rlimit, getrlimit, setrlimit},
-};
+use anyhow::anyhow;
+use tokio::runtime;
+use tokio_util::sync::CancellationToken;
+use wafio_host_control::Link;
 
-const DEFAULT_PIN_PATH: &str = "/sys/fs/bpf/wafio";
-const BPF_FS_MAGIC: FsWord = 0xcafe_4a11;
+use crate::{adapters::DataFiles, metrics, settings::Settings};
+use firewall::FirewallPlan;
+use local_api::Bound;
+use part::Starter;
+use start::{Launch, Running};
+use tracer::TracingPlan;
 
-/// Kernels before 5.11 charge BPF maps to this limit. Call before the first load.
-#[expect(dead_code, reason = "the start of a run does not call it yet")]
-fn raise_memlock_limit() {
-    let unlimited = Rlimit {
-        current: None,
-        maximum: None,
+/// The stop of the firewall holds one of them while it waits for jobs that need another, and a walk may hang on a dead
+/// mount. They end when idle.
+const BLOCKING_THREADS: usize = 4;
+
+/// Runs the agent until it is asked to stop.
+pub(crate) fn run(settings: Settings) -> anyhow::Result<()> {
+    let runtime = runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(BLOCKING_THREADS)
+        .enable_all()
+        .build()?;
+    let ended = runtime.block_on(agent(settings));
+    // A blocking call that hangs must not hold the exit.
+    runtime.shutdown_background();
+    ended
+}
+
+/// What can refuse to start comes before the first load: the listeners and the sizes of the maps.
+async fn agent(mut settings: Settings) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let stop = CancellationToken::new();
+    jobs::stop_on_signal(stop.clone())?;
+    host::raise_memlock_limit();
+    host::raise_file_limit();
+    let link = Link::default();
+    if let Some(address) = &settings.metrics_address {
+        let listener = metrics::listen(address).await?;
+        let address = listener.local_addr()?;
+        tracing::info!("[wafio-host-agent] metrics listening on {address}/metrics");
+        let metrics = metrics::serve(listener, link.clone(), started, stop.clone());
+        tokio::spawn(metrics);
+    }
+    let local_api = match settings.local_api.take() {
+        Some(local_api) => Some(local_api::bind(local_api).await?),
+        None => None,
     };
-    if let Err(error) = setrlimit(Resource::Memlock, unlimited) {
-        tracing::warn!("remove memlock rlimit: {error} (relying on LimitMEMLOCK)");
-    }
+    let launch = launch(settings, link, local_api, &stop)?;
+    run_parts(launch, stop).await
 }
 
-/// The local API keeps idle clients up to its cap, and the unit file sets no `LimitNOFILE`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the start of a run does not call it yet")
-)]
-fn raise_file_limit() {
-    let maximum = getrlimit(Resource::Nofile).maximum;
-    let raised = Rlimit {
-        current: maximum,
-        maximum,
+fn launch(
+    settings: Settings,
+    link: Link,
+    local_api: Option<Bound>,
+    stop: &CancellationToken,
+) -> anyhow::Result<Launch> {
+    let sizes = host::map_sizes(settings.map_scale)?;
+    let pin_dir = host::pin_dir(settings.pin_dir);
+    let firewall = FirewallPlan {
+        xdp_object: settings.xdp_object,
+        tc_object: settings.tc_object,
+        settings: wafio_host_firewall::Settings {
+            interface: settings.interface,
+            xdp_mode: settings.xdp_mode,
+            pin_dir: pin_dir.clone(),
+            sizes: sizes.clone(),
+            control_plane_port: settings.control_plane_port,
+        },
+        country_database: settings.geoip_db,
     };
-    if let Err(error) = setrlimit(Resource::Nofile, raised) {
-        tracing::warn!("raise the limit of open files: {error}");
-    }
+    let tracing = settings.trace.then(|| {
+        let plan = TracingPlan {
+            object: settings.trace_object,
+            deny: settings.lsm_deny,
+            protect: settings.protect,
+            sizes,
+            pin_dir,
+            containers: jobs::follow_containers(settings.containers, stop.clone()),
+        };
+        Box::new(move || tracer::start(plan)) as Starter<_>
+    });
+    Ok(Launch {
+        firewall: settings
+            .firewall
+            .then(|| Box::new(move || firewall::start(firewall)) as Starter<_>),
+        tracing,
+        last_good: settings.firewall_state,
+        control: settings.control,
+        data: DataFiles {
+            dir: settings.security_data_dir,
+            configured: settings.component_paths,
+        },
+        link,
+        local_api,
+    })
 }
 
-/// Only a BPF filesystem takes pins. A `--pin-path` elsewhere started the agent before, so it must not stop it now.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the start of a run does not call it yet")
-)]
-fn pin_dir(requested: PathBuf) -> PathBuf {
-    if requested == Path::new(DEFAULT_PIN_PATH) || on_bpffs(&requested) {
-        return requested;
-    }
-    tracing::warn!(
-        "pin path {} is not on a BPF filesystem; using {DEFAULT_PIN_PATH}",
-        requested.display()
-    );
-    DEFAULT_PIN_PATH.into()
+/// Until `stop` is cancelled, the local API fails or an event reader ends. The parts are stopped either way.
+async fn run_parts(launch: Launch, stop: CancellationToken) -> anyhow::Result<()> {
+    let mut running = start::start(launch, &stop).await;
+    let ended = until_stopped(&mut running, &stop).await;
+    stop.cancel();
+    stop::stop(running).await;
+    ended
 }
 
-/// The directory may not exist yet: the load makes it on the filesystem of its nearest parent.
-fn on_bpffs(path: &Path) -> bool {
-    path.ancestors()
-        .map(|dir| {
-            // The parent of a relative path of one part.
-            let dir = if dir.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                dir
-            };
-            statfs(dir)
-        })
-        .find(|found| !matches!(found, Err(Errno::NOENT)))
-        .is_some_and(|found| found.is_ok_and(|filesystem| filesystem.f_type == BPF_FS_MAGIC))
+/// An error ends the process with a failure, so that systemd starts it again.
+async fn until_stopped(running: &mut Running, stop: &CancellationToken) -> anyhow::Result<()> {
+    let local_api = async {
+        match &mut running.local_api {
+            Some(serving) => serving.await,
+            None => pending().await,
+        }
+    };
+    let served = tokio::select! {
+        biased;
+        () = stop.cancelled() => return Ok(()),
+        served = local_api => served,
+        () = jobs::failure(running.tracing.as_deref_mut()) => {
+            return Err(anyhow!("an event reader ended by itself; a new start brings runtime tracing back"));
+        }
+    };
+    // Polled to its end, so the stop must not wait for it again.
+    running.local_api = None;
+    Ok(served??)
 }

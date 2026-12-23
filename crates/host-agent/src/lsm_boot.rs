@@ -12,21 +12,16 @@ use wafio_host_enforce::LsmState;
 const KERNEL_LSM_LIST: &str = "/sys/kernel/security/lsm";
 
 /// What the agent does about BPF-LSM at start.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the start of a run does not read it yet")
-)]
 #[derive(Debug)]
-struct LsmPlan {
-    attach: bool,
+pub(crate) struct LsmPlan {
+    pub attach: bool,
     /// What to report; a failed load replaces it.
-    state: LsmState,
+    pub state: LsmState,
     /// For the log.
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
-#[expect(dead_code, reason = "the start of a run does not call it yet")]
-fn kernel_lsm_plan() -> LsmPlan {
+pub(crate) fn kernel_lsm_plan() -> LsmPlan {
     plan_lsm(fs::read_to_string(KERNEL_LSM_LIST))
 }
 
