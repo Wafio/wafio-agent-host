@@ -58,6 +58,8 @@ type Manager struct {
 
 	// xdpUnfiltered: the families the loaded XDP object passes unfiltered.
 	xdpUnfiltered []string
+	// prune: where the metrics poller stands in each detection map.
+	prune [3]pruneState
 
 	xdpColl *ebpf.Collection
 	tcColl  *ebpf.Collection

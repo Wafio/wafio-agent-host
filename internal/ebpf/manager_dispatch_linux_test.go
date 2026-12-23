@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestArmXDPDispatchNamesTheUnfilteredFamily(t *testing.T) {
@@ -28,5 +29,21 @@ func TestArmXDPDispatchNamesTheUnfilteredFamily(t *testing.T) {
 	m.xdpUnfiltered = w
 	if got := m.Status().CoverageWarnings; !strings.Contains(strings.Join(got, "\n"), w[0]) {
 		t.Fatalf("status warnings %q do not name the unfiltered family", got)
+	}
+}
+
+func TestLossLogSpacesLines(t *testing.T) {
+	var l lossLog
+	start := time.Unix(1000, 0)
+	if n, ok := l.note(start, 3); !ok || n != 3 {
+		t.Fatalf("first loss: %d %t, want a line", n, ok)
+	}
+	for i := range 100 {
+		if _, ok := l.note(start.Add(time.Duration(i)*time.Millisecond), 1); ok {
+			t.Fatal("a second line within the interval")
+		}
+	}
+	if n, ok := l.note(start.Add(perfLossLogEvery), 1); !ok || n != 101 {
+		t.Fatalf("next line: %d %t, want the 101 samples since the last", n, ok)
 	}
 }

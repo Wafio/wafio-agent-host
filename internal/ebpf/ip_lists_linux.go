@@ -116,9 +116,15 @@ func (m *Manager) deleteListPrefix(allow bool, p netip.Prefix) error {
 	return trie.Delete(key)
 }
 
+// errNegativeTTL: a list write takes a ttl of 0 (no expiry) or above.
+var errNegativeTTL = errors.New("ttl must not be negative")
+
 // addListEntry writes every prefix of an entry (an address, a CIDR, a
 // range); ports as putListPrefix.
 func (m *Manager) addListEntry(allow bool, entry string, ttl time.Duration, ports []PortScope) error {
+	if ttl < 0 {
+		return errNegativeTTL
+	}
 	prefixes, err := IPListPrefixes(entry)
 	if err != nil {
 		return err
@@ -271,6 +277,9 @@ func egressHashKey(p netip.Prefix) (IPKey, bool) {
 // AddToEgressBlocklist adds an address, CIDR or IPv4 range to the egress
 // blocklist.
 func (m *Manager) AddToEgressBlocklist(ipStr string, ttl time.Duration) error {
+	if ttl < 0 {
+		return errNegativeTTL
+	}
 	prefixes, err := IPListPrefixes(ipStr)
 	if err != nil {
 		return err

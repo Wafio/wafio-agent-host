@@ -156,11 +156,15 @@ type geoStateReader interface {
 	GeoState() GeoRangeState
 }
 
+// maxTTLMs bounds a ttl_ms: far past any real deadline, and small enough that
+// neither a wall-clock nor a kernel-clock deadline wraps.
+const maxTTLMs = int64(100 * 365 * 24 * time.Hour / time.Millisecond)
+
 func ttlExpiry(ttlMs int64, now time.Time) *time.Time {
 	if ttlMs <= 0 {
 		return nil
 	}
-	exp := now.Add(time.Duration(ttlMs) * time.Millisecond)
+	exp := now.Add(time.Duration(min(ttlMs, maxTTLMs)) * time.Millisecond)
 	return &exp
 }
 
