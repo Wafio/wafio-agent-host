@@ -113,7 +113,9 @@ the agent's order: guard, config, rules replaced, deny switch last):
   refused as saved and applied as alert.
 
 `firewall_protocols_linux_test.go` has one more, on the private veth pair of the map
-sizing scenarios (`docs/lab.md`): `TestVMScenarioForgedScanSparesPeer`.
+sizing scenarios (`docs/lab.md`): `TestVMScenarioForgedScanSparesPeer`. The scenarios of
+`firewall_connections_linux_test.go` use the pair as well, some with a second one
+for a container behind the host.
 
 Manual run in a throwaway VM only (they change the firewall of the machine):
 build the test binary and the objects, start the peer on the host with

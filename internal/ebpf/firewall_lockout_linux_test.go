@@ -128,10 +128,10 @@ func TestKernelMidFlowOutboundSurvivesRestart(t *testing.T) {
 	if got := runPacket(t, xdp, reply); got != xdpPas {
 		t.Fatalf("reply after mid-flow tracking: verdict %d want pass", got)
 	}
-	// The reply side is marked so TC never mistakes it for an inbound flow.
+	// Only a SYN-ACK writes an entry for the replies.
 	var rv ConnVal
-	if err := xdp.Maps[mapConntrack].Lookup(connKey4(remote, local, 5432, 40000), &rv); err != nil || rv.FlagsSeen&(1<<30) == 0 {
-		t.Fatalf("reply entry %+v %v: want CONN_REPLY", rv, err)
+	if err := xdp.Maps[mapConntrack].Lookup(connKey4(remote, local, 5432, 40000), &rv); !errors.Is(err, cebpf.ErrKeyNotExist) {
+		t.Fatalf("entry of the reply %+v (%v)", rv, err)
 	}
 }
 
@@ -216,12 +216,9 @@ func TestKernelEgressDenyExemptsInboundReplies(t *testing.T) {
 }
 
 // A flow this host opened that predates the attach, or lost its entries,
-// and whose remote side speaks first: XDP records the remote's packet as it
-// records an inbound one. Nothing listens on the local port, so the flow is
-// host-opened: egress Deny All cuts it (the host's packets used to pass as
-// replies of an inbound connection for as long as the flow stayed active),
-// and with egress open it is tracked as CONN_OUTBOUND, whose replies pass
-// ingress Deny All.
+// and whose remote side speaks first. Nothing listens on the local port, so
+// the flow is host-opened: egress Deny All cuts it, and with egress open it is
+// tracked as CONN_OUTBOUND, whose replies pass ingress Deny All.
 func TestKernelMidFlowRemoteFirstIsHostOpened(t *testing.T) {
 	for _, fam := range adoptFamilies {
 		t.Run(fam.name, func(t *testing.T) {
@@ -237,9 +234,8 @@ func TestKernelMidFlowRemoteFirstIsHostOpened(t *testing.T) {
 			if got := runTC(t, c, hostPkt); got != tcShot {
 				t.Fatalf("egress Deny All passed a host-opened flow: verdict %d", got)
 			}
-			var in ConnVal
-			if err := xdp.Maps[mapConntrack].Lookup(connKey4(fam.remote, fam.local, 5432, port), &in); err != nil || in.FlagsSeen&ConnReply == 0 || in.FlagsSeen&ConnVerified != 0 {
-				t.Fatalf("remote-side entry %+v (%v): want CONN_REPLY, not verified", in, err)
+			if in := flowEntry(t, xdp, connKey4(fam.remote, fam.local, 5432, port)); in != nil {
+				t.Fatalf("remote-side entry %+v without a connection", in)
 			}
 			if got := runTC(t, c, hostPkt); got != tcShot {
 				t.Fatalf("second host packet: verdict %d", got)
@@ -295,9 +291,10 @@ func acceptedLoopback(t *testing.T, network string, port, clientPort uint16) (lo
 // whose remote side spoke first after the attach. An accepted connection (the
 // tuple's socket and a listener) verifies the entry, and the flow stays
 // inbound after the listener closes (an accepted session outlives its
-// listener). A listener without a connection for the tuple (what a reply
-// forged from a listening port finds) and a free port leave it host-opened
-// (CONN_REPLY), even when that exact connection is accepted later.
+// listener). After a SYN from the remote, a listener without a connection for
+// the tuple (what a reply forged from a listening port finds) and a free port
+// leave the flow host-opened (CONN_REPLY), even when that exact connection is
+// accepted later.
 func TestKernelMidFlowInboundCheckedOnce(t *testing.T) {
 	for _, fam := range adoptFamilies {
 		for _, tc := range []struct {
@@ -330,8 +327,12 @@ func TestKernelMidFlowInboundCheckedOnce(t *testing.T) {
 				}
 				xdp, c := packetPair(t)
 				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
-				if got := runPacket(t, xdp, fam.pkt(host, host, rport, lport, 0x18)); got != xdpPas {
-					t.Fatalf("client PSH/ACK verdict %d", got)
+				first := byte(0x18)
+				if tc.socks != "accepted" {
+					first = 0x02 // no connection: only a SYN gets an entry
+				}
+				if got := runPacket(t, xdp, fam.pkt(host, host, rport, lport, first)); got != xdpPas {
+					t.Fatalf("client segment %#02x: verdict %d", first, got)
 				}
 				putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: 1})
 				reply := fam.pkt(host, host, lport, rport, 0x18)

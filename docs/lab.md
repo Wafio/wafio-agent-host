@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path); about two minutes for all five with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), then the connection scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; about three minutes for all five with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -103,7 +103,7 @@ its capacity with distinct sources:
   new abuser is tracked and dropped; under SYN pressure the untracked SYNs drop
   and an established flow passes; replies to host-opened flows never reach the
   full rate map.
-- Conntrack: twice the floor in spoofed ACK and UDP flows to an allowed port under
+- Conntrack: twice the floor in spoofed SYN and UDP flows to an allowed port under
   ingress Deny All; then the reply of a real host-opened connection (IPv4 and
   IPv6) passes by socket proof and its entry comes back, an ACK to a denied
   listening port stays dropped, an ACK with no socket stays dropped.
@@ -152,9 +152,26 @@ One scenario in `firewall_protocols_linux_test.go` uses the pair too:
 - `TestVMScenarioForgedScanSparesPeer`: a port scan that carries the address of a peer
   is counted and dropped, and the connection open with that peer keeps its data.
 
+The scenarios in `firewall_connections_linux_test.go` make real connections under a
+default deny in one direction. The container is a second pair that reaches the first
+through the host, without address translation. A `FORWARD` drop policy of the machine
+stops it, so run them in a VM or a network namespace.
+
+- `TestVMScenarioLostConnectionIsReset`: a client that uses a connection the host
+  lost gets the host's reset under egress Deny All.
+- `TestVMScenarioTimeWaitPortsReused`: the host closed first, and a client takes the
+  ports with an older sequence number: the ACK of the TIME_WAIT socket gets out, and
+  the client connects.
+- `TestVMScenarioResetsReachClients`: a refused connection and one the server lost
+  fail at once under ingress Deny All, on the host and in a container.
+- `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
+  gets the whole answer, on the host and in a container.
+
 ### Running them in QEMU
 
-The distribution kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the
+`scripts/kernel-lab/run.sh` does this for the connection scenarios
+(`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
+kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the
 guest is a busybox initramfs with no module tree. Extract those three modules from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with

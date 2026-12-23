@@ -807,31 +807,28 @@ syn_pressure_active(struct rate_config *rcfg, __u64 now_ns) {
     return ps->count > (__u64)rcfg->syn_pressure_pps;
 }
 
-/* conntrack_established: does this exact flow have an established entry? */
-static __always_inline int
-conntrack_established(struct conn_key *ck) {
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, ck);
-    return cv && cv->tcp_state == 1;
-}
-
 /* tcp_flow_accepted: the packet belongs to an inbound TCP connection
  * this host accepted: the conntrack entry for exactly this tuple is
- * established (tcp_state 1), TC verified it (CONN_VERIFIED: the host
- * answered the SYN with a SYN-ACK, or the kernel holds the connection and a
- * listener owns the port) and the host has since sent a segment
- * without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot complete the
- * handshake blind: the host resets the bad ACK and TC closes the entry. Out of line: the 48-byte key lives in
- * its own frame, not in the packet program's (TestXDPStackHeadroom). */
+ * established (tcp_state 1) or closing (2: the host sent its FIN), TC verified
+ * it (CONN_VERIFIED: the host answered the SYN with a SYN-ACK, or the kernel
+ * holds the connection and a listener owns the port) and the host has since
+ * sent a segment without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot
+ * complete the handshake blind: the host resets the bad ACK and TC closes the
+ * entry. Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom). */
 static __noinline int
 tcp_flow_accepted(struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport) {
-    struct conn_key ck = {};
-    __builtin_memcpy(&ck.src, src, sizeof(*src));
-    __builtin_memcpy(&ck.dst, dst, sizeof(*dst));
-    ck.sport = sport;
-    ck.dport = dport;
-    ck.proto = IPPROTO_TCP;
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &ck);
-    return cv && cv->tcp_state == 1 &&
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.sport = sport;
+    b->ck.dport = dport;
+    b->ck.proto = IPPROTO_TCP;
+    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    return cv && (cv->tcp_state == 1 || cv->tcp_state == 2) &&
            (cv->flags_seen & (CONN_VERIFIED | CONN_HOST_ACKED)) == (CONN_VERIFIED | CONN_HOST_ACKED);
 }
 
@@ -871,21 +868,13 @@ check_syn_flood(struct ip_key *src_ip, struct ip_key *dst_ip, __u32 ports,
      * flood the per-IP LRU table would be exhausted within seconds, evicting
      * legitimate flows. While global SYN pressure exceeds the threshold:
      *   1. allocate NO new per-IP state (spoofed sources cannot evict),
-     *   2. drop SYNs from sources without an established conntrack entry.
+     *   2. drop SYNs that do not belong to a connection the host accepted.
      * Established flows keep flowing; brand-new legitimate connections are
      * shed for the duration of the flood (full stateless SYN cookies are
      * tracked separately: kernel 5.17+ helpers). */
     if (syn_pressure_over(rcfg, now_ns)) {
-        /* The flow key is built here, in this helper's frame, not the
-         * packet program's (TestXDPStackHeadroom). ports: sport << 16 |
-         * dport, both as on the wire. */
-        struct conn_key ck = {};
-        __builtin_memcpy(&ck.src, src_ip, sizeof(*src_ip));
-        __builtin_memcpy(&ck.dst, dst_ip, sizeof(*dst_ip));
-        ck.sport = (__be16)(ports >> 16);
-        ck.dport = (__be16)ports;
-        ck.proto = IPPROTO_TCP;
-        if (!conntrack_established(&ck)) {
+        /* ports: sport << 16 | dport, both as on the wire. */
+        if (!tcp_flow_accepted(src_ip, dst_ip, (__be16)(ports >> 16), (__be16)ports)) {
             struct metrics_val *m = get_metrics();
             if (m) __sync_fetch_and_add(&m->syn_pressure_drops, 1);
             return configured_action;
@@ -1143,162 +1132,6 @@ geo_allow_verdict(__u8 *cidr, struct ip_key *src, struct ip_key *dst,
  *  CHECK: CONNECTION TRACKING
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* mark: CONN_REPLY when the packet was a reply to a host-opened flow, so TC
- * never mistakes this inbound-direction entry for a tracked inbound
- * connection (which would exempt the flow from the egress port filter).
- *
- * DHCP server replies (UDP 67 → 68, DHCPv6 547 → 546) are never tracked:
- * as an inbound connection they made TC pass the client's
- * next request to that server as a reply, past egress Deny All, family-wide
- * blocks and the expiry of the learned server. DHCP rides only on the
- * request-bound exemptions (xdp_dhcp4_reply / tc_dhcp_client). */
-
-/* Out of line (TestXDPStackHeadroom): the key and the new entry live in
- * wafio_xdp_ct_buf, not in wafio_xdp_v4/v6's frame. Arguments are
- * packed to fit the five registers: ports = sport << 16 | dport (wire order),
- * meta = proto | tcp_flags << 8 | CONN_REPLY mark << 16 | trusted << 17. The
- * clock is read here (nanoseconds after the packet program's). */
-static __noinline int
-update_conntrack_ool(struct ip_key *src, struct ip_key *dst, __u32 ports, __u32 meta,
-                     __u32 pkt_len) {
-    __be16 sport = (__be16)(ports >> 16);
-    __be16 dport = (__be16)ports;
-    __u8 proto = meta & 0xff;
-    __u8 tcp_flags = (meta >> 8) & 0xff;
-    __u32 mark = (meta & (1U << 16)) ? CONN_REPLY : 0;
-    int trusted = (meta >> 17) & 1;
-    __u64 now_ns = bpf_ktime_get_ns();
-    if (proto == IPPROTO_UDP &&
-        ((sport == bpf_htons(67) && dport == bpf_htons(68)) ||
-         (sport == bpf_htons(547) && dport == bpf_htons(546))))
-        return 0;
-    __u32 zero = 0;
-    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
-    if (!b)
-        return 0;
-    __builtin_memset(&b->ck, 0, sizeof(b->ck));
-    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
-    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
-    b->ck.sport = sport;
-    b->ck.dport = dport;
-    b->ck.proto = proto;
-
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
-    if (cv) {
-        cv->last_seen_ns = now_ns;
-        __sync_fetch_and_add(&cv->packets, 1);
-        __sync_fetch_and_add(&cv->bytes, pkt_len);
-        /* Plain read-modify-write, not an atomic OR (the fetch/OR atomics
-         * need Linux 5.12; 5.8–5.11 reject the object). TC egress sets
-         * CONN_VERIFIED / CONN_REPLY on this entry the same way
-         * (tc_verify_inbound), so a concurrent update can drop its mark: a
-         * lost CONN_REPLY means a re-check with the same result, a lost
-         * CONN_VERIFIED a re-check that can fail for a DNAT'd connection. */
-        cv->flags_seen |= tcp_flags | mark;
-
-        /* Update TCP state machine */
-        if (tcp_flags & 0x04) cv->tcp_state = 3; /* RST */
-        else if (tcp_flags & 0x01) cv->tcp_state = 2; /* FIN */
-        else if ((tcp_flags & 0x12) == 0x10 && cv->tcp_state == 0)
-            cv->tcp_state = 1; /* ACK after SYN → established */
-    } else {
-        /* Pressure mode: do not allocate new conntrack entries: a spoofed
-         * SYN flood must not evict legitimate flows from this LRU table.
-         * A pure ACK (a completed handshake) still allocates, and so does
-         * an allowlisted (trusted) source: TC exempts a
-         * connection's replies, its SYN-ACK included, only with the entry. */
-        struct rate_config *prcfg = get_rate_config();
-        if (!trusted && syn_pressure_active(prcfg, now_ns) && (tcp_flags & 0x17) != 0x10)
-            return 0;
-        __builtin_memset(&b->cv, 0, sizeof(b->cv));
-        b->cv.first_seen_ns = now_ns;
-        b->cv.last_seen_ns = now_ns;
-        b->cv.packets = 1;
-        b->cv.bytes = pkt_len;
-        b->cv.flags_seen = tcp_flags | mark;
-        /* A whole-value write: it replaces an entry TC adopted (already
-         * CONN_VERIFIED) between the lookup above and here: the same lost
-         * mark as the read-modify-write above. */
-        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
-            /* conntrack_entries counts entries created (both families, XDP
-             * and TC), not packets. */
-            struct metrics_val *cm = get_metrics();
-            if (cm) __sync_fetch_and_add(&cm->conntrack_entries, 1);
-        }
-    }
-    return 0;
-}
-
-static __always_inline void
-update_conntrack(struct ip_key *src, struct ip_key *dst,
-                 __be16 sport, __be16 dport, __u8 proto,
-                 __u8 tcp_flags, __u32 pkt_len, __u64 now_ns, __u32 mark,
-                 int trusted) {
-    (void)now_ns;
-    update_conntrack_ool(src, dst, (__u32)sport << 16 | (__u32)dport,
-                         (__u32)proto | (__u32)tcp_flags << 8 |
-                         (mark ? 1U << 16 : 0) | (trusted ? 1U << 17 : 0),
-                         pkt_len);
-}
-
-/* conntrack_reply: 1 when an inbound packet answers a fresh outbound flow
- * this host opened (CONN_OUTBOUND entry at the reverse key, written by TC
- * egress). Stale or foreign entries are removed. Inbound packets never renew
- * the authorization; only outbound packets do. */
-/* Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom); arguments
- * packed as for update_conntrack_ool: ports = sport << 16 | dport (wire
- * order), meta = proto | tcp_flags << 8. */
-static __noinline int
-conntrack_reply_ool(struct ip_key *src_key, struct ip_key *dst_key, __u32 ports,
-                    __u32 meta, __u32 pkt_len) {
-    __be16 sport = (__be16)(ports >> 16);
-    __be16 dport = (__be16)ports;
-    __u8 proto = meta & 0xff;
-    __u8 tcp_flags = (meta >> 8) & 0xff;
-    __u64 now_ns = bpf_ktime_get_ns();
-    __u32 zero = 0;
-    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
-    if (!b)
-        return 0;
-    struct conn_key *reply_ck = &b->ck;
-    __builtin_memset(reply_ck, 0, sizeof(*reply_ck));
-    __builtin_memcpy(&reply_ck->src, dst_key, sizeof(*dst_key)); /* our IP */
-    __builtin_memcpy(&reply_ck->dst, src_key, sizeof(*src_key)); /* remote IP */
-    reply_ck->sport = dport;  /* our port = dport of the incoming reply */
-    reply_ck->dport = sport;  /* remote port = sport of the incoming reply */
-    reply_ck->proto = proto;
-
-    struct conn_val *reply_cv = bpf_map_lookup_elem(&wafio_conntrack, reply_ck);
-    if (!reply_cv)
-        return 0;
-    __u64 ttl = proto == IPPROTO_TCP ? CONN_TCP_TTL_NS : CONN_UDP_TTL_NS;
-    if (!(reply_cv->flags_seen & CONN_OUTBOUND) || !ct_fresh(now_ns, reply_cv->last_seen_ns, ttl)) {
-        bpf_map_delete_elem(&wafio_conntrack, reply_ck);
-        return 0;
-    }
-    if (proto == IPPROTO_UDP ||
-        ((tcp_flags & 0x12) == 0x12 && reply_cv->tcp_state == 0) ||
-        ((tcp_flags & 0x10) && reply_cv->tcp_state == 1)) {
-        if (proto == IPPROTO_TCP)
-            reply_cv->tcp_state = 1; /* idempotent established transition */
-        __sync_fetch_and_add(&reply_cv->packets, 1);
-        __sync_fetch_and_add(&reply_cv->bytes, pkt_len);
-        if (tcp_flags & 0x05)
-            bpf_map_delete_elem(&wafio_conntrack, reply_ck);
-        return 1;
-    }
-    return 0;
-}
-
-static __always_inline int
-conntrack_reply(struct ip_key *src_key, struct ip_key *dst_key,
-                __be16 sport, __be16 dport, __u8 proto, __u8 tcp_flags,
-                __u32 pkt_len, __u64 now_ns) {
-    (void)now_ns;
-    return conntrack_reply_ool(src_key, dst_key, (__u32)sport << 16 | (__u32)dport,
-                               (__u32)proto | (__u32)tcp_flags << 8, pkt_len);
-}
-
 /* xdp_socket_state: the state of the socket the kernel holds for a TCP tuple
  * as the receiving side sees it (saddr = the packet's source), or -1 for none.
  * remote_port 0 matches the listener only. The tuple lives in the per-CPU
@@ -1326,6 +1159,192 @@ xdp_socket_state(struct xdp_md *ctx, struct xdp_ct_scratch *b, struct ip_key *sr
     int state = sk->state;
     bpf_sk_release(sk);
     return state;
+}
+
+/* mark: CONN_REPLY when the packet was a reply to a host-opened flow, so TC
+ * never mistakes this inbound-direction entry for a tracked inbound
+ * connection (which would exempt the flow from the egress port filter).
+ *
+ * DHCP server replies (UDP 67 → 68, DHCPv6 547 → 546) are never tracked:
+ * as an inbound connection they made TC pass the client's
+ * next request to that server as a reply, past egress Deny All, family-wide
+ * blocks and the expiry of the learned server. DHCP rides only on the
+ * request-bound exemptions (xdp_dhcp4_reply / tc_dhcp_client). */
+
+/* Out of line (TestXDPStackHeadroom): the key and the new entry live in
+ * wafio_xdp_ct_buf, not in wafio_xdp_v4/v6's frame. Arguments are
+ * packed to fit the five registers: ports = sport << 16 | dport (wire order),
+ * meta = proto | tcp_flags << 8 | CONN_REPLY mark << 16 | trusted << 17. The
+ * clock is read here (nanoseconds after the packet program's), the packet
+ * length from ctx. */
+static __noinline int
+update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
+                     __u32 ports, __u32 meta) {
+    __u32 pkt_len = (__u32)((long)ctx->data_end - (long)ctx->data);
+    __be16 sport = (__be16)(ports >> 16);
+    __be16 dport = (__be16)ports;
+    __u8 proto = meta & 0xff;
+    __u8 tcp_flags = (meta >> 8) & 0xff;
+    __u32 mark = (meta & (1U << 16)) ? CONN_REPLY : 0;
+    int trusted = (meta >> 17) & 1;
+    __u64 now_ns = bpf_ktime_get_ns();
+    if (proto == IPPROTO_UDP &&
+        ((sport == bpf_htons(67) && dport == bpf_htons(68)) ||
+         (sport == bpf_htons(547) && dport == bpf_htons(546))))
+        return 0;
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.sport = sport;
+    b->ck.dport = dport;
+    b->ck.proto = proto;
+
+    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    if (cv) {
+        /* Only TC writes the entry of a flow this host opened. An inbound
+         * frame matches it when it carries the host's address as source. */
+        if (cv->flags_seen & CONN_OUTBOUND)
+            return 0;
+        cv->last_seen_ns = now_ns;
+        __sync_fetch_and_add(&cv->packets, 1);
+        __sync_fetch_and_add(&cv->bytes, pkt_len);
+        /* A SYN on the ports of a closed connection starts a new one. After a
+         * connection the host accepted, the host's SYN-ACK does
+         * (tc_host_segment): until then its answer can be the ACK of the
+         * TIME_WAIT socket, which must pass. */
+        if ((tcp_flags & 0x12) == 0x02 && cv->tcp_state >= 2 && !(cv->flags_seen & CONN_VERIFIED)) {
+            cv->first_seen_ns = now_ns;
+            cv->tcp_state = 0;
+        }
+        /* Plain read-modify-write, not an atomic OR (the fetch/OR atomics
+         * need Linux 5.12; 5.8–5.11 reject the object). TC egress sets
+         * CONN_VERIFIED / CONN_REPLY on this entry the same way
+         * (tc_verify_inbound), so a concurrent update can drop its mark: a
+         * lost CONN_REPLY means a re-check with the same result, a lost
+         * CONN_VERIFIED a re-check that can fail for a DNAT'd connection. */
+        cv->flags_seen |= tcp_flags | mark;
+
+        /* Update TCP state machine. The kernel judges an inbound RST or FIN
+         * of a verified connection: the host's own closes it
+         * (tc_host_segment). */
+        if ((tcp_flags & 0x05) && !(cv->flags_seen & CONN_VERIFIED))
+            cv->tcp_state = (tcp_flags & 0x04) ? 3 : 2;
+        else if ((tcp_flags & 0x16) == 0x10 && cv->tcp_state == 0)
+            cv->tcp_state = 1; /* ACK after SYN → established */
+    } else {
+        /* The SYN-ACK writes the entry of the replies. TC removes it with the
+         * host's FIN or RST, and the last segments write none again: a closed
+         * connection keeps only its outbound entry. */
+        if (mark && proto == IPPROTO_TCP && !(tcp_flags & 0x02))
+            return 0;
+        /* A TCP segment that opens no connection allocates only when the
+         * kernel holds the connection: this LRU table is for real flows. Under
+         * SYN pressure nothing else allocates. Exempt: replies, and an
+         * allowlisted (trusted) source: TC exempts a connection's replies, its
+         * SYN-ACK included, only with the entry. */
+        if (!trusted && !mark) {
+            if (proto == IPPROTO_TCP && (tcp_flags & 0x12) != 0x02) {
+                int state = xdp_socket_state(ctx, b, src, dst, sport, dport);
+                if (state < 0 || state == BPF_TCP_LISTEN || state == BPF_TCP_TIME_WAIT ||
+                    state == BPF_TCP_CLOSE)
+                    return 0;
+            } else if (syn_pressure_active(get_rate_config(), now_ns)) {
+                return 0;
+            }
+        }
+        __builtin_memset(&b->cv, 0, sizeof(b->cv));
+        b->cv.first_seen_ns = now_ns;
+        b->cv.last_seen_ns = now_ns;
+        b->cv.packets = 1;
+        b->cv.bytes = pkt_len;
+        b->cv.flags_seen = tcp_flags | mark;
+        /* A whole-value write: it replaces an entry TC adopted (already
+         * CONN_VERIFIED) between the lookup above and here: the same lost
+         * mark as the read-modify-write above. */
+        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
+            /* conntrack_entries counts entries created (both families, XDP
+             * and TC), not packets. */
+            struct metrics_val *cm = get_metrics();
+            if (cm) __sync_fetch_and_add(&cm->conntrack_entries, 1);
+        }
+    }
+    return 0;
+}
+
+static __always_inline void
+update_conntrack(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
+                 __be16 sport, __be16 dport, __u8 proto,
+                 __u8 tcp_flags, __u32 mark, int trusted) {
+    update_conntrack_ool(ctx, src, dst, (__u32)sport << 16 | (__u32)dport,
+                         (__u32)proto | (__u32)tcp_flags << 8 |
+                         (mark ? 1U << 16 : 0) | (trusted ? 1U << 17 : 0));
+}
+
+/* conntrack_reply: 1 when an inbound packet answers a fresh outbound flow
+ * this host opened (CONN_OUTBOUND entry at the reverse key, written by TC
+ * egress). Stale or foreign entries are removed, except a stale TCP one: it
+ * still tells TC who opened the flow. Inbound packets never renew the
+ * authorization; only outbound packets do. */
+/* Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom); arguments
+ * packed as for update_conntrack_ool: ports = sport << 16 | dport (wire
+ * order), meta = proto | tcp_flags << 8. */
+static __noinline int
+conntrack_reply_ool(struct ip_key *src_key, struct ip_key *dst_key, __u32 ports,
+                    __u32 meta, __u32 pkt_len) {
+    __be16 sport = (__be16)(ports >> 16);
+    __be16 dport = (__be16)ports;
+    __u8 proto = meta & 0xff;
+    __u8 tcp_flags = (meta >> 8) & 0xff;
+    __u64 now_ns = bpf_ktime_get_ns();
+    __u32 zero = 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    struct conn_key *reply_ck = &b->ck;
+    __builtin_memset(reply_ck, 0, sizeof(*reply_ck));
+    __builtin_memcpy(&reply_ck->src, dst_key, sizeof(*dst_key)); /* our IP */
+    __builtin_memcpy(&reply_ck->dst, src_key, sizeof(*src_key)); /* remote IP */
+    reply_ck->sport = dport;  /* our port = dport of the incoming reply */
+    reply_ck->dport = sport;  /* remote port = sport of the incoming reply */
+    reply_ck->proto = proto;
+
+    struct conn_val *reply_cv = bpf_map_lookup_elem(&wafio_conntrack, reply_ck);
+    if (!reply_cv)
+        return 0;
+    __u64 ttl = proto == IPPROTO_UDP ? CONN_UDP_TTL_NS : CONN_TCP_TTL_NS;
+    if (!(reply_cv->flags_seen & CONN_OUTBOUND) || !ct_fresh(now_ns, reply_cv->last_seen_ns, ttl)) {
+        if (!(reply_cv->flags_seen & CONN_OUTBOUND) || proto != IPPROTO_TCP ||
+            (tcp_flags & 0x12) == 0x02)
+            bpf_map_delete_elem(&wafio_conntrack, reply_ck);
+        return 0;
+    }
+    /* Before the SYN-ACK too: a plain ACK is the answer of a peer that still
+     * holds an old connection on the ports, a reset, with or without ACK, that
+     * of a closed port or of a server that lost the connection. Only the
+     * SYN-ACK establishes the flow. */
+    if (proto != IPPROTO_TCP || (tcp_flags & 0x10) || (tcp_flags & 0x06) == 0x04) {
+        /* The kernel judges an inbound FIN or RST: the host's own reset or
+         * the TTL ends the entry. */
+        if (proto == IPPROTO_TCP && (tcp_flags & 0x16) == 0x12 && reply_cv->tcp_state == 0)
+            reply_cv->tcp_state = 1;
+        __sync_fetch_and_add(&reply_cv->packets, 1);
+        __sync_fetch_and_add(&reply_cv->bytes, pkt_len);
+        return 1;
+    }
+    return 0;
+}
+
+static __always_inline int
+conntrack_reply(struct ip_key *src_key, struct ip_key *dst_key,
+                __be16 sport, __be16 dport, __u8 proto, __u8 tcp_flags,
+                __u32 pkt_len, __u64 now_ns) {
+    (void)now_ns;
+    return conntrack_reply_ool(src_key, dst_key, (__u32)sport << 16 | (__u32)dport,
+                               (__u32)proto | (__u32)tcp_flags << 8, pkt_len);
 }
 
 /* conntrack_reply_proof: 1 when a TCP ACK (no SYN, no RST) that conntrack_reply
@@ -1771,8 +1790,8 @@ xdp_l4_stage(struct xdp_md *ctx) {
 
     /* ── Connection tracking ──────────────────────────────────────────── */
     if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP)) {
-        update_conntrack(&a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags, a->pkt_len,
-                         a->now_ns, a->is_reply ? CONN_REPLY : 0, 0);
+        update_conntrack(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags,
+                         a->is_reply ? CONN_REPLY : 0, 0);
     }
 
     return XDP_PASS;
@@ -1904,8 +1923,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
          * cannot tell the replies of an allowlisted SSH session from new
          * outbound traffic and egress Deny All drops them. */
         if (cfg->enable_conntrack && sport != 0 && dport != 0)
-            update_conntrack(&src_key, &dst_key, sport, dport, iph->protocol,
-                             tcp_flags, pkt_len, now_ns, is_reply ? CONN_REPLY : 0, 1);
+            update_conntrack(ctx, &src_key, &dst_key, sport, dport, iph->protocol,
+                             tcp_flags, is_reply ? CONN_REPLY : 0, 1);
         return XDP_PASS;
     }
     if (action == ACTION_DROP) {
@@ -2104,8 +2123,8 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             xdp_event(ctx, ACTION_ALLOW, EVENT_REASON_ALLOWLIST);
         /* Track allowlisted flows too (see IPv4). */
         if (cfg->enable_conntrack && sport != 0 && dport != 0)
-            update_conntrack(&src_key, &dst_key, sport, dport, headers->proto,
-                             tcp_flags, pkt_len, now_ns, is_reply ? CONN_REPLY : 0, 1);
+            update_conntrack(ctx, &src_key, &dst_key, sport, dport, headers->proto,
+                             tcp_flags, is_reply ? CONN_REPLY : 0, 1);
         return XDP_PASS;
     }
     if (action == ACTION_DROP) {

@@ -222,9 +222,11 @@ struct conn_key {
 #define CONN_VERIFIED (1U << 29)
 /* CONN_HOST_ACKED: XDP ingress entry of an inbound TCP connection on which
  * TC saw the host send a segment without SYN or RST after the handshake (an
- * ACK or data). Together with CONN_VERIFIED and tcp_state 1 it exempts the
+ * ACK or data). Together with CONN_VERIFIED and tcp_state 1 or 2 it exempts the
  * connection from the per-IP rate limit; a blind spoofed handshake
- * gets a reset from the host instead (TC then sets tcp_state 3). */
+ * gets a reset from the host instead (TC then sets tcp_state 3). Only the
+ * host closes a CONN_VERIFIED entry, with its FIN or RST, and only its SYN-ACK
+ * starts a new connection on it. */
 #define CONN_HOST_ACKED (1U << 28)
 #define CONN_TCP_TTL_NS 300000000000ULL
 /* Established inbound TCP connections (tcp_state 1) keep their egress reply

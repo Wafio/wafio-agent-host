@@ -572,7 +572,7 @@ protection goes off without a signal.
 
 | Map | When full |
 |---|---|
-| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. |
+| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
 | `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
@@ -620,6 +620,14 @@ host's next outbound packet. An agent with old objects ignores the setting, and 
 new agent with old objects sizes the maps by name but keeps an LRU jail (no full
 signal) and has no socket proof; the bundle ships the objects with the binary, so
 this happens only on a mixed manual install.
+
+### What a default deny drops
+
+A default deny (Deny All) of a direction drops every TCP and UDP packet that no
+rule allows and that is no reply. The control plane and DHCP always pass.
+So does the reset the host sends for a connection it does not know, for example after
+a reboot, and the peer's reset of a connection the host opened. A connection the host
+opens from a service port meets the egress policy like any other.
 
 ### eBPF objects ship with the binary
 

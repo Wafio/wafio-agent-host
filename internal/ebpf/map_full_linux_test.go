@@ -366,7 +366,7 @@ func TestKernelMapFullSynKeepsEstablishedFlows(t *testing.T) {
 	// not track.
 	estab := mfAddr(capacity + 1000)
 	putPacketMap(t, c, mapConntrack, ConnKey{Src: mfKey(estab), Dst: mfKey(mfLocal), Sport: ntohs(40000), Dport: ntohs(443), Proto: 6},
-		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10})
+		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10 | ConnVerified | ConnHostAcked})
 	if got := runPacket(t, c, mfTCP(estab, 40000, 443, 0x10)); got != xdpPas {
 		t.Errorf("ACK of an established flow: verdict %d, want pass", got)
 	}
@@ -432,12 +432,12 @@ func TestKernelMapFullConntrackSocketProof(t *testing.T) {
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedTCP, Proto: 6, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedUDP, Proto: 17, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 
-	// Twice the capacity in distinct spoofed ACK and UDP flows to allowed
+	// Twice the capacity in distinct spoofed SYN and UDP flows to allowed
 	// ports. All pass, and the table stays at its size.
 	for n := 0; n < capacity; n++ {
 		src := mfAddr(n)
-		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x10)); got != xdpPas {
-			t.Fatalf("spoofed ACK %d to an allowed port: verdict %d, want pass", n, got)
+		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x02)); got != xdpPas {
+			t.Fatalf("spoofed SYN %d to an allowed port: verdict %d, want pass", n, got)
 		}
 		if got := runPacket(t, c, mfUDP(src, 40000, allowedUDP)); got != xdpPas {
 			t.Fatalf("spoofed UDP %d to an allowed port: verdict %d, want pass", n, got)
