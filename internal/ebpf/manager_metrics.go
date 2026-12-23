@@ -120,9 +120,12 @@ func (m *Manager) readRawMetrics() (*MetricsVal, error) {
 // ReadMetrics returns the latest aggregated metrics snapshot.
 func (m *Manager) ReadMetrics() (*Metrics, error) {
 	m.lastMetricsMu.RLock()
-	defer m.lastMetricsMu.RUnlock()
-	if m.lastMetrics == nil {
+	last := m.lastMetrics
+	m.lastMetricsMu.RUnlock() // before m.mu: cleanup takes them the other way round
+	if last == nil {
 		// Compute on demand if poller hasn't run yet.
+		m.mu.RLock()
+		defer m.mu.RUnlock()
 		raw, err := m.readRawMetrics()
 		if err != nil {
 			return nil, err
@@ -151,7 +154,7 @@ func (m *Manager) ReadMetrics() (*Metrics, error) {
 			Timestamp:           time.Now(),
 		}, nil
 	}
-	snap := *m.lastMetrics
+	snap := *last
 	return &snap, nil
 }
 

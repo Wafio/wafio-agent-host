@@ -277,11 +277,11 @@ var seedEndpoints = seedControlPlaneEndpoints
 
 // restoreLastGoodFirewall re-applies the stored state through the normal
 // bundle path (lockout guard, snapshot and rollback), without re-saving.
-// Called once at start, before the control-plane stream. The control-plane
-// endpoints come first: resolved now, while the dataplane still has its open
-// defaults, else seeded from the record. An egress Deny All in the record is
-// applied with DNS allowed until the endpoints are pinned when there are none
-// yet, or while the lookup is still running.
+// Called each time the firewall starts, before the control-plane stream. The
+// control-plane endpoints come first: resolved now, while the dataplane still
+// has its open defaults, else seeded from the record. An egress Deny All in the
+// record is applied with DNS allowed until the endpoints are pinned when there
+// are none yet, or while the lookup is still running.
 func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 	restoreFirewall(func() []netip.AddrPort { return refreshControlPlaneEndpoints(ctx, serverAddr) }, applySavedState)
 }
@@ -315,7 +315,7 @@ func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage,
 	}
 	state := rec.State
 	relaxed := false
-	if len(pinned) == 0 || !answered {
+	if len(pinned) == 0 || !answered || pushNeedsDNS() {
 		state, relaxed = relaxEgressForDNS(rec.State)
 	}
 	if err := apply(state, rec.Generation); err != nil {
@@ -331,7 +331,7 @@ func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage,
 // reapplyUnrelaxed restores the saved policy as saved once the control
 // plane is pinned, if the start-up restore had to relax it.
 func reapplyUnrelaxed() {
-	if !restoredRelaxed.Swap(false) {
+	if pushNeedsDNS() || !restoredRelaxed.Swap(false) {
 		return
 	}
 	rec, _, _ := loadLastGoodFirewall()

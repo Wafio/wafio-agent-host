@@ -187,7 +187,8 @@ addresses as a container runtime does and Deny All in both directions:
   without an agent goes on only when its answers may leave.
 - `TestVMScenarioTakeOverSparesOpenSessions`: a session on the host and one to a
   container that are open when geo allow mode is set go on after the connections are
-  taken over once more under the running agent, and a new one from there does not open.
+  taken over once more under the running agent, also when XDP was detached and put back,
+  and a new one from there does not open.
 - `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
   when the agent, which has no control plane, restarts and the local API sets the default
   deny again.
@@ -246,23 +247,24 @@ processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns a
 | 6.8 | 202307 | 268352 | 362519 |
 | 6.12 | 206863 | 202246 | 249725 |
 | 6.17 | 225893 | 205508 | 295889 |
+| 7.0 | 241903 | 214861 | 331948 |
 
 The same tests also pass on kernel 6.17 (the build host, as root).
 
 The verifier counts these processed instructions for the open, openat, openat2 and creat
 programs of `wafio_trace.o`, the highest of each kind (the test allows 500,000). No other
-program of that file takes more than 3,900.
+program of that file takes more than 5,100.
 
 | Kernel | Exit | Tracepoint entry | Kprobe entry |
 |---|---|---|---|
-| 5.10.0-30, 5.15.0-160, 5.15.0-204 | 109808 | 111222 | 113484 |
-| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89063 | 90412 | 92519 |
-| 5.15.0-25 | 110045 | 111492 | 113658 |
-| 5.15.0-72 | 110045 | 111762 | 114057 |
-| 6.8.0-151 | 99542 | 101277 | 102840 |
-| 6.12.118 | 97875 | 99610 | 101173 |
-| 6.17 | 97940 | 99836 | 101181 |
-| 7.0.0-56 | 97940 | 99836 | 101190 |
+| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 109776 | 111171 | 113454 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89031 | 90364 | 92489 |
+| 5.15.0-25 | 110111 | 111539 | 113726 |
+| 5.15.0-72 | 110111 | 111809 | 114125 |
+| 6.8.0-163 | 88264 | 89991 | 91572 |
+| 6.12.122 | 98568 | 100295 | 101876 |
+| 6.17 | 98612 | 100518 | 101886 |
+| 7.0.0-56 | 98633 | 100546 | 101898 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused

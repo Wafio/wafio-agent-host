@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
@@ -60,15 +61,24 @@ var (
 	forgetSSHPorts = wafebpf.ForgetSSHPorts
 )
 
+// hostControlPlane is the configured gRPC address of the control plane.
+var hostControlPlane atomic.Pointer[string]
+
 func currentFirewallEnv() firewallEnv {
-	ebpfGRPCMu.Lock()
-	cfg := ebpfGRPCCfg
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
+	cfg := streamConfig()
+	mgr := runningFirewall()
 	forgetSSHPorts()
 	env := firewallEnv{sshPorts: detectSSHPorts()}
-	if cfg != nil {
-		if _, port, err := agentcore.SplitControlPlaneAddr(cfg.serverAddr); err == nil {
+	// The warnings name the port of whatever this agent reaches its control
+	// plane by, known also before the stream is set up.
+	server := hostControlPlane.Load()
+	if push := pushFallbackServer.Load(); push != nil {
+		server = push
+	} else if cfg != nil {
+		server = &cfg.serverAddr
+	}
+	if server != nil {
+		if _, port, err := agentcore.SplitControlPlaneAddr(*server); err == nil {
 			env.controlPlanePort = port
 		}
 	}
@@ -297,7 +307,7 @@ func applyEBPFState(s *ebpfDesiredState) error {
 		return err
 	}
 
-	mgr := ebpfGRPCEBPFMgr
+	mgr := runningFirewall()
 	if mgr == nil {
 		if s.Config != nil || s.Blocklist != nil || s.Allowlist != nil || s.GeoBlocked != nil || s.PortPolicies != nil || s.PortPolicyConfig != nil || s.EgressBlocklist != nil {
 			return fmt.Errorf("firewall unavailable")

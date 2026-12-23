@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -129,7 +130,7 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 		return err
 	}
 
-	ebpfMgr := startHostFirewall(ctx, cfg, mapSizes)
+	ebpfMgr, ebpfErr := startHostFirewall(ctx, cfg, mapSizes)
 	if ebpfMgr != nil {
 		defer func() {
 			if err := ebpfMgr.Stop(); err != nil {
@@ -149,6 +150,9 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 	}
 
 	startHostTelemetry(ctx, cfg, ebpfMgr, traceMgr)
+	if ebpfMgr != nil {
+		defer keepHostFirewall(ctx, cfg, ebpfMgr, ebpfErr)()
+	}
 
 	// Local API: every route except /healthz needs the per-start token
 	// (firewall writes, trace events, the enforcement log).
@@ -195,15 +199,16 @@ func resolveHostMapSizes(cfg HostConfig) (wafebpf.MapSizes, error) {
 	return mapSizes, nil
 }
 
-// startHostFirewall starts the eBPF kernel firewall (Linux only). Nil when it
-// is off or cannot start.
-func startHostFirewall(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapSizes) *wafebpf.Manager {
+// startHostFirewall starts the eBPF kernel firewall (Linux only). The manager
+// is nil when the firewall is off; with an error it is not running yet and
+// keepHostFirewall tries again.
+func startHostFirewall(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapSizes) (*wafebpf.Manager, error) {
 	if !cfg.EBPFEnabled {
-		return nil
+		return nil, nil
 	}
 	if runtime.GOOS != "linux" {
 		log.Printf("eBPF requested but not supported on %s", runtime.GOOS)
-		return nil
+		return nil, nil
 	}
 	mgr := wafebpf.NewManager(wafebpf.ManagerConfig{
 		Interface:     cfg.EBPFInterface,
@@ -214,11 +219,12 @@ func startHostFirewall(ctx context.Context, cfg HostConfig, mapSizes wafebpf.Map
 		MapSizes:      mapSizes,
 	}, nil)
 	if err := mgr.Start(ctx); err != nil {
-		log.Printf("eBPF start failed: %v (continuing without kernel firewall)", err)
-		return nil
+		// For the first status, which may leave before the next try.
+		mgr.SetDown(err.Error(), time.Now().Add(firewallRetryFirst))
+		return mgr, err
 	}
 	log.Printf("eBPF kernel firewall active on %s", cfg.EBPFInterface)
-	return mgr
+	return mgr, nil
 }
 
 // xdpAttachMode reads --ebpf-xdp-mode; anything but skb, driver and hw is auto.
@@ -304,8 +310,11 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 		log.Printf("WARNING: server URL configured but no WAFIO_HOST_KEY set; push disabled")
 	}
 
-	if grpcConfigured(cfg) {
+	if cfg.GRPCServer != "" {
 		SetEBPFManagers(ebpfMgr, traceMgr)
+	}
+
+	if grpcConfigured(cfg) {
 		if pushClient != nil {
 			SetEBPFPushClientRef(pushClient)
 		}
@@ -321,20 +330,38 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 			log.Printf("WARNING: eBPF gRPC stream init failed: %v (falling back to HTTP push)", err)
 		} else {
 			grpcStarted = true
-			StartEBPFGRPCStreamIfConfigured(ctx)
-			log.Printf("eBPF gRPC stream started → %s", cfg.GRPCServer)
 		}
 	} else if cfg.GRPCServer != "" {
 		log.Printf("WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled")
 	}
-	if !grpcStarted && ebpfMgr != nil {
-		// No saved policy to wait for: the local API sets one later.
-		ebpfMgr.TakeOverForwarded(ctx)
-	}
 	// The client is built either way: the gRPC stream uses its collectors.
-	if pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS) {
+	push := pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS)
+	if push && cfg.GRPCServer != "" {
+		pushStandsInForStream(pushClient, cfg)
+	}
+
+	// Without regard to the stream, which an unreadable certificate stops.
+	RestoreHostFirewall(ctx, cfg.GRPCServer, ebpfMgr)
+
+	if grpcStarted {
+		StartEBPFGRPCStreamIfConfigured(ctx)
+		log.Printf("eBPF gRPC stream started → %s", cfg.GRPCServer)
+	}
+	if push {
 		go pushClient.Run(ctx)
 	}
+}
+
+// pushStandsInForStream makes the push server the control plane that is pinned
+// in the dataplane, from the restore of the saved policy on.
+func pushStandsInForStream(pc *PushClient, cfg HostConfig) {
+	server, ok := pushServerAddr(cfg.ServerURL)
+	transport, isHTTP := pc.httpClient.Transport.(*http.Transport)
+	if !ok || !isHTTP {
+		return
+	}
+	pushFallbackServer.Store(&server)
+	transport.DialContext = pushDialer(server, cfg.GRPCServer)
 }
 
 // pushMayStart reports whether the HTTP push runs against serverURL, warning

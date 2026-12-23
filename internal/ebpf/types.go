@@ -20,6 +20,9 @@ import (
 
 // BPF map key and value types. They must match the C structs in wafio_common.h.
 
+// HookXDP is how Repair and LostHooks name the XDP hook.
+const HookXDP = "XDP"
+
 // IPKey mirrors struct ip_key (20 bytes, packed).
 type IPKey struct {
 	Family uint8    // AF_INET=2, AF_INET6=10
@@ -443,25 +446,29 @@ type ManagerConfig struct {
 
 // Status reports the runtime state of the eBPF subsystem.
 type Status struct {
-	PerfLostSamples     uint64                `json:"perf_lost_samples"`
-	DecodeFailures      uint64                `json:"decode_failures"`
-	QueueDropped        uint64                `json:"queue_dropped"`
-	QueueDepth          int                   `json:"queue_depth"`
-	EgressIPv6Supported bool                  `json:"egress_ipv6_supported"`
-	CoverageWarnings    []string              `json:"coverage_warnings"`
-	Running             bool                  `json:"running"`
-	Interface           string                `json:"interface,omitempty"`
-	InterfaceIdx        int                   `json:"interface_idx,omitempty"`
-	XDPAttached         bool                  `json:"xdp_attached"`
-	TCIngress           bool                  `json:"tc_ingress_attached"`
-	TCEgress            bool                  `json:"tc_egress_attached"`
-	XDPMode             string                `json:"xdp_mode,omitempty"`
-	StartedAt           time.Time             `json:"started_at,omitempty"`
-	UptimeSeconds       float64               `json:"uptime_seconds,omitempty"`
-	PinPath             string                `json:"pin_path,omitempty"`
-	KernelVersion       string                `json:"kernel_version,omitempty"`
-	Config              *FullConfigAPI        `json:"config,omitempty"`
-	PortPolicies        *PortPoliciesSnapshot `json:"port_policies,omitempty"`
+	PerfLostSamples     uint64    `json:"perf_lost_samples"`
+	DecodeFailures      uint64    `json:"decode_failures"`
+	QueueDropped        uint64    `json:"queue_dropped"`
+	QueueDepth          int       `json:"queue_depth"`
+	EgressIPv6Supported bool      `json:"egress_ipv6_supported"`
+	CoverageWarnings    []string  `json:"coverage_warnings"`
+	Running             bool      `json:"running"`
+	Interface           string    `json:"interface,omitempty"`
+	InterfaceIdx        int       `json:"interface_idx,omitempty"`
+	XDPAttached         bool      `json:"xdp_attached"`
+	TCIngress           bool      `json:"tc_ingress_attached"`
+	TCEgress            bool      `json:"tc_egress_attached"`
+	XDPMode             string    `json:"xdp_mode,omitempty"`
+	StartedAt           time.Time `json:"started_at,omitempty"`
+	UptimeSeconds       float64   `json:"uptime_seconds,omitempty"`
+	PinPath             string    `json:"pin_path,omitempty"`
+	KernelVersion       string    `json:"kernel_version,omitempty"`
+	// DownReason says why the firewall, or a part of it, is not in place, and
+	// NextRetryAt when it is tried again.
+	DownReason   string                `json:"down_reason,omitempty"`
+	NextRetryAt  time.Time             `json:"next_retry_at,omitzero"`
+	Config       *FullConfigAPI        `json:"config,omitempty"`
+	PortPolicies *PortPoliciesSnapshot `json:"port_policies,omitempty"`
 	// MapSizing: the scale the firewall maps were sized with and how full each
 	// one is. Absent when the maps were not sized.
 	MapSizing *MapSizing `json:"map_sizing,omitempty"`

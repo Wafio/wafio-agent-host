@@ -34,7 +34,7 @@ the firewall and trace policy model and a few helpers come from
   root or the capabilities listed under "Capabilities".
 - To build the BPF objects: `clang`, `llvm` and `libbpf-dev` on Linux, or Docker.
 - For the gates: `golangci-lint`, and `gitleaks` or Docker.
-- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.5.0`, which `go`
+- `go.mod` requires `github.com/wafio/wafio-cp-backend/shared v0.7.0`, which `go`
   fetches from the public wafio-cp-backend repository. To change `shared` and this
   agent together, check out wafio-cp-backend next to this repo and use an untracked
   workspace that replaces the module (`go.work` is in `.gitignore`):
@@ -126,6 +126,36 @@ before 5.11 charge BPF maps to the memlock limit). `CAP_KILL` is for enforcement
 across users. `CAP_SYS_PTRACE` lets the agent read `/proc/<pid>/exe` of root
 daemons to protect them; without it only PID 1 and the agent are protected.
 
+### A firewall that does not start, or loses a hook
+
+A failed start of the firewall does not stop the agent. Tracing, the control
+connection and the local API go on. The agent tries the firewall again after 5
+seconds, then twice as long each time up to a minute, for as long as it runs.
+The log names a reason once, and again after an hour if it is still the same.
+The status sent to the control plane says that the firewall is not running, why,
+and when the next try is (`down_reason`, `next_retry_at` and a coverage note).
+When three loads in a row fail in a way that the next would repeat (a kernel
+without the feature, a damaged object file, a driver that refuses the MTU), the
+objects are loaded once in ten minutes, and at once when the files, the
+interface or its MTU change.
+
+With `--xdp-mode auto`, a driver that refuses the program in native mode gets it
+in generic mode, and the status reports `skb`. A mode set by hand is kept.
+
+While the firewall runs, the agent checks every 5 seconds that its hooks are
+still attached. A detached hook is attached again and the others stay as they
+are. A hook that keeps being detached, or cannot be put back, is tried less
+often, down to once a minute, each hook on its own, and the status says why.
+When the interface was removed or made again, the firewall starts again on the
+new one. A program that is not the agent's is left on its hook, and the status
+names it. XDP is not attached again over a policy in force that would close SSH.
+
+A firewall that starts late does what a start of the agent does: it restores the
+saved policy with the same SSH check, takes over the connections the host
+forwards, and then gets the current policy from the control plane. A host whose
+firewall did not start at boot can therefore begin to enforce its saved policy
+later, without a restart.
+
 ### SSH ports in the lockout check
 
 The agent refuses a firewall state that drops ingress by default without a
@@ -133,13 +163,19 @@ permanent ALLOW rule for SSH, and one SSH port must be allowed. A listener is an
 SSH one when an `sshd` or `dropbear` process holds it, or when systemd holds it
 for socket activation, on 22 or on a port that an `ssh*.socket` unit names. The
 ports of sockets that root owns count. When root owns none, those of other users
-count, beyond loopback when there is one. With no SSH listener at all, the port
-is 22. While only a systemd socket listens and no SSH daemon of root holds a
-port, 22 counts as well, with the warning `SSH_PORT_ASSUMED`.
+count, beyond loopback when there is one, and a state that closes 22 then gets
+the warning `SSH_PORT_ASSUMED`. With no SSH listener at all, the port is 22.
+While only a systemd socket listens and no SSH daemon of root holds a port, 22
+counts as well, with the warning `SSH_PORT_ASSUMED`.
 
-At start the agent restores the saved policy. It looks the control plane up
-first, but goes on after 250 ms without an answer; an egress Deny All then
-allows DNS until the address is known. If this check refuses the policy, but it
+With `--grpc-server` set, the agent restores the saved policy at start, before it
+sets up the stream and also when it cannot (a certificate file that cannot be
+read). It looks the control plane up first, but goes on after 250 ms without an
+answer; an egress Deny All then
+allows DNS until the address is known. When HTTP push stands in for the stream,
+the address and port of `--server-url` pass the firewall too. Where the URL
+names a host, an egress Deny All keeps DNS allowed for as long as push stands
+in, and the name is looked up again for each new connection. If this check refuses the policy, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 

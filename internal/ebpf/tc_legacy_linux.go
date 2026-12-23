@@ -61,6 +61,9 @@ func (a *legacyTCAttachment) attach(parent uint32, prog *ebpf.Program) error {
 	}
 	a.removeStaleFilters(iface, parent, handle)
 	if err := netlink.FilterAdd(f); err != nil {
+		if holder := filterHolder(iface, parent, handle); holder != "" {
+			return fmt.Errorf("add %s filter: held by %s: %w", name, holder, err)
+		}
 		return fmt.Errorf("add %s filter: %w", name, err)
 	}
 	owned := &legacyTCFilter{filter: f, progID: int(id)}
@@ -129,35 +132,68 @@ func (a *legacyTCAttachment) ensureClsact(iface netlink.Link) error {
 	return nil
 }
 
-func (a *legacyTCAttachment) attached(parent uint32) bool {
-	owned := a.ingress
-	if parent == netlink.HANDLE_MIN_EGRESS {
-		owned = a.egress
+// filterHolder names the bpf filter that sits on a handle, "" without one.
+func filterHolder(iface netlink.Link, parent, handle uint32) string {
+	filters, err := netlink.FilterList(iface, parent)
+	if err != nil {
+		return ""
 	}
+	for _, candidate := range filters {
+		if f, ok := candidate.(*netlink.BpfFilter); ok && f.Handle == handle {
+			return fmt.Sprintf("filter %q (program id %d)", f.Name, f.Id)
+		}
+	}
+	return ""
+}
+
+func (a *legacyTCAttachment) owned(parent uint32) **legacyTCFilter {
+	if parent == netlink.HANDLE_MIN_EGRESS {
+		return &a.egress
+	}
+	return &a.ingress
+}
+
+// holds reports a filter that this attachment added and has not found gone.
+func (a *legacyTCAttachment) holds(parent uint32) bool { return *a.owned(parent) != nil }
+
+// forgetGone drops the record of a filter that is no longer on the interface. A
+// listing that fails says nothing.
+func (a *legacyTCAttachment) forgetGone(parent uint32) {
+	owned := a.owned(parent)
+	if *owned == nil {
+		return
+	}
+	if _, found, err := a.findOwnFilter(parent, *owned); err == nil && !found {
+		*owned = nil
+	}
+}
+
+func (a *legacyTCAttachment) attached(parent uint32) bool {
+	owned := *a.owned(parent)
 	if owned == nil {
 		return false
 	}
-	_, ok := a.findOwnFilter(parent, owned)
+	_, ok, _ := a.findOwnFilter(parent, owned) // a listing that fails shows nothing
 	return ok
 }
 
-func (a *legacyTCAttachment) findOwnFilter(parent uint32, owned *legacyTCFilter) (*netlink.BpfFilter, bool) {
+func (a *legacyTCAttachment) findOwnFilter(parent uint32, owned *legacyTCFilter) (*netlink.BpfFilter, bool, error) {
 	iface, err := netlink.LinkByIndex(a.ifIndex)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	filters, err := netlink.FilterList(iface, parent)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	for _, candidate := range filters {
 		f, ok := candidate.(*netlink.BpfFilter)
 		if ok && f.Handle == owned.filter.Handle && f.Priority == owned.filter.Priority &&
 			f.Name == owned.filter.Name && f.Id == owned.progID {
-			return f, true
+			return f, true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 func (a *legacyTCAttachment) close() error {
@@ -172,7 +208,7 @@ func (a *legacyTCAttachment) close() error {
 		if hook.owned == nil {
 			continue
 		}
-		if f, ok := a.findOwnFilter(hook.parent, hook.owned); ok {
+		if f, ok, _ := a.findOwnFilter(hook.parent, hook.owned); ok {
 			if err := netlink.FilterDel(f); err != nil {
 				errs = append(errs, fmt.Errorf("remove %s: %w", f.Name, err))
 			}

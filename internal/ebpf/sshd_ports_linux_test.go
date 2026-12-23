@@ -120,27 +120,48 @@ func TestReadSSHDPorts(t *testing.T) {
 	}
 }
 
-// The 22 taken beside a systemd socket is named in a warning where the state
-// passes by it alone.
-func TestPortBesideSocketWarns(t *testing.T) {
-	sshdPortsCache.mu.Lock()
-	sshdPortsCache.found = detectedSSHPorts{guard: []uint16{22, 2222}, socketOnly: true}
-	sshdPortsCache.at = time.Now()
-	sshdPortsCache.mu.Unlock()
+// A state that passes by the 22 beside a systemd socket alone is warned about,
+// and so is one that closes 22 while only another user's daemon listens; one that
+// closes the port of that daemon is refused.
+func TestAssumedPortWarns(t *testing.T) {
 	t.Cleanup(func() {
 		sshdPortsCache.mu.Lock()
 		defer sshdPortsCache.mu.Unlock()
 		sshdPortsCache.found, sshdPortsCache.at = detectedSSHPorts{}, time.Time{}
 	})
-	for allowed, warns := range map[uint16]bool{22: true, 2222: false} {
+	socket := detectedSSHPorts{guard: []uint16{22, 2222}, socketOnly: true}
+	user := detectedSSHPorts{guard: []uint16{2222}, userOnly: true}
+	for name, tc := range map[string]struct {
+		found          detectedSSHPorts
+		allowed        []uint16
+		warns, refused bool
+	}{
+		"socket, 22":        {found: socket, allowed: []uint16{22}, warns: true},
+		"socket, its port":  {found: socket, allowed: []uint16{2222}},
+		"user daemon, 22":   {found: user, allowed: []uint16{22}, refused: true},
+		"user daemon, its":  {found: user, allowed: []uint16{2222}, warns: true},
+		"user daemon, both": {found: user, allowed: []uint16{22, 2222}},
+		"user daemon on 22": {found: detectedSSHPorts{guard: []uint16{22}, userOnly: true}, allowed: []uint16{22}},
+		"root daemon":       {found: detectedSSHPorts{guard: []uint16{2222}}, allowed: []uint16{2222}},
+	} {
+		sshdPortsCache.mu.Lock()
+		sshdPortsCache.found, sshdPortsCache.at = tc.found, time.Now()
+		sshdPortsCache.mu.Unlock()
+		var rules []PortPolicyAPI
+		for _, port := range tc.allowed {
+			rules = append(rules, PortPolicyAPI{Port: port, Proto: "tcp", Direction: "ingress", Action: "allow"})
+		}
 		warnings, err := ValidateHostFirewall(FirewallSafetyInput{
 			Config:           guardConfig(),
 			PortPolicyConfig: &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"},
-			PortPolicies:     []PortPolicyAPI{{Port: allowed, Proto: "tcp", Direction: "ingress", Action: "allow"}},
+			PortPolicies:     rules,
 			SSHPorts:         DetectSSHDPorts(),
 		}, true)
-		if got := slices.ContainsFunc(warnings, func(w FirewallWarning) bool { return w.Code == "SSH_PORT_ASSUMED" }); err != nil || got != warns {
-			t.Errorf("only %d allowed: warns=%t err=%v, want warns=%t", allowed, got, err, warns)
+		if (err != nil) != tc.refused {
+			t.Errorf("%s: err=%v, want refused=%t", name, err, tc.refused)
+		}
+		if got := slices.ContainsFunc(warnings, func(w FirewallWarning) bool { return w.Code == "SSH_PORT_ASSUMED" }); got != tc.warns {
+			t.Errorf("%s: warns=%t, want %t", name, got, tc.warns)
 		}
 	}
 }

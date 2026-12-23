@@ -82,10 +82,12 @@ func readSSHDPorts(procRoot string) detectedSSHPorts {
 		found.guard = sortedUniquePorts(append(rootPorts, hostpolicy.DefaultSSHPort))
 	case len(rootPorts) > 0:
 		found.guard = sortedUniquePorts(rootPorts)
-	case len(outside) > 0:
+	case len(outside)+len(loopback) > 0:
+		if len(outside) == 0 {
+			outside = loopback
+		}
+		found.userOnly = true
 		found.guard = sortedUniquePorts(outside)
-	default:
-		found.guard = sortedUniquePorts(loopback)
 	}
 	return found
 }
