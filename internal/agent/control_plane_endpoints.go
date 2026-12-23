@@ -123,6 +123,9 @@ func refreshControlPlaneEndpoints(ctx context.Context, serverAddr string) []neti
 	if mgr == nil {
 		return nil
 	}
+	if push := pushFallbackServer.Load(); push != nil {
+		return pinPushServer(ctx, mgr, *push, serverAddr, net.DefaultResolver.LookupNetIP)
+	}
 	return refreshPinnedEndpoints(ctx, serverAddr, mgr, net.DefaultResolver.LookupNetIP)
 }
 

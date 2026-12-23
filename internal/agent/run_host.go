@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -312,8 +313,6 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 	if cfg.GRPCServer != "" {
 		SetEBPFManagers(ebpfMgr, traceMgr)
 	}
-	// Before the stream is set up, which an unreadable certificate stops.
-	RestoreHostFirewall(ctx, cfg.GRPCServer, ebpfMgr)
 
 	if grpcConfigured(cfg) {
 		if pushClient != nil {
@@ -331,16 +330,38 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 			log.Printf("WARNING: eBPF gRPC stream init failed: %v (falling back to HTTP push)", err)
 		} else {
 			grpcStarted = true
-			StartEBPFGRPCStreamIfConfigured(ctx)
-			log.Printf("eBPF gRPC stream started → %s", cfg.GRPCServer)
 		}
 	} else if cfg.GRPCServer != "" {
 		log.Printf("WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled")
 	}
 	// The client is built either way: the gRPC stream uses its collectors.
-	if pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS) {
+	push := pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS)
+	if push && cfg.GRPCServer != "" {
+		pushStandsInForStream(pushClient, cfg)
+	}
+
+	// Without regard to the stream, which an unreadable certificate stops.
+	RestoreHostFirewall(ctx, cfg.GRPCServer, ebpfMgr)
+
+	if grpcStarted {
+		StartEBPFGRPCStreamIfConfigured(ctx)
+		log.Printf("eBPF gRPC stream started → %s", cfg.GRPCServer)
+	}
+	if push {
 		go pushClient.Run(ctx)
 	}
+}
+
+// pushStandsInForStream makes the push server the control plane that is pinned
+// in the dataplane, from the restore of the saved policy on.
+func pushStandsInForStream(pc *PushClient, cfg HostConfig) {
+	server, ok := pushServerAddr(cfg.ServerURL)
+	transport, isHTTP := pc.httpClient.Transport.(*http.Transport)
+	if !ok || !isHTTP {
+		return
+	}
+	pushFallbackServer.Store(&server)
+	transport.DialContext = pushDialer(server, cfg.GRPCServer)
 }
 
 // pushMayStart reports whether the HTTP push runs against serverURL, warning

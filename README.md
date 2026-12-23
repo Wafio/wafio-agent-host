@@ -170,7 +170,10 @@ With `--grpc-server` set, the agent restores the saved policy at start, before i
 sets up the stream and also when it cannot (a certificate file that cannot be
 read). It looks the control plane up first, but goes on after 250 ms without an
 answer; an egress Deny All then
-allows DNS until the address is known. If this check refuses the policy, but it
+allows DNS until the address is known. When HTTP push stands in for the stream,
+the address and port of `--server-url` pass the firewall too. Where the URL
+names a host, an egress Deny All keeps DNS allowed for as long as push stands
+in, and the name is looked up again for each new connection. If this check refuses the policy, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 

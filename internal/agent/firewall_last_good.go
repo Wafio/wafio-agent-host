@@ -315,7 +315,7 @@ func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage,
 	}
 	state := rec.State
 	relaxed := false
-	if len(pinned) == 0 || !answered {
+	if len(pinned) == 0 || !answered || pushNeedsDNS() {
 		state, relaxed = relaxEgressForDNS(rec.State)
 	}
 	if err := apply(state, rec.Generation); err != nil {
@@ -331,7 +331,7 @@ func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage,
 // reapplyUnrelaxed restores the saved policy as saved once the control
 // plane is pinned, if the start-up restore had to relax it.
 func reapplyUnrelaxed() {
-	if !restoredRelaxed.Swap(false) {
+	if pushNeedsDNS() || !restoredRelaxed.Swap(false) {
 		return
 	}
 	rec, _, _ := loadLastGoodFirewall()
