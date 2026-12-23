@@ -5,7 +5,6 @@ mod tests;
 
 use std::{
     io,
-    mem::MaybeUninit,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::Arc,
     time::Duration,
@@ -19,7 +18,7 @@ use aya::{
     util::online_cpus,
 };
 use rustix::{
-    event::{EventfdFlags, PollFd, PollFlags, Timespec, epoll, eventfd, poll},
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
 };
 
@@ -70,49 +69,33 @@ fn poll_error(error: io::Error) -> ReadError {
     ReadError::Poll(error)
 }
 
-/// Sleeps until one of the descriptors has data, or the stop.
-struct Wait {
-    epoll: OwnedFd,
-}
-
-impl Wait {
-    fn new(stop: &Stop) -> Result<Self, ReadError> {
-        let epoll =
-            epoll::create(epoll::CreateFlags::CLOEXEC).map_err(|error| poll_error(error.into()))?;
-        let wait = Self { epoll };
-        wait.add(stop.event.as_fd()).map_err(poll_error)?;
-        Ok(wait)
-    }
-
-    fn add(&self, source: BorrowedFd<'_>) -> io::Result<()> {
-        let data = epoll::EventData::new_u64(0);
-        Ok(epoll::add(
-            &self.epoll,
-            source,
-            data,
-            epoll::EventFlags::IN,
-        )?)
-    }
-
-    fn wait(&self) -> Result<(), ReadError> {
-        let mut events = [MaybeUninit::<epoll::Event>::uninit(); 8];
-        match epoll::wait(&self.epoll, &mut events, None) {
-            Ok(_) | Err(Errno::INTR) => Ok(()),
-            Err(error) => Err(poll_error(error.into())),
-        }
+/// Sleeps until one of the sources has data, or the stop. poll(2) has no set-up, so no step of a reader can fail
+/// between a start that counted as good and its first record.
+fn wait<'a>(
+    stop: &'a Stop,
+    sources: impl Iterator<Item = BorrowedFd<'a>>,
+) -> Result<(), ReadError> {
+    let mut fds: Vec<_> = std::iter::once(stop.event.as_fd())
+        .chain(sources)
+        .map(|source| PollFd::from_borrowed_fd(source, PollFlags::IN))
+        .collect();
+    match poll(&mut fds, None) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(error) => Err(poll_error(error.into())),
     }
 }
 
 /// Drains until the stop. `drain` hands over what is waiting and returns how much that was.
-fn pump(
+fn pump<S>(
     stop: &Stop,
     linger: &dyn Fn() -> Duration,
-    mut wait: impl FnMut() -> Result<(), ReadError>,
-    mut drain: impl FnMut() -> usize,
+    source: &mut S,
+    mut wait: impl FnMut(&S) -> Result<(), ReadError>,
+    mut drain: impl FnMut(&mut S) -> usize,
 ) -> Result<(), ReadError> {
     while !stop.sleep(Duration::ZERO)? {
-        match drain() {
-            0 => wait()?,
+        match drain(source) {
+            0 => wait(source)?,
             count if count < DRAIN_LIMIT => {
                 stop.sleep(linger())?;
             }
@@ -145,13 +128,12 @@ impl RingReader {
         on_record: &mut dyn FnMut(&[u8]),
     ) -> Result<(), ReadError> {
         let mut ring = self.ring;
-        let wait = Wait::new(stop)?;
-        wait.add(ring.as_fd()).map_err(poll_error)?;
         pump(
             stop,
             linger,
-            || wait.wait(),
-            || {
+            &mut ring,
+            |ring| wait(stop, std::iter::once(ring.as_fd())),
+            |ring| {
                 let mut count = 0;
                 while count < DRAIN_LIMIT {
                     let Some(record) = ring.next() else { break };
@@ -167,7 +149,7 @@ impl RingReader {
 pub struct PerfReader {
     /// The kernel drops the entries of the array when the handle that set them closes.
     array: PerfEventArray<MapData>,
-    buffers: Vec<(u32, PerfEventArrayBuffer)>,
+    buffers: Vec<PerfEventArrayBuffer>,
 }
 
 impl PerfReader {
@@ -191,7 +173,7 @@ impl PerfReader {
             array
                 .set(cpu, &buffer)
                 .map_err(|error| failed(chain(&error)))?;
-            buffers.push((cpu, buffer));
+            buffers.push(buffer);
         }
         Ok(Self { array, buffers })
     }
@@ -208,19 +190,15 @@ impl PerfReader {
             array: _array,
             mut buffers,
         } = self;
-        let wait = Wait::new(stop)?;
-        for (cpu, buffer) in &buffers {
-            wait.add(buffer.as_fd())
-                .map_err(|source| ReadError::Perf { cpu: *cpu, source })?;
-        }
         let mut joined = Vec::new();
         pump(
             stop,
             linger,
-            || wait.wait(),
-            || {
+            &mut buffers,
+            |buffers| wait(stop, buffers.iter().map(AsFd::as_fd)),
+            |buffers| {
                 let mut count = 0;
-                for (_, buffer) in &mut buffers {
+                for buffer in buffers {
                     buffer.for_each(|event| {
                         count += 1;
                         match event {

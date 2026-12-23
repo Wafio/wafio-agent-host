@@ -59,6 +59,4 @@ pub enum MapError {
 pub enum ReadError {
     #[error("poll: {0}")]
     Poll(io::Error),
-    #[error("perf buffer of CPU {cpu}: {source}")]
-    Perf { cpu: u32, source: io::Error },
 }

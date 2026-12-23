@@ -21,12 +21,17 @@ fn a_stop_wakes_a_sleep_and_stays_up_for_every_clone() {
 }
 
 #[test]
-fn a_stop_ends_a_wait_for_records() {
+fn a_record_or_a_stop_ends_a_wait() {
     let stop = Stop::new().unwrap();
-    let wait = Wait::new(&stop).unwrap();
+    // An eventfd stands for a ring with a record.
+    let ring = Stop::new().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| ring.stop());
+        wait(&stop, std::iter::once(ring.event.as_fd())).unwrap();
+    });
     std::thread::scope(|scope| {
         scope.spawn(|| stop.stop());
-        wait.wait().unwrap();
+        wait(&stop, std::iter::empty()).unwrap();
     });
 }
 
@@ -42,11 +47,12 @@ fn pumped(drains: &[usize]) -> Vec<String> {
     pump(
         &stop,
         &linger,
-        || {
+        &mut (),
+        |()| {
             steps.borrow_mut().push("wait".to_owned());
             Ok(())
         },
-        || {
+        |()| {
             let count = *drains.next().unwrap();
             steps.borrow_mut().push(format!("drain {count}"));
             if drains.len() == 0 {
@@ -81,7 +87,8 @@ fn a_reader_that_is_behind_neither_lingers_nor_waits() {
 fn a_stopped_reader_drains_nothing() {
     let stop = Stop::new().unwrap();
     stop.stop();
-    pump(&stop, &|| LONG, || panic!("waited"), || panic!("drained")).unwrap();
+    let wait = |(): &()| panic!("waited");
+    pump(&stop, &|| LONG, &mut (), wait, |()| panic!("drained")).unwrap();
 }
 
 #[test]
