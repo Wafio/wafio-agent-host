@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use wafio_host_golden::{assert_matches, load};
 
 use super::{
-    capacity::{HASH, SUBNETS_V4, SUBNETS_V6},
+    capacity::{SUBNETS_V4, SUBNETS_V6},
     nesting::{WALK_MAX, merge},
     scopes::MAX_SCOPES,
     *,
@@ -74,11 +74,37 @@ fn golden_list_capacities() {
     for (name, held) in [
         ("allow_scopes", MAX_SCOPES),
         ("list_walk", WALK_MAX),
-        ("egress_blocklist", HASH),
+        ("allowlist", ALLOWLIST_CAPACITY),
+        ("blocklist", BLOCKLIST_CAPACITY),
+        ("egress_blocklist", EGRESS_BLOCKLIST_CAPACITY),
         ("egress_subnet_v4", SUBNETS_V4),
         ("egress_subnet_v6", SUBNETS_V6),
     ] {
         assert_eq!(golden[name], held, "{name}");
+    }
+}
+
+#[derive(Deserialize)]
+struct Count {
+    name: String,
+    entries: Vec<String>,
+    capacity: usize,
+    expected: Value,
+}
+
+#[test]
+fn golden_list_counts() {
+    for case in load::<Vec<Count>>("list_count") {
+        let entries = case.entries.iter().map(String::as_str);
+        let actual = match count_list_prefixes(entries, case.capacity) {
+            Ok(count) => json!({"count": count}),
+            Err(finding) => {
+                let mut actual = refusal(&finding);
+                actual["count"] = 0.into();
+                actual
+            }
+        };
+        assert_matches(&case.name, &case.expected, &actual);
     }
 }
 
@@ -128,6 +154,16 @@ fn an_egress_entry_that_does_not_parse_is_refused() {
     // Single addresses and the family-wide entries share a map, so they are not counted as prefixes.
     let mixed = ["2001:db8::/64", "192.0.2.0/24", "198.51.100.7", "::/0"].map(|ip| block(ip, None));
     assert_eq!(check_egress_capacity(&mixed), Ok(()));
+}
+
+#[test]
+fn a_family_wide_entry_takes_no_place_in_the_tries() {
+    let mut entries: Vec<BlocklistEntry> = spread("10.0.0.0/24", SUBNETS_V4 as u32, 1)
+        .iter()
+        .map(|prefix| block(&prefix.to_string(), None))
+        .collect();
+    entries.push(block("0.0.0.0/0", None));
+    assert_eq!(check_egress_capacity(&entries), Ok(()));
 }
 
 #[derive(Deserialize)]

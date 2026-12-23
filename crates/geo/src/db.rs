@@ -18,27 +18,21 @@ pub enum GeoError {
 pub struct CountryDb {
     path: Arc<Path>,
     reader: Arc<Reader<Mmap>>,
-    /// False for the ASN, ISP and other databases that name no country.
-    has_countries: bool,
 }
 
 impl CountryDb {
     /// Replace the file by a rename only, as the download does: a write in place changes the data under the reader, and
     /// a truncation ends the process.
     pub fn open(path: &Path) -> Result<Self, GeoError> {
-        let (reader, has_countries) = load(path)?;
+        let reader = load(path)?;
         Ok(Self {
             path: path.into(),
             reader: Arc::new(reader),
-            has_countries,
         })
     }
 
     /// The country of an address, from the file that was there at [`CountryDb::open`].
     pub fn country(&self, ip: IpAddr) -> Option<CountryCode> {
-        if !self.has_countries {
-            return None;
-        }
         // An IPv4-mapped address is an IPv4 client, wherever the database keeps its mapped block.
         let found = self.reader.lookup(ip.to_canonical()).ok()?;
         country_of(&found).ok().flatten()
@@ -59,7 +53,7 @@ impl CountryDb {
         if wanted.is_empty() {
             return Ok(());
         }
-        let (reader, _) = load(&self.path)?;
+        let reader = load(&self.path)?;
         for found in reader
             .networks(Default::default())
             .map_err(GeoError::Read)?
@@ -96,47 +90,45 @@ fn unmapped(address: IpAddr, prefix: u8) -> (IpAddr, u8) {
     (address, prefix)
 }
 
-fn load(path: &Path) -> Result<(Reader<Mmap>, bool), GeoError> {
-    let reader = map(path).map_err(GeoError::Open)?;
-    let database_type = &reader.metadata().database_type;
-    let has_countries = has_countries(database_type).ok_or_else(|| {
-        let message = format!("unsupported database type {database_type:?}");
-        GeoError::Open(MaxMindDbError::invalid_database(message))
-    })?;
-    Ok((reader, has_countries))
+/// Refuses a file that [`CountryDb::open`] would not take, and one that is damaged further in.
+pub(crate) fn verify(path: &Path) -> Result<(), GeoError> {
+    load(path)?.verify().map_err(GeoError::Read)
 }
 
-/// Whether the records of a database type name a country; `None` for a type MaxMind and DB-IP do not publish.
-fn has_countries(database_type: &str) -> Option<bool> {
-    match database_type {
-        "GeoLite2-Country"
-        | "GeoIP2-Country"
-        | "DBIP-Country-Lite"
-        | "DBIP-Country"
-        | "GeoLite2-City"
-        | "GeoIP2-City"
-        | "GeoIP2-City-Africa"
-        | "GeoIP2-City-Asia-Pacific"
-        | "GeoIP2-City-Europe"
-        | "GeoIP2-City-North-America"
-        | "GeoIP2-City-South-America"
-        | "GeoIP2-Precision-City"
-        | "GeoIP-City-Redacted-US"
-        | "DBIP-City-Lite"
-        | "DBIP-Location (compat=City)"
-        | "GeoIP2-Enterprise"
-        | "GeoIP-Enterprise-Redacted-US"
-        | "DBIP-ISP (compat=Enterprise)"
-        | "DBIP-Location-ISP (compat=Enterprise)" => Some(true),
-        "GeoLite2-ASN"
-        | "DBIP-ASN-Lite (compat=GeoLite2-ASN)"
-        | "GeoIP2-ISP"
-        | "GeoIP2-Precision-ISP"
-        | "GeoIP2-Domain"
-        | "GeoIP2-Connection-Type"
-        | "GeoIP2-Anonymous-IP" => Some(false),
-        _ => None,
+fn load(path: &Path) -> Result<Reader<Mmap>, GeoError> {
+    let reader = map(path).map_err(GeoError::Open)?;
+    let database_type = &reader.metadata().database_type;
+    if !names_countries(database_type) {
+        let message = format!("unsupported database type {database_type:?}");
+        return Err(GeoError::Open(MaxMindDbError::invalid_database(message)));
     }
+    Ok(reader)
+}
+
+/// The database types of MaxMind and DB-IP whose records name a country.
+fn names_countries(database_type: &str) -> bool {
+    matches!(
+        database_type,
+        "GeoLite2-Country"
+            | "GeoIP2-Country"
+            | "DBIP-Country-Lite"
+            | "DBIP-Country"
+            | "GeoLite2-City"
+            | "GeoIP2-City"
+            | "GeoIP2-City-Africa"
+            | "GeoIP2-City-Asia-Pacific"
+            | "GeoIP2-City-Europe"
+            | "GeoIP2-City-North-America"
+            | "GeoIP2-City-South-America"
+            | "GeoIP2-Precision-City"
+            | "GeoIP-City-Redacted-US"
+            | "DBIP-City-Lite"
+            | "DBIP-Location (compat=City)"
+            | "GeoIP2-Enterprise"
+            | "GeoIP-Enterprise-Redacted-US"
+            | "DBIP-ISP (compat=Enterprise)"
+            | "DBIP-Location-ISP (compat=Enterprise)"
+    )
 }
 
 #[allow(unsafe_code)]

@@ -1826,6 +1826,7 @@ version = "0.1.0"
 name = "wafio-host-bundle"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "rustix",
  "serde",
  "serde_json",
@@ -1901,12 +1902,15 @@ dependencies = [
 name = "wafio-host-firewall"
 version = "0.1.0"
 dependencies = [
+ "netlink-packet-route",
+ "rtnetlink",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "wafio-host-bpf",

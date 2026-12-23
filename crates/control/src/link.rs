@@ -1,14 +1,10 @@
 //! The state of the link, for the metrics and for the batches that report it.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
-
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
+
+use crate::retention::Retention;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +25,7 @@ pub struct DeliveryStats {
     pub dropped_events: u64,
     pub persisted_acknowledgements: bool,
     pub resent_batches: u64,
+    /// Reported while the stream sends gzip.
     #[serde(skip_serializing_if = "is_zero")]
     pub padded_batches: u64,
     pub compression: Compression,
@@ -40,24 +37,38 @@ pub struct Link {
     state: Arc<Mutex<State>>,
 }
 
+/// Retention outlives a stream: what one could not deliver goes on the next.
 #[derive(Default)]
-struct State {
-    connected: bool,
-    send_failures: u64,
-    delivery: DeliveryStats,
+pub(crate) struct State {
+    pub connected: bool,
+    pub send_failures: u64,
+    pub padded_batches: u64,
+    pub compression: Compression,
+    pub retention: Retention,
 }
 
 impl Link {
     pub fn connected(&self) -> bool {
-        todo!()
+        self.state().connected
     }
 
     pub fn send_failures(&self) -> u64 {
-        todo!()
+        self.state().send_failures
     }
 
     pub fn delivery(&self) -> DeliveryStats {
-        todo!()
+        let state = self.state();
+        let mut delivery = state.retention.stats();
+        delivery.compression = state.compression;
+        if state.compression == Compression::Gzip {
+            delivery.padded_batches = state.padded_batches;
+        }
+        delivery
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        // Every update leaves the counters consistent, so a poisoned lock is still usable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

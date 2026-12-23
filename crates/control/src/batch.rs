@@ -24,6 +24,8 @@ pub struct FastBatch {
     pub enforcement: Vec<EnforcementEntry>,
     pub metrics: Option<FirewallMetrics>,
     pub forward: Option<ForwardReport>,
+    /// Trace events the forwarding filter kept back while this batch was drained. They count toward a full drain.
+    pub trace_filtered: usize,
 }
 
 /// Status and snapshots, every few seconds at most. Each part is JSON; `None` leaves it out.
@@ -48,6 +50,47 @@ pub struct BatchCounts {
 }
 
 impl FastBatch {
+    /// Metrics, events or held-back rule hits: something to send.
+    pub(crate) fn has_content(&self) -> bool {
+        self.metrics.is_some()
+            || self.counts().events > 0
+            || self
+                .forward
+                .as_ref()
+                .is_some_and(|report| !report.rule_hits.is_empty())
+    }
+
+    /// A kind reached `limit`, so more is probably waiting.
+    pub(crate) fn is_full(&self, limit: usize) -> bool {
+        self.firewall_events.len() >= limit
+            || self.trace_events.len() + self.trace_filtered >= limit
+            || self.enforcement.len() >= limit
+    }
+
+    /// Keeps the first half of the events here and returns the others; `None` when there are fewer than two.
+    /// Metrics and rule hits stay with the first half.
+    pub(crate) fn split(&mut self) -> Option<Self> {
+        let events = self.counts().events;
+        if events < 2 {
+            return None;
+        }
+        let mut keep = events / 2;
+        let firewall_events = take_after(&mut self.firewall_events, &mut keep);
+        let trace_events = take_after(&mut self.trace_events, &mut keep);
+        let enforcement = take_after(&mut self.enforcement, &mut keep);
+        let forward = self.forward.as_ref().map(|report| ForwardReport {
+            digest: report.digest.clone(),
+            rule_hits: BTreeMap::new(),
+        });
+        Some(Self {
+            firewall_events,
+            trace_events,
+            enforcement,
+            forward,
+            ..Self::default()
+        })
+    }
+
     pub fn counts(&self) -> BatchCounts {
         let mut trace = ClassCounts::default();
         for record in &self.trace_events {
@@ -58,4 +101,11 @@ impl FastBatch {
             trace,
         }
     }
+}
+
+/// Splits off what `list` holds beyond the `keep` entries still to stay, and counts down what did.
+fn take_after<T>(list: &mut Vec<T>, keep: &mut usize) -> Vec<T> {
+    let rest = list.split_off(list.len().min(*keep));
+    *keep -= list.len();
+    rest
 }

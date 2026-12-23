@@ -5,6 +5,15 @@ use serde::Serialize;
 use super::GuardFinding;
 use crate::{Timestamp, wire};
 
+/// The design limits of the firewall. Every agent reports them among its coverage warnings, and the fleet view knows
+/// them by these texts.
+pub const BASELINE_COVERAGE_NOTES: [&str; 3] = [
+    "fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement \
+     rejects these packets",
+    "return-flow cache does not validate TCP sequence numbers",
+    "detection state capacity exhaustion and idle cleanup races can reduce coverage",
+];
+
 /// What an applied state leaves for the log and the status.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ApplyReport {
@@ -71,4 +80,19 @@ pub struct FirewallMetrics {
     pub state_table_full: u64,
     pub packet_parse_failures: u64,
     pub syn_pressure_drops: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn golden_coverage_notes() {
+        let tables = wafio_host_golden::load::<Vec<Value>>("tables");
+        let table = tables
+            .iter()
+            .find(|table| table["name"] == "baseline_coverage_notes")
+            .unwrap();
+        assert_eq!(table["expected"], json!(super::BASELINE_COVERAGE_NOTES));
+    }
 }

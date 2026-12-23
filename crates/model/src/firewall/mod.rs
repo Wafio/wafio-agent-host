@@ -17,11 +17,14 @@ pub use guard::{
     FeatureSet, GuardCode, GuardFinding, HostFacts, check_local_change, check_lockout,
 };
 pub use lists::{
-    AllowlistEntry, BlocklistEntry, IpEntry, PortScope, check_egress_capacity, check_nesting,
-    lockout_escape, normalize_scopes,
+    ALLOWLIST_CAPACITY, AllowlistEntry, BLOCKLIST_CAPACITY, BlocklistEntry,
+    EGRESS_BLOCKLIST_CAPACITY, IpEntry, PortScope, check_egress_capacity, check_nesting,
+    count_list_prefixes, lockout_escape, normalize_scopes,
 };
 pub use ports::{PortPolicy, PortPolicyConfig, PortPolicyKey, PortPolicySnapshot};
-pub use report::{ApplyReport, FirewallEvent, FirewallMetrics, GeoDegraded};
+pub use report::{
+    ApplyReport, BASELINE_COVERAGE_NOTES, FirewallEvent, FirewallMetrics, GeoDegraded,
+};
 pub use snapshot::FirewallSnapshot;
 pub use state::DesiredState;
 

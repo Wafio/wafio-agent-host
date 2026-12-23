@@ -117,6 +117,17 @@
     "10.0.0.0/7"
    ],
    "v6": []
+  },
+  "differs": {
+   "reason": "A mapped prefix shorter than /96 is no IPv4 range, so it stays the IPv6 prefix it is.",
+   "expected": {
+    "v4": [
+     "10.0.0.0/7"
+    ],
+    "v6": [
+     "::/80"
+    ]
+   }
   }
  },
  {

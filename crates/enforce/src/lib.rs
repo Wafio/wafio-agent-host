@@ -4,10 +4,13 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod chains;
+mod clock;
 mod deferred;
 mod enforcer;
 mod error;
+mod fold;
 mod kernel_rules;
+mod kill;
 mod log;
 mod lsm;
 mod matcher;

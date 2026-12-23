@@ -252,6 +252,41 @@ fn narrowing_the_ports_of_the_way_in_is_refused_when_ssh_falls_outside() {
 }
 
 #[test]
+fn a_change_counts_the_scoped_entries_the_agent_writes() {
+    let before = |scoped: Value| {
+        open(json!({"blocklist": [{"ip": "0.0.0.0/0"}], "allowlist_scoped": [scoped]}))
+    };
+    let unrelated = ListChange::AddAllowed(vec![entry("192.0.2.1", 60_000, &[])]);
+    let ssh = json!({"ip": "198.51.100.7", "ports": [{"proto": "tcp", "from": 22}]});
+    assert_eq!(outcome(&unrelated, before(ssh), &host()), Ok(()));
+    let portless = json!({"ip": "198.51.100.7"});
+    assert_eq!(
+        outcome(&unrelated, before(portless), &host()),
+        Err("WILDCARD_BLOCK_NEEDS_ALLOWLIST")
+    );
+}
+
+#[test]
+fn an_entry_stays_until_each_of_its_prefixes_is_removed() {
+    let disallow =
+        |ips: &[&str]| ListChange::RemoveAllowed(ips.iter().map(|ip| entry(ip, 0, &[])).collect());
+    // 203.0.113.0/31 and 203.0.113.2.
+    let before = || wildcard("203.0.113.0-203.0.113.2");
+    assert_eq!(
+        outcome(&disallow(&["203.0.113.2"]), before(), &host()),
+        Ok(())
+    );
+    assert_eq!(
+        outcome(
+            &disallow(&["203.0.113.0/31", "203.0.113.2"]),
+            before(),
+            &host()
+        ),
+        Err("WILDCARD_BLOCK_NEEDS_ALLOWLIST")
+    );
+}
+
+#[test]
 fn a_live_entry_that_cannot_be_judged_refuses_the_change() {
     let before = open(json!({
         "allowlist": [{"ip": "203.0.113.1", "ports": [{"proto": "none", "from": 0}]}],

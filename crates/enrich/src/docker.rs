@@ -37,6 +37,8 @@ pub(crate) struct Description {
     pub(crate) privileged: bool,
     /// Of the init process; 0 when it is not running or not known.
     pub(crate) pid: u32,
+    /// The inspect answered, so `privileged` and `pid` say something.
+    pub(crate) inspected: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -159,6 +161,7 @@ pub(crate) async fn inspect(socket: &Path, id: &str) -> Result<Description, Erro
         namespace: inspected.config.labels.namespace,
         privileged: inspected.host_config.privileged,
         pid: inspected.state.pid,
+        inspected: true,
     })
 }
 

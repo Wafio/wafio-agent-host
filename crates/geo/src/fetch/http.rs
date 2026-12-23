@@ -1,6 +1,6 @@
 //! One GET or HEAD over HTTP or HTTPS, with redirects and a cap on the body.
 
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{fmt::Display, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Limited};
@@ -12,16 +12,20 @@ use hyper_util::rt::TokioIo;
 use rustls::{ClientConfig, RootCertStore, crypto::ring, pki_types::ServerName};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
+    net::{TcpStream, lookup_host},
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
 
-use super::FetchError;
+use super::{FetchError, proxy::Proxy};
 
 pub(super) const USER_AGENT: &str = "WAFio/1.0 (security-data-fetcher)";
 /// The requests one address may lead to, its redirects included.
 const MAX_REQUESTS: usize = 10;
+/// How long one address of a host may take to connect, so that one that drops packets leaves time for the next.
+const CONNECT: Duration = Duration::from_secs(5);
+/// The same for the question whether a file is there, which has less time in all.
+const PROBE_CONNECT: Duration = Duration::from_secs(2);
 
 /// What one request may cost.
 #[derive(Clone, Copy)]
@@ -44,6 +48,7 @@ impl Limits {
 pub(super) struct Client {
     roots: Arc<RootCertStore>,
     limits: Limits,
+    proxy: Option<Proxy>,
 }
 
 impl Client {
@@ -58,7 +63,14 @@ impl Client {
         Self {
             roots: Arc::new(roots),
             limits,
+            proxy: None,
         }
+    }
+
+    /// Sends HTTPS requests through `url`, except to the hosts `no_proxy` names.
+    pub fn proxied(mut self, url: Option<&str>, no_proxy: Option<&str>) -> Self {
+        self.proxy = Proxy::new(url, no_proxy);
+        self
     }
 
     pub async fn head(&self, url: &str) -> Result<StatusCode, FetchError> {
@@ -116,7 +128,19 @@ impl Client {
         let port = authority
             .port_u16()
             .unwrap_or(if secure { 443 } else { 80 });
-        let tcp = TcpStream::connect((host, port)).await.map_err(text)?;
+        let wait = match *method == Method::HEAD {
+            true => PROBE_CONNECT,
+            false => CONNECT,
+        };
+        let proxy = self.proxy.as_ref();
+        let tcp = match proxy.filter(|proxy| secure && !proxy.bypasses(host, port)) {
+            Some(proxy) => {
+                proxy
+                    .tunnel(&format!("{}:{port}", authority.host()), wait)
+                    .await?
+            }
+            None => dial(host, port, wait).await?,
+        };
         let request = Request::builder()
             .method(method)
             .uri(url.path_and_query().map_or("/", |path| path.as_str()))
@@ -156,8 +180,29 @@ pub(super) fn failed(url: &str, reason: impl Display) -> FetchError {
     }
 }
 
-fn text(error: impl Display) -> String {
+pub(super) fn text(error: impl Display) -> String {
     error.to_string()
+}
+
+/// Connects to the first address of `host` that takes the connection.
+pub(super) async fn dial(host: &str, port: u16, wait: Duration) -> Result<TcpStream, String> {
+    let addresses = lookup_host((host, port)).await.map_err(text)?;
+    connect(addresses, wait).await.map_err(text)
+}
+
+pub(super) async fn connect(
+    addresses: impl Iterator<Item = SocketAddr>,
+    wait: Duration,
+) -> io::Result<TcpStream> {
+    let mut failed = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for address in addresses {
+        match timeout(wait, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => failed = error,
+            Err(_) => failed = io::ErrorKind::TimedOut.into(),
+        }
+    }
+    Err(failed)
 }
 
 async fn send<S>(stream: S, request: Request<Empty<Bytes>>) -> Result<Response<Incoming>, String>
