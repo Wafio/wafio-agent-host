@@ -132,9 +132,11 @@ struct trace_enforce_rule {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 struct trace_priority_rule {
-    __u32 enabled;               /* 0=off, 1=on                           */
+    __u32 enabled;               /* 0=off, 1=on, TRACE_PRIO_RULE_FULL     */
     __u32 min_severity;          /* candidate if severity >= this         */
 };
+/* On, also for the calls that only a policy with full coverage matches. */
+#define TRACE_PRIO_RULE_FULL 2
 
 /* trace_priority_ctl[0], written by the agent. Nothing is routed to the
  * priority ring until attached is set: an agent that does not read the ring
@@ -316,8 +318,8 @@ struct wafio_event {
 /* args holds a directory read during the syscall (trace_record_dir): the names
  * of its path, leaf first, one per TRACE_DIR_NAME bytes, empty at a mount point.
  * A rename uses the slots from TRACE_DIR_RENAME on, for the new dirfd, and keeps
- * its new name before them. fchmod and fchown, whose filename is empty: the path of
- * the file itself. */
+ * its new name before them; an exec keeps its arguments there. fchmod and fchown,
+ * whose filename is empty: the path of the file itself. */
 #define TRACE_EVT_DIR             (1u << 13)
 #define TRACE_DIR_NAME   64
 #define TRACE_DIR_SLOTS  16
@@ -325,8 +327,8 @@ struct wafio_event {
 /* rename events: the new path did not fit args. */
 #define TRACE_EVT_ARGS_CUT        (1u << 14)
 /* Bits 24-31: the call, when it is not one of those the event type stood for
- * before (0). Such an event is recorded and correlated for alerts; no policy
- * matches it. */
+ * before (0). Such an event is recorded and correlated for alerts; only a policy
+ * with full coverage matches it. */
 #define TRACE_EVT_CALL_SHIFT 24
 #define TRACE_CALL_SETREUID     1
 #define TRACE_CALL_SETRESUID    2

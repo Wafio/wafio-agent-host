@@ -808,6 +808,14 @@ static __always_inline struct trace_priority_ctl *trace_prio_ctl(void)
     return bpf_map_lookup_elem(&trace_priority_ctl, &zero);
 }
 
+/* The calls that no Kill policy kills for: ordinary programs make them, and tkill
+ * names a thread that can be the caller's own (alertOnlyCalls in the agent). */
+static __always_inline int trace_call_alert_only(__u32 call)
+{
+    return call == TRACE_CALL_DUP2 || call == TRACE_CALL_MMAP ||
+           call == TRACE_CALL_TKILL || call == TRACE_CALL_ABI32;
+}
+
 /* An event is a kill candidate when the kernel already killed for it
  * (keep that record), or when an enabled userspace Kill policy could select
  * its type at its severity (trace_priority_rules, written by the agent).
@@ -819,11 +827,11 @@ static __always_inline int trace_is_kill_candidate(const struct wafio_event *evt
         return 0;
     if (evt->action == TRACE_ACTION_KILL)
         return 1;
-    if (evt->proc_flags >> TRACE_EVT_CALL_SHIFT)
-        return 0; /* no policy covers it (enforce_check) */
-    __u32 type = evt->event_type;
+    __u32 type = evt->event_type, call = evt->proc_flags >> TRACE_EVT_CALL_SHIFT;
     struct trace_priority_rule *rule = bpf_map_lookup_elem(&trace_priority_rules, &type);
-    return rule && rule->enabled && evt->severity >= rule->min_severity;
+    if (!rule || !rule->enabled || evt->severity < rule->min_severity)
+        return 0;
+    return !call || (rule->enabled == TRACE_PRIO_RULE_FULL && !trace_call_alert_only(call));
 }
 
 /* One FNV-1a 64 step over a path byte, ASCII lowercased (MatchFilename
@@ -1259,17 +1267,23 @@ trace_read_path(struct wafio_event *evt, __u32 dirfd, const char *fn)
         trace_record_dir(dirfd, 0);
 }
 
-/* The path of an exec, after its arguments: the end of a long one takes the last
- * three of them. A relative one gets no directory, args holds the arguments. */
-static __always_inline void trace_read_exec_path(struct wafio_event *evt, const char *fn)
+/* The path of an exec, after its arguments. The end of a long one takes the last
+ * three of them, the directory of a relative one the last four if none is there. */
+static __always_inline void
+trace_read_exec_path(struct wafio_event *evt, __u32 dirfd, const char *fn)
 {
     long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    char *rest = evt->args + TRACE_DIR_RENAME * TRACE_DIR_NAME;
     if (n < 0)
         evt->proc_flags |= TRACE_EVT_PATH_LATE;
     else if (n >= TRACE_FILENAME_LEN) {
         evt->proc_flags |= TRACE_EVT_PATH_CUT;
         trace_path_tail((__u64)fn);
-    }
+    } else if (n > 1 && evt->filename[0] != '/' &&
+               !(evt->proc_flags & TRACE_EVT_ARGS_UNREADABLE) && !rest[0] &&
+               !rest[TRACE_ARG_CHUNK] && !rest[2 * TRACE_ARG_CHUNK] && !rest[3 * TRACE_ARG_CHUNK] &&
+               !trace_record_dir(dirfd, TRACE_DIR_RENAME))
+        __builtin_memset(rest, 0, 4 * TRACE_ARG_CHUNK); /* a part of a directory is none */
 }
 
 /* A name that is no path of a file event: a device, a mount point, a memfd. */
@@ -1689,7 +1703,7 @@ static __always_inline int sys_enter_execve_args(const __u64 *a)
     const char * const *argv = (const char * const *)a[1];
     if (argv)
         read_argv_into(evt, argv);
-    trace_read_exec_path(evt, fn);
+    trace_read_exec_path(evt, TRACE_AT_FDCWD, fn);
 
     /* Bump severity for suspicious executables */
     if (evt->uid == 0)
@@ -1733,7 +1747,7 @@ static __always_inline int sys_enter_execveat_args(const __u64 *a)
     const char * const *argv = (const char * const *)a[2];
     if (argv)
         read_argv_into(evt, argv);
-    trace_read_exec_path(evt, fn);
+    trace_read_exec_path(evt, evt->detail, fn);
 
     bump_stat(TRACE_EVENT_EXECVEAT);
     return trace_path_submit(evt, fn, argv);

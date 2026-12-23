@@ -211,30 +211,43 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
-### Matches for full coverage
+### Coverage of a policy
 
-A policy matches `match_filename` against the path the event carries. The agent
-can also read an event in other ways, for a policy that chooses full coverage.
-No control plane sends that choice yet, so a policy matches as it did before and
-records nothing for these:
+A policy has a coverage (`enforcement_coverage`), whatever its action. With
+`standard` it matches the calls in the first column of the table in
+[What the trace records](#what-the-trace-records), and `match_filename` against the
+path the event carries. A policy without the field, or with a value the agent does
+not know, is `standard`. With `full` it matches the same action done another way as
+well:
 
-- the new name of a rename;
-- a path whose directory is not known: a relative path of a process that has
-  exited, a chown by relative name, or a path below `/proc/self/cwd` or
-  `/proc/self/fd`;
+- the calls in the second column of that table;
+- both names of a rename or a link, and the name of a symlink;
+- a path of 256 to 510 bytes to its end;
+- a path below `/proc/self/root`, read without that prefix;
+- a chown by a path that starts from a directory descriptor;
+- a program started as `./program`, below the directory it was started from.
+
+A Kill policy kills for these. For what follows it only records an alert, and the
+log entry says so:
+
+- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
+  32-bit system call: ordinary programs make them;
+- `tkill`, which names a thread that can be the caller's own;
+- a path whose directory is not known: a relative path of a process that has exited,
+  or a path below `/proc/self/cwd` or `/proc/self/fd`;
 - the file name of a path written with `..`, which may step back over a symlink
   (the path cleaned as text is matched as any other);
-- a path below `/proc/self/root`, read without that prefix;
-- a relative exec path, joined to the directory of the process when the file
-  there is the program that runs. Otherwise (a script, or a process that has
-  exited or moved) only its file name is known, so `./payload` run from any
-  directory can match a policy that names `/usr/bin/payload`;
+- a relative program path without a recorded directory, because the directory is
+  very deep or the program has more than four arguments. It is joined to the
+  directory of the process when the file there is the program that runs. Otherwise
+  only its file name is known, so `./payload` run from any directory can match a
+  policy that names `/usr/bin/payload`;
+- the text of a symlink;
 - a path or address the kernel could not read from the process.
 
-With full coverage a match found only this way records an alert, also for a Kill
-policy, which does not kill on it. A relative exec path stays as the process
-wrote it in the event, which also carries the directory of the process, read
-after the exec. Kill policies and correlation chains see the path as written.
+A relative exec path stays as the process wrote it in the event, which also carries
+the directory. Correlation chains and what BPF-LSM denies are the same for both
+coverages.
 
 ### Correlation chains that kill
 
@@ -520,15 +533,15 @@ A container can have a user namespace of its own (LXC, rootless Podman, Docker w
 `userns-remap`). Its root is an ordinary user of the host, so what the calls of the
 second column do there to an owner, a mode or an ID has severity low.
 
-Enforcement policies, whatever their action, and kill chains match the calls in the
-first column. The events of the second column are recorded and go to the detection
-rules. BPF-LSM denial works on the operation itself, whichever call asks for it (see
+Kill chains and enforcement policies with standard coverage match the calls in the
+first column. The events of the second column are recorded, go to the detection rules
+and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial works on the operation itself, whichever call asks for it (see
 "Kill with BPF-LSM").
 
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
-for a rename), else the agent asks `/proc` when it reads the event. Symbolic links
+for a rename and for a program), else the agent asks `/proc` when it reads the event. Symbolic links
 in a path stay as they are. The event says how sure its values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
@@ -541,7 +554,7 @@ in a path stay as they are. The event says how sure its values are:
 - `path_unresolved`: the directory of the path, or the file behind a descriptor, had
   no name any more when the agent looked.
 
-The marks do not change what a policy matches.
+The marks do not change what a policy with standard coverage matches.
 
 While one of the two trace rings is 6/8 full, one user in one cgroup gets 1,024
 events a second of what would otherwise always be kept, so one busy or hostile

@@ -17,9 +17,10 @@ func evalCoverage(t *testing.T, full bool, p EnforcementPolicy, evt TraceEvent) 
 	t.Helper()
 	pe := NewPolicyEngine()
 	p.Enabled = true
-	if id := addPolicy(t, pe, p).ID; full {
-		pe.fullCoverage = map[uint32]bool{id: true}
+	if full {
+		p.EnforcementCoverage = "full"
 	}
+	addPolicy(t, pe, p)
 	action, _ := pe.Evaluate(evt)
 	log := pe.GetEnforcementLog(1)
 	if len(log) == 0 {
@@ -32,8 +33,13 @@ func TestRenameDestinationMatches(t *testing.T) {
 	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/tmp/x", Args: "/etc/ld.so.preload"}
 	kill := EnforcementPolicy{Name: "p", Action: "kill", MatchFilename: "ld.so.preload"}
 
-	if action, note := evalOne(t, kill, evt); action != ActionAlert || note == "" {
-		t.Errorf("kill policy on a destination: action=%d note=%q, want an alert that says why", action, note)
+	if action, note := evalOne(t, kill, evt); action != ActionKill || note != "" {
+		t.Errorf("kill policy on a destination: action=%d note=%q, want the kill", action, note)
+	}
+	unknown := evt
+	unknown.Args, unknown.PathUnresolved = "ld.so.preload", true
+	if action, note := evalOne(t, kill, unknown); action != ActionAlert || note == "" {
+		t.Errorf("destination in an unknown directory: action=%d note=%q, want an alert that says why", action, note)
 	}
 	alert := kill
 	alert.Action = "alert"
@@ -68,10 +74,15 @@ func TestUncertainPathAlertsOnly(t *testing.T) {
 
 	high := kill
 	high.MinSeverity = "high"
-	for _, name := range []string{"/proc/self/root/etc/shadow", "/proc/77/root/etc/shadow", "/proc/self/cwd/shadow", "/proc/thread-self/fd/3/shadow"} {
+	for name, want := range map[string]uint32{
+		"/proc/self/root/etc/shadow":    ActionKill,
+		"/proc/77/root/etc/shadow":      ActionKill,
+		"/proc/self/cwd/shadow":         ActionAlert,
+		"/proc/thread-self/fd/3/shadow": ActionAlert,
+	} {
 		open := TraceEvent{EventType: TraceOpen, EventName: "openat", PID: 77, Filename: name}
-		if action, _ := evalOne(t, high, open); action != ActionAlert {
-			t.Errorf("%s: action=%d, want alert", name, action)
+		if action, _ := evalOne(t, high, open); action != want {
+			t.Errorf("%s: action=%d, want %d", name, action, want)
 		}
 	}
 	other := TraceEvent{EventType: TraceOpen, EventName: "openat", PID: 77, Filename: "/proc/78/root/etc/shadow", Severity: SevHigh}
@@ -110,13 +121,12 @@ func TestDotDotAlsoAlertsOnTheName(t *testing.T) {
 // A match that was not held back wins over one that was, whatever the IDs.
 func TestHeldMatchLosesTheTie(t *testing.T) {
 	pe := NewPolicyEngine()
-	held := addPolicy(t, pe, EnforcementPolicy{Name: "k", Enabled: true, Action: "kill", MatchFilename: "/srv/evil/"})
-	plain := addPolicy(t, pe, EnforcementPolicy{Name: "a", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/x"})
+	held := addPolicy(t, pe, EnforcementPolicy{Name: "k", Enabled: true, Action: "kill", MatchFilename: "/srv/evil/", EnforcementCoverage: "full"})
+	plain := addPolicy(t, pe, EnforcementPolicy{Name: "a", Enabled: true, Action: "alert", MatchFilename: "/var/x"})
 	if held.ID >= plain.ID {
 		t.Fatal("the held policy must have the lower ID")
 	}
-	pe.fullCoverage = map[uint32]bool{held.ID: true, plain.ID: true}
-	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/var/x", Args: "/srv/evil/x"}
+	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/var/x", Args: "evil/x", PathUnresolved: true}
 	for range 50 {
 		if action, id := pe.Evaluate(evt); action != ActionAlert || id != plain.ID {
 			t.Fatalf("action=%d policy %d won, want the alert of policy %d", action, id, plain.ID)
@@ -129,8 +139,7 @@ func TestHeldMatchLosesTheTie(t *testing.T) {
 func TestStandardPolicyBesideAFullOne(t *testing.T) {
 	pe := NewPolicyEngine()
 	standard := addPolicy(t, pe, EnforcementPolicy{Name: "s", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/x"})
-	full := addPolicy(t, pe, EnforcementPolicy{Name: "f", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/"})
-	pe.fullCoverage = map[uint32]bool{full.ID: true}
+	full := addPolicy(t, pe, EnforcementPolicy{Name: "f", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/", EnforcementCoverage: "full"})
 	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/var/x", Args: "/srv/evil/x"}
 	if action, id := pe.Evaluate(evt); action != ActionAlert || id != full.ID {
 		t.Fatalf("action=%d policy %d won, want the alert of policy %d", action, id, full.ID)
@@ -232,17 +241,18 @@ func TestAddedFormsNeedFullCoverage(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, term, severity string
+		kills                bool
 		evt                  TraceEvent
 	}{
-		{"rename onto a watched path", "/etc/ld.so.preload", "",
+		{"rename onto a watched path", "/etc/ld.so.preload", "", true,
 			TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/tmp/x", Args: "/etc/ld.so.preload"}},
-		{"program under a watched directory", fakeCWD + "/", "",
+		{"program under a watched directory", fakeCWD + "/", "", false,
 			rawEvent(4242, TraceExecve, "./payload", "").ToTraceEvent(0)},
-		{"procfs working directory", "/etc/shadow", "", open("/proc/self/cwd/shadow", false)},
-		{"procfs root, raised severity", "/etc/shadow", "high", open("/proc/self/root/etc/shadow", false)},
-		{"name after ..", "/etc/shadow", "", rawEvent(4242, TraceOpen, "/tmp/d/../shadow", "").ToTraceEvent(0)},
-		{"unknown directory", "/etc/shadow", "", open("shadow", true)},
-		{"unreadable argument", "/etc/shadow", "",
+		{"procfs working directory", "/etc/shadow", "", false, open("/proc/self/cwd/shadow", false)},
+		{"procfs root, raised severity", "/etc/shadow", "high", true, open("/proc/self/root/etc/shadow", false)},
+		{"name after ..", "/etc/shadow", "", false, rawEvent(4242, TraceOpen, "/tmp/d/../shadow", "").ToTraceEvent(0)},
+		{"unknown directory", "/etc/shadow", "", false, open("shadow", true)},
+		{"unreadable argument", "/etc/shadow", "", false,
 			(&RawTraceEvent{PID: 7, EventType: TraceUnlink, ProcFlags: traceEvtArgsUnreadable}).ToTraceEvent(0)},
 	} {
 		for _, action := range []string{"kill", "alert", "simulate"} {
@@ -250,7 +260,7 @@ func TestAddedFormsNeedFullCoverage(t *testing.T) {
 			if got, _ := evalCoverage(t, false, p, tc.evt); got != ActionMonitor {
 				t.Errorf("%s, %s, standard coverage: action=%d, want none", tc.name, action, got)
 			}
-			if got, _ := evalCoverage(t, true, p, tc.evt); got == ActionMonitor || got == ActionKill {
+			if got, _ := evalCoverage(t, true, p, tc.evt); got == ActionMonitor || (got == ActionKill) != (tc.kills && action == "kill") {
 				t.Errorf("%s, %s, full coverage: action=%d", tc.name, action, got)
 			}
 		}

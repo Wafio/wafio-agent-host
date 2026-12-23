@@ -14,8 +14,9 @@ import (
 //     longPath puts it together.
 //   - traceEvtDir (TRACE_EVT_DIR): Args holds the directory a relative path
 //     starts from, read during the syscall. A rename keeps its new path in Args
-//     too, and the directory of the new dirfd from traceDirRename on. With an
-//     empty Filename (fchmod, fchown) it is the path of the file itself.
+//     too, and the directory of the new dirfd from traceDirRename on; an exec keeps
+//     its arguments before that slot. With an empty Filename (fchmod, fchown) it is
+//     the path of the file itself.
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
@@ -34,8 +35,11 @@ const (
 
 // TRACE_CALL_* values the agent treats in a way of their own.
 const (
+	traceCallDup2    uint32 = 5
+	traceCallMmap    uint32 = 6
 	traceCallFchown  uint32 = 11
 	traceCallFchmod  uint32 = 12
+	traceCallTkill   uint32 = 14
 	traceCallLink    uint32 = 19
 	traceCallSymlink uint32 = 20
 	traceCallPidfd   uint32 = 16
@@ -44,9 +48,9 @@ const (
 
 // traceCallNames names the TRACE_CALL_* values.
 var traceCallNames = map[uint32]string{
-	1: "setreuid", 2: "setresuid", 3: "setregid", 4: "setresgid", 5: "dup2", 6: "mmap",
+	1: "setreuid", 2: "setresuid", 3: "setregid", 4: "setresgid", traceCallDup2: "dup2", traceCallMmap: "mmap",
 	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
-	13: "tgkill", 14: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
+	13: "tgkill", traceCallTkill: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
 	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call",
 }
@@ -60,7 +64,7 @@ func (r *RawTraceEvent) recordedDir() string {
 		return ""
 	}
 	slots := r.Args[:]
-	if r.EventType == TraceRename {
+	if r.EventType == TraceRename || isExecEventType(r.EventType) {
 		slots = slots[traceDirRename*traceDirName:]
 	}
 	var names []string
@@ -108,8 +112,10 @@ func decodeMarkedArgs(r *RawTraceEvent, te *TraceEvent) {
 		case traceCallFchown:
 			te.Filename, te.PathUnresolved = r.descriptorPath(r.Aux)
 		}
-	case cut && (r.EventType == TraceExecve || r.EventType == TraceExecveat):
+	case cut && isExecEventType(r.EventType):
 		te.Args = argsString(r.Args[:traceTailOff])
+	case r.ProcFlags&traceEvtDir != 0 && isExecEventType(r.EventType):
+		te.Args = argsString(r.Args[:traceDirRename*traceDirName])
 	case r.EventType == TraceMprotect:
 		addr, length := binary.LittleEndian.Uint64(r.Args[:]), binary.LittleEndian.Uint64(r.Args[8:])
 		te.Args = fmt.Sprintf("%d bytes at %#x", length, addr)
@@ -205,15 +211,20 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 	}
 }
 
+// eventMarks is proc_flags of a ring record, 0 in one of an older object.
+func eventMarks(sample []byte) uint32 {
+	if len(sample) < TraceEventSizeWithIdentity {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(sample[TraceEventSize:])
+}
+
 // policyView is the event of a ring record as stored policies and kill chains see
 // it, nil when they do not see it. A policy matches what it matched when it was
 // written: not a call its event type did not stand for then, and a path as it read
 // then. A policy with full coverage gets the event itself (PolicyEngine.evaluate).
 func policyView(sample []byte, evt *TraceEvent) *TraceEvent {
-	if len(sample) < TraceEventSizeWithIdentity {
-		return evt
-	}
-	flags := binary.LittleEndian.Uint32(sample[TraceEventSize:])
+	flags := eventMarks(sample)
 	if flags>>traceEvtCallShift != 0 {
 		return nil
 	}

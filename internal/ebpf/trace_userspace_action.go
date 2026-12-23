@@ -17,13 +17,13 @@ type userspaceActionEffects struct {
 // kernel did not already kill and, when their verdict outranks the event's
 // action, records it on evt and runs its effect: Kill goes to the signal
 // path; Simulate only logs that the process would have been killed: it
-// never reaches the signal path. standard is evt as policyView gives it. Returns
-// whether a userspace verdict was applied.
-func applyUserspacePolicy(evt, standard *TraceEvent, pe *PolicyEngine, fx userspaceActionEffects) bool {
+// never reaches the signal path. standard is evt as policyView gives it, marks the
+// proc_flags of its ring record. Returns whether a userspace verdict was applied.
+func applyUserspacePolicy(evt, standard *TraceEvent, marks uint32, pe *PolicyEngine, fx userspaceActionEffects) bool {
 	if evt.Action == ActionKill {
 		return false // enforced in the kernel already
 	}
-	action, policyID := pe.evaluate(*evt, standard)
+	action, policyID := pe.evaluate(evt, standard, marks)
 	if ActionPriority(action) <= ActionPriority(evt.Action) {
 		return false
 	}

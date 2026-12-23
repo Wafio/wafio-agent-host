@@ -65,7 +65,9 @@ func killCandidateRoutes(policies map[uint32]*EnforcementPolicy) map[uint32]uint
 // final-component names (killCandidateOpenNames); plus the openat path
 // components it must not shed for ring headroom (shedKeepNames).
 type killRoutes struct {
-	Types     map[uint32]uint32
+	Types map[uint32]uint32
+	// FullTypes: the types that a Kill policy with full coverage selects.
+	FullTypes map[uint32]uint32
 	OpenNames map[string]uint8
 	KeepNames map[string]uint8
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
@@ -74,11 +76,14 @@ type killRoutes struct {
 	Accept bool
 }
 
+// traceRuleFull (TRACE_PRIO_RULE_FULL) is the enabled value of a type in FullTypes.
+const traceRuleFull uint32 = 2
+
 // acceptNeeded reports whether a policy can match the events of accept(): they are
 // INFO, and only a policy with full coverage sees them.
-func acceptNeeded(policies map[uint32]*EnforcementPolicy, fullCoverage map[uint32]bool) bool {
-	for id, p := range policies {
-		if fullCoverage[id] && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
+func acceptNeeded(policies map[uint32]*EnforcementPolicy) bool {
+	for _, p := range policies {
+		if fullCoverage(p) && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
 			(len(p.EventTypes) == 0 || slices.ContainsFunc(p.EventTypes, func(n string) bool {
 				return strings.EqualFold(n, TraceEventTypes[TraceAccept].Name)
 			})) {
@@ -202,12 +207,15 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 	if pe.killRouting == nil {
 		return
 	}
+	full := maps.Clone(pe.policies)
+	maps.DeleteFunc(full, func(_ uint32, p *EnforcementPolicy) bool { return !fullCoverage(p) })
 	pe.killRouting(killRoutes{
 		Types:     killCandidateRoutes(pe.policies),
+		FullTypes: killCandidateRoutes(full),
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
-		Accept:    acceptNeeded(pe.policies, pe.fullCoverage),
+		Accept:    acceptNeeded(pe.policies),
 	})
 }
 

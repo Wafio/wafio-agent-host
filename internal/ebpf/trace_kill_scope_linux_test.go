@@ -43,7 +43,7 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 	}{
 		{"setuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 0, 0, ""), true},
 		{"setresuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 2<<traceEvtCallShift, 0, ""), false},
-		{"mmap for a policy on every event", "", "", ringRecord(TraceMprotect, SevLow, 6<<traceEvtCallShift, 0, ""), false},
+		{"pkey_mprotect for a policy on every event", "", "", ringRecord(TraceMprotect, SevLow, 7<<traceEvtCallShift, 0, ""), false},
 		{"chown below a descriptor", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), false},
 		{"chown matched by its name", "chown", "passwd", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), true},
 		{"chown of an absolute path", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, atFDCWDDetail, "/etc/passwd"), true},
@@ -61,8 +61,10 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 				if tc.event != "" {
 					p.EventTypes = []string{tc.event}
 				}
+				if full {
+					p.EnforcementCoverage = "full"
+				}
 				p = *addPolicy(t, tm.policyEngine, p)
-				tm.policyEngine.fullCoverage = map[uint32]bool{p.ID: full}
 				copy(tc.record[80:96], "a") // comm
 				evt, err := decodeTraceRecord(tc.record, 0, "t")
 				if err != nil {
@@ -89,6 +91,73 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 					t.Errorf("action %d of policy %d, effects %+v, log %+v", evt.Action, evt.PolicyID, got, log)
 				}
 			})
+		}
+	}
+}
+
+// With full coverage a Kill policy kills for a call and a path that are certain, and
+// only alerts for the rest. A policy that does not say how far it reaches, as an older
+// control plane sends it, does neither.
+func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
+	fakeProcCWD(t, 4242, nil)
+	prev := procExeFn
+	procExeFn = func(uint32) (string, error) { return "/usr/bin/bash", nil }
+	t.Cleanup(func() { procExeFn = prev })
+	with := func(record []byte, off int, s string) []byte {
+		copy(record[352+off:], s)
+		return record
+	}
+	call := func(eventType, n uint32) []byte { return ringRecord(eventType, SevHigh, n<<traceEvtCallShift, 0, "") }
+	link := func(n, marks uint32, old, name string) []byte {
+		return with(ringRecord(TraceRename, SevHigh, n<<traceEvtCallShift|marks, atFDCWDDetail, old), 0, name)
+	}
+	exec := func(dir, name string) []byte {
+		return with(with(ringRecord(TraceExecve, SevInfo, traceEvtDir, 0, name), 0, "-v"), traceDirRename*traceDirName, dir)
+	}
+	for _, tc := range []struct {
+		name, event, file string
+		record            []byte
+		want              uint32
+	}{
+		{"setresuid", "setuid", "", call(TraceSetuid, 2), ActionKill},
+		{"pkey_mprotect", "mprotect", "", call(TraceMprotect, 7), ActionKill},
+		{"tgkill", "kill", "", call(TraceKill, 13), ActionKill},
+		{"mmap", "mprotect", "", call(TraceMprotect, traceCallMmap), ActionAlert},
+		{"dup2", "dup3", "", call(TraceDup, traceCallDup2), ActionAlert},
+		{"tkill", "kill", "", call(TraceKill, traceCallTkill), ActionAlert},
+		{"32-bit call", "prctl", "", call(TracePrctl, traceCallABI32), ActionAlert},
+		{"rename onto a watched path", "rename", "/etc/", link(0, 0, "/tmp/x", "/etc/passwd"), ActionKill},
+		{"cut name of a rename", "rename", "/etc/", link(0, traceEvtArgsCut, "/tmp/x", "/etc/passwd"), ActionAlert},
+		{"link of a watched file", "rename", "/etc/", link(traceCallLink, 0, "/etc/passwd", "/tmp/x"), ActionKill},
+		{"link in a watched directory", "rename", "/etc/", link(traceCallLink, 0, "/tmp/x", "/etc/passwd"), ActionKill},
+		{"link written with ..", "rename", "/etc/", link(traceCallLink, 0, "/tmp/x", "/tmp/d/../../etc/passwd"), ActionAlert},
+		{"symlink in a watched directory", "rename", "/etc/", link(traceCallSymlink, 0, "/tmp/x", "/etc/x"), ActionKill},
+		{"symlink to a watched file", "rename", "/etc/", link(traceCallSymlink, 0, "/etc/passwd", "/tmp/x"), ActionAlert},
+		{"program in the recorded directory", "execve", "/srv/evil/", exec("evil", "./run"), ActionMonitor},
+		{"program in a recorded directory of one name", "execve", "/evil/", exec("evil", "./run"), ActionKill},
+		{"program above the recorded directory", "execve", "/evil/", exec("evil", "a/../run"), ActionAlert},
+		{"program of that name elsewhere", "execve", "/usr/bin/run", exec("evil", "./run"), ActionMonitor},
+	} {
+		for _, coverage := range []string{"full", "", "standard", "later"} {
+			tm := &TraceManager{policyEngine: NewPolicyEngine()}
+			addPolicy(t, tm.policyEngine, EnforcementPolicy{Name: tc.name, Enabled: true, Action: "kill", KillAcknowledged: true,
+				EventTypes: []string{tc.event}, MatchFilename: tc.file, EnforcementCoverage: coverage})
+			evt, err := decodeTraceRecord(tc.record, 0, "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got recordedEffects
+			tm.applyStored(tc.record, &evt, got.effects())
+			want := uint32(ActionMonitor)
+			if coverage == "full" {
+				want = tc.want
+			}
+			if evt.Action != want || len(got.kills) == 1 != (want == ActionKill) {
+				t.Errorf("%s, coverage %q: action %d, want %d (%s)", tc.name, coverage, evt.Action, want, evt.Description)
+			}
+			if evt.EventName == "execve" && (evt.Args != "-v" || evt.Cwd != "/evil") {
+				t.Errorf("%s: args %q cwd %q", tc.name, evt.Args, evt.Cwd)
+			}
 		}
 	}
 }

@@ -144,6 +144,28 @@ func TestKillCandidateRoutingFollowsPolicies(t *testing.T) {
 	}
 }
 
+// An update that does not carry the coverage keeps it, and the kernel learns which
+// types a Kill policy with full coverage selects.
+func TestUpdateKeepsTheCoverage(t *testing.T) {
+	pe := NewPolicyEngine()
+	var last killRoutes
+	pe.SetKillCandidateRouting(func(r killRoutes) { last = r })
+	p := addPolicy(t, pe, EnforcementPolicy{Name: "p", Enabled: true, Action: "kill", EventTypes: []string{"setuid"}, MatchComm: "implant", EnforcementCoverage: "full"})
+	addPolicy(t, pe, EnforcementPolicy{Name: "q", Enabled: true, Action: "kill", EventTypes: []string{"ptrace"}, MatchComm: "implant"})
+	for _, step := range []struct{ sent, want string }{{"", "full"}, {"standard", "standard"}, {"", "standard"}} {
+		update := *p
+		update.EnforcementCoverage = step.sent
+		got, err := pe.UpdatePolicy(p.ID, update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, full := last.FullTypes[TraceSetuid]
+		if got.EnforcementCoverage != step.want || full != (step.want == "full") || len(last.Types) != 2 {
+			t.Errorf("update with %q: coverage %q, routes %v %v", step.sent, got.EnforcementCoverage, last.Types, last.FullTypes)
+		}
+	}
+}
+
 // The accept probe is needed by an enabled policy with full coverage that matches INFO
 // events of that type, and by no other.
 func TestAcceptNeeded(t *testing.T) {
@@ -160,7 +182,10 @@ func TestAcceptNeeded(t *testing.T) {
 		"disabled":        {EnforcementPolicy{}, true, false},
 		"as stored":       {EnforcementPolicy{Enabled: true}, false, false},
 	} {
-		if got := acceptNeeded(map[uint32]*EnforcementPolicy{1: &tc.policy}, map[uint32]bool{1: tc.full}); got != tc.want {
+		if tc.full {
+			tc.policy.EnforcementCoverage = "full"
+		}
+		if got := acceptNeeded(map[uint32]*EnforcementPolicy{1: &tc.policy}); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
 	}

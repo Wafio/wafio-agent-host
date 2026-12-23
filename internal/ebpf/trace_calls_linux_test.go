@@ -540,20 +540,18 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 		return slices.Contains(st.ProbeNames, "inet_csk_accept")
 	}
 	policy := EnforcementPolicy{ID: 7, Name: "accept", Enabled: true, Action: "alert", EventTypes: []string{TraceEventTypes[TraceAccept].Name}}
+	full := policy
+	full.EnforcementCoverage = "full"
 	for _, step := range []struct {
 		name     string
-		full     bool
 		policies []EnforcementPolicy
 		want     int
 	}{
-		{"no policy", false, nil, 0},
-		{"a policy that sees accept4 alone", false, []EnforcementPolicy{policy}, 0},
-		{"a policy with full coverage", true, []EnforcementPolicy{policy}, 1},
-		{"no policy again", true, nil, 0},
+		{"no policy", nil, 0},
+		{"a policy that sees accept4 alone", []EnforcementPolicy{policy}, 0},
+		{"a policy with full coverage", []EnforcementPolicy{full}, 1},
+		{"no policy again", nil, 0},
 	} {
-		tm.policyEngine.mu.Lock()
-		tm.policyEngine.fullCoverage = map[uint32]bool{policy.ID: step.full}
-		tm.policyEngine.mu.Unlock()
 		if err := tm.ReplacePolicies(step.policies); err != nil {
 			t.Fatal(err)
 		}
@@ -695,6 +693,77 @@ func TestKernelTraceExecOnUntouchedPages(t *testing.T) {
 		return
 	}
 	t.Error("no exec event with a late path")
+}
+
+// An exec by a relative path carries the directory it starts from, beside its arguments
+// as long as they leave room for it.
+func TestKernelTraceExecDirectory(t *testing.T) {
+	_, events := attachedTrace(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(dir, "1/2/3/4/5/6/7/8/9")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirfd, err := unix.Open(filepath.Join(dir, "1"), unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+	for _, tc := range []struct {
+		name, cwd, path string
+		dirfd           int
+		args            []string
+		want            string
+	}{
+		{"working directory", dir, "./none", unix.AT_FDCWD, []string{"a", "b", "c", "d"}, dir},
+		{"no arguments", dir, "none", unix.AT_FDCWD, nil, dir},
+		{"directory descriptor", dir, "none", dirfd, []string{"a"}, filepath.Join(dir, "1")},
+		{"absolute path", dir, "/none", unix.AT_FDCWD, []string{"a"}, ""},
+		{"fifth argument", dir, "./none", unix.AT_FDCWD, []string{"a", "b", "c", "d", "e"}, ""},
+		{"last argument after empty ones", dir, "./none", unix.AT_FDCWD, []string{"a", "", "", "", "", "", "", "h"}, ""},
+		{"deep directory", deep, "./none", unix.AT_FDCWD, []string{"a"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.cwd)
+			path, err := unix.BytePtrFromString(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv, err := syscall.SlicePtrFromStrings(append([]string{"x"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drainEvents(events)
+			trap, at := uintptr(unix.SYS_EXECVE), []uintptr{uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&argv[0])), 0, 0}
+			if tc.dirfd != unix.AT_FDCWD {
+				trap, at = unix.SYS_EXECVEAT, append([]uintptr{uintptr(tc.dirfd)}, at...)
+			}
+			at = append(at, 0)
+			// No such program: the call fails and this process goes on.
+			if _, _, errno := unix.Syscall6(trap, at[0], at[1], at[2], at[3], at[4], 0); errno != unix.ENOENT {
+				t.Fatal(errno)
+			}
+			runtime.KeepAlive(argv)
+			runtime.KeepAlive(path)
+			for _, e := range processEvents(events, os.Getpid()) {
+				if !isExecEventType(e.EventType) {
+					continue
+				}
+				te := e.ToTraceEvent(0)
+				if got := e.recordedDir(); got != tc.want || te.Filename != tc.path {
+					t.Errorf("path %q, directory %q, want %q", te.Filename, got, tc.want)
+				}
+				if want := strings.Join(strings.Fields(strings.Join(tc.args, " ")), " "); te.Args != want {
+					t.Errorf("arguments %q, want %q", te.Args, want)
+				}
+				return
+			}
+			t.Error("no exec event")
+		})
+	}
 }
 
 // TestTraceExecHelper is the child of the tests above: a thread that does not lead

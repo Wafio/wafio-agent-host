@@ -199,14 +199,16 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	te.Cwd = cwd
 }
 
-// noteExecDirectory records the directory a relative exec path starts from, read
-// after the fact like that of a file event. Filename stays as the process wrote
-// it: ranPath confirms the joined path where a policy asks for it.
+// noteExecDirectory records the directory a relative exec path starts from: the one
+// the kernel recorded, else read after the fact like that of a file event. Filename
+// stays as the process wrote it: a policy with full coverage joins the two.
 func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
 	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
 		return
 	}
-	if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
+	if dir := r.recordedDir(); dir != "" {
+		te.Cwd = dir
+	} else if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
 		if dir, ok := dirfdPath(r.PID, r.Detail); ok {
 			te.Cwd = dir
 		}

@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -25,13 +26,8 @@ import (
 //     fired at the process's next traced syscall. Protected processes are
 //     never targeted (trace_protect.go).
 type PolicyEngine struct {
-	mu       sync.RWMutex
-	policies map[uint32]*EnforcementPolicy
-	// fullCoverage names the policies that chose full coverage: only they match
-	// what policyView leaves out and what matchUncertain finds. Nothing sets it yet.
-	// shortcut: a set by ID because the shared policy type has no field for the
-	// choice; read that field once it exists.
-	fullCoverage   map[uint32]bool
+	mu             sync.RWMutex
+	policies       map[uint32]*EnforcementPolicy
 	nextID         uint32
 	enforcementLog []EnforcementLogEntry
 	// logFrom[r] is a position before which the log holds no entry of logRank
@@ -262,6 +258,7 @@ func (pe *PolicyEngine) UpdatePolicy(id uint32, p EnforcementPolicy) (*Enforceme
 		return nil, fmt.Errorf("policy %d not found", id)
 	}
 	DefaultCommMatchMode(&p, existing.MatchCommMode) // an update without a mode keeps it
+	p.EnforcementCoverage = cmp.Or(p.EnforcementCoverage, existing.EnforcementCoverage)
 
 	// Normalize enforcement mode (may auto-downgrade kernel → userspace)
 	normalizeEnforcementMode(&p)
@@ -331,12 +328,13 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 // simulate) and among equal actions the lowest policy ID; an action the kernel
 // already applied stands unless a policy is stronger.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
-	return pe.evaluate(evt, &evt)
+	return pe.evaluate(&evt, &evt, 0)
 }
 
 // evaluate is Evaluate for an event that a policy without full coverage sees as
-// standard, nil when it does not see it (policyView).
-func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action uint32, policyID uint32) {
+// standard, nil when it does not see it (policyView). marks are the proc_flags of
+// the ring record.
+func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 
@@ -344,31 +342,28 @@ func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action u
 	var bestPolicyID uint32
 	var bestHeld bool // the winner is a Kill policy that only alerts here
 	bestPri := ActionPriority(bestAction)
-	var ran string
-	if len(pe.fullCoverage) > 0 {
-		ran = ranPath(evt)
-	}
+	var full *fullReading // built for the first policy with full coverage
 
 	for _, p := range pe.policies {
 		if !p.Enabled || (evt.Action != ActionMonitor && p.ID == evt.PolicyID) {
 			continue
 		}
 
-		seen := standard
-		if pe.fullCoverage[p.ID] {
-			seen = &evt
-		}
-		if seen == nil {
-			continue
-		}
 		pAction := ParseActionName(p.Action)
 		held := false
-		if !pe.matchPolicy(p, *seen) {
+		if standard == nil || !pe.matchPolicy(p, *standard) {
 			// The other readings of an event count for full coverage only.
-			if !pe.fullCoverage[p.ID] || !pe.matchUncertain(p, evt, ran) {
+			if !fullCoverage(p) {
 				continue
 			}
-			if pAction == ActionKill {
+			if full == nil {
+				full = readFully(evt, standard, marks)
+			}
+			matched, certain := pe.matchFull(p, full)
+			if !matched {
+				continue
+			}
+			if pAction == ActionKill && !certain {
 				pAction, held = ActionAlert, true
 			}
 		}
@@ -408,7 +403,7 @@ func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action u
 			Action:             actionName(bestAction),
 			Success:            bestAction != ActionKill,
 			Mode:               "userspace",
-			Event:              evt,
+			Event:              *evt,
 			MITRETechniqueID:   mitreID,
 			MITRETechniqueName: mitreName,
 			MITRETactic:        tactic,
@@ -419,7 +414,7 @@ func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action u
 			entry.awaitingSince = time.Now()
 		}
 		if bestHeld {
-			entry.FailureReason = "alert only, no kill: the match is on a rename target, a relative program path, or a path or argument that is not certain"
+			entry.FailureReason = "alert only, no kill: the path or argument that matched is not certain, or ordinary programs make this call too"
 		}
 
 		pe.appendLogLocked(entry)

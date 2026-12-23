@@ -647,7 +647,7 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 // on evt.
 func (tm *TraceManager) applyStored(sample []byte, evt *TraceEvent, fx userspaceActionEffects) {
 	view := policyView(sample, evt)
-	applyUserspacePolicy(evt, view, tm.policyEngine, fx)
+	applyUserspacePolicy(evt, view, eventMarks(sample), tm.policyEngine, fx)
 	if view == nil {
 		return
 	}

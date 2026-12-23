@@ -142,6 +142,7 @@ static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 		bpfSourceHelper(t, "wafio_trace.c", "trace_share_used") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_read_path") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_prio_ctl") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_call_alert_only") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_is_kill_candidate") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_name_hash_byte") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_name_candidate") +
@@ -575,7 +576,8 @@ int main(void) {
 }
 
 // An event of a call that Kill policies do not cover is recorded and alerted on
-// like any other, but is no kill candidate. An open whose path is longer than the
+// like any other, but is no kill candidate, unless one with full coverage kills for
+// it. An open whose path is longer than the
 // event holds is one: the name that would select it is not in the copy.
 func TestTraceRecordOnlyAndCutPathRoute(t *testing.T) {
 	out := tracePriorityHarness(t, `
@@ -590,6 +592,15 @@ int main(void) {
   e.proc_flags = 0;
   submit_event(&e);
   EXPECT(trace_priority_events.n == 1, "covered call not routed");
+  rules[13].enabled = TRACE_PRIO_RULE_FULL;
+  __u32 kills = 0;
+  for (__u32 call = 1; call <= TRACE_CALL_ABI32; call++) {
+    reset();
+    e.proc_flags = call << TRACE_EVT_CALL_SHIFT;
+    submit_event(&e);
+    kills |= (__u32)(trace_priority_events.n == 1) << call;
+  }
+  EXPECT(kills == (0x7ffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32)), "calls of full coverage not routed");
 
   static char path[400];
   memset(path, 'a', 399); path[0] = '/';

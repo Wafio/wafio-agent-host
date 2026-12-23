@@ -67,7 +67,11 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	for et := uint32(1); et <= TraceEventMax; et++ {
 		var val [8]byte
 		if sev, ok := routes.Types[et]; ok {
-			binary.LittleEndian.PutUint32(val[0:4], 1)
+			on := uint32(1)
+			if _, full := routes.FullTypes[et]; full {
+				on = traceRuleFull
+			}
+			binary.LittleEndian.PutUint32(val[0:4], on)
 			binary.LittleEndian.PutUint32(val[4:8], sev)
 		}
 		if err := m.rules.Update(et, val, ebpf.UpdateAny); err != nil {

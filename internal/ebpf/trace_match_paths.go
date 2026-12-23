@@ -5,17 +5,114 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
-// Matches that are not certain enough to kill on. match_filename reads
-// Filename as the event carries it; for a policy with full coverage these are
-// tried besides: a rename destination, a procfs alias, a relative exec path
-// joined to its directory, a path whose directory is not known or that steps
-// back with "..", and a path or address the kernel could not read. A policy that
-// matches only here records an alert; a Kill policy does not kill on it.
+// What a policy with full coverage matches besides. A Kill policy kills on a call
+// that is certain and on another name of the same file: a rename destination, a
+// path through the process's own /proc root, a relative exec path below the directory
+// the kernel recorded. It records an alert for the calls in alertOnlyCalls and for
+// what is not certain: a path whose directory is not known or that steps back with
+// "..", the text of a symlink, a relative exec path without a recorded directory,
+// and a path or address the kernel could not read.
 
-// matchUncertain reports whether p may match evt in one of those ways. ran is
-// ranPath(evt).
+// alertOnlyCalls are the calls that no Kill policy kills for: ordinary programs make
+// them (JVM, PHP, inetd), and tkill names a thread that can be the caller's own.
+var alertOnlyCalls = []uint32{traceCallDup2, traceCallMmap, traceCallTkill, traceCallABI32}
+
+// fullCoverage reports whether p chose full coverage; any other value is standard.
+func fullCoverage(p *EnforcementPolicy) bool {
+	return p.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
+}
+
+// fullReading is one event as the policies with full coverage read it.
+type fullReading struct {
+	evt     *TraceEvent
+	tried   bool     // evt is also what every policy sees, so p did not match it
+	certain bool     // a match on evt may kill
+	names   []string // other names of the same file, as certain
+	ran     string   // the joined path of a relative exec, "" when not known
+}
+
+func readFully(evt, standard *TraceEvent, marks uint32) *fullReading {
+	call := marks >> traceEvtCallShift
+	exec, recorded := isExecEventType(evt.EventType), marks&traceEvtDir != 0
+	f := &fullReading{evt: evt, tried: evt == standard}
+	if exec && recorded {
+		f.ran = filepath.Join(evt.Cwd, evt.Filename)
+	} else if exec {
+		f.ran = ranPath(*evt)
+	}
+	if evt.PathUnresolved || slices.Contains(alertOnlyCalls, call) || climbs(evt) {
+		return f
+	}
+	f.certain = call != traceCallSymlink // its Filename is only the text of the link
+	names := [3]string{evt.Filename}
+	switch {
+	case call == traceCallSymlink:
+		names[0], names[1] = "", evt.Args
+	case evt.EventType == TraceRename && marks&traceEvtArgsCut == 0:
+		names[1] = evt.Args
+	case exec && recorded:
+		names[1] = f.ran
+	}
+	for i, name := range names {
+		if name == "" {
+			continue
+		}
+		if i > 0 {
+			f.names = append(f.names, name)
+		}
+		if isFileEventType(evt.EventType) || exec {
+			if alias, _ := procAlias(name, evt.PID); alias != "" {
+				f.names = append(f.names, alias)
+			}
+		}
+	}
+	return f
+}
+
+// matchFull reports whether p, a policy with full coverage, matches the event, and
+// whether a Kill policy may kill for it.
+func (pe *PolicyEngine) matchFull(p *EnforcementPolicy, f *fullReading) (matched, certain bool) {
+	asItIs := !f.tried && pe.matchPolicy(p, *f.evt)
+	if asItIs && f.certain || slices.ContainsFunc(f.names, func(name string) bool { return pe.matchNamed(p, *f.evt, name) }) {
+		return true, true
+	}
+	return asItIs || pe.matchUncertain(p, *f.evt, f.ran), false
+}
+
+// matchNamed matches p against evt with name in the place of its path.
+func (pe *PolicyEngine) matchNamed(p *EnforcementPolicy, evt TraceEvent, name string) bool {
+	if name == "" {
+		return false
+	}
+	evt.Filename = name
+	if evt.EventType == TraceOpen {
+		evt.Severity = max(evt.Severity, sensitiveOpenSeverity(name, evt.Flags))
+	}
+	return pe.matchPolicy(p, evt)
+}
+
+// climbs reports whether a path of the event was written with a "..", which may step
+// back over a symlink: the cleaned path may name another file than the kernel acted
+// on. Description holds the paths as the process wrote them, and after an exec path
+// its arguments.
+func climbs(evt *TraceEvent) bool {
+	exec := isExecEventType(evt.EventType)
+	if !exec && !isFileEventType(evt.EventType) {
+		return false
+	}
+	written := evt.Description
+	if exec && evt.Args != "" {
+		written, _, _ = strings.Cut(written, " "+evt.Args)
+	}
+	return strings.Contains(written, "/../")
+}
+
+// matchUncertain reports whether p may match evt in one of the ways that are not
+// certain. ran is the joined path of a relative exec.
 func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent, ran string) bool {
 	return pe.matchOtherPath(p, evt, ran) || pe.matchUnread(p, evt)
 }
@@ -44,30 +141,13 @@ func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent, ran
 	if p.MatchFilename == "" && evt.EventType != TraceOpen {
 		return false
 	}
-	// Description holds the paths as the process wrote them, and after an exec
-	// path its arguments. A ".." in a path may step back over a symlink, so
-	// the cleaned path may name another file than the kernel acted on.
-	written := evt.Description
-	if exec && evt.Args != "" {
-		written, _, _ = strings.Cut(written, " "+evt.Args)
-	}
-	climbed := strings.Contains(written, "/../")
+	climbed := climbs(&evt)
 	relativeExec := exec && evt.Filename != "" && !filepath.IsAbs(evt.Filename)
 	// Most events name one certain path: nothing to build for them.
 	if evt.EventType != TraceRename && !evt.PathUnresolved && !climbed && !relativeExec && !strings.HasPrefix(evt.Filename, "/proc/") {
 		return false
 	}
-	matches := func(other string) bool {
-		if other == "" {
-			return false
-		}
-		e := evt
-		e.Filename = other
-		if e.EventType == TraceOpen {
-			e.Severity = max(e.Severity, sensitiveOpenSeverity(other, e.Flags))
-		}
-		return pe.matchPolicy(p, e)
-	}
+	matches := func(other string) bool { return pe.matchNamed(p, evt, other) }
 	if matches(ran) {
 		return true
 	}
