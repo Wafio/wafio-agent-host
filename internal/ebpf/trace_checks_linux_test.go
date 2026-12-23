@@ -113,4 +113,17 @@ func TestUserspaceKillDoesNotWaitForTheProcess(t *testing.T) {
 	if !strings.Contains(reasons(4242), "protected") {
 		t.Fatalf("outcome %q, want the refusal of a protected process", reasons(4242))
 	}
+	// The arm's check still runs beside the test and reads hostExeCheck, which
+	// the cleanup of fakeProc puts back.
+	for deadline := time.Now().Add(10 * time.Second); running(&tm.checks) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a check is still running")
+		}
+	}
+}
+
+func running(c *boundedChecks) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.total
 }
