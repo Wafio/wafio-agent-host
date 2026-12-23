@@ -209,9 +209,14 @@ struct trace_open_ctl {
  *  trace_keep_names (agent-written: credential, auth and persistence file
  *  names, the filename terms of Alert and Simulate policies). The agent
  *  turns a rise in trace_shed_stats into a trace_events_shed security event.
+ *  What is never shed is still shared out: past the first fill level one user
+ *  in one cgroup gets TRACE_SHARE_PER_SEC events a second (trace_share_used),
+ *  counted at index TRACE_SHED_SHARE when it asks for more.
  * ═══════════════════════════════════════════════════════════════════════════ */
 #define TRACE_SHED_NOISE_EIGHTHS 6
 #define TRACE_SHED_ALL_EIGHTHS   7
+#define TRACE_SHED_SHARE         0  /* trace_shed_stats index; no event type is 0 */
+#define TRACE_SHARE_PER_SEC      1024
 /* openat, connect, accept, unlink, rename, bind, socket, listen, sendto,
  * connect_exit: categories file/network only (TestTraceNoiseTypesMatchIngest). */
 #define TRACE_NOISE_TYPES ((1u << 3) | (1u << 4) | (1u << 5) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 28) | (1u << 31))

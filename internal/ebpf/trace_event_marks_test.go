@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The Go side mirrors wafio_trace.h: a drifted bit or offset would read an event
@@ -32,6 +33,7 @@ func TestEventMarksMatchHeader(t *testing.T) {
 		"TRACE_TAIL_OFF":     traceTailOff,
 		"TRACE_DIR_NAME":     traceDirName,
 		"TRACE_DIR_RENAME":   traceDirRename,
+		"TRACE_SHED_SHARE":   uint64(traceShedShare),
 	} {
 		if got, ok := defines[name]; !ok || got != want {
 			t.Errorf("%s = %d in wafio_trace.h (found %v), %d in Go", name, got, ok, want)
@@ -126,5 +128,14 @@ func TestUnreadableArgumentsAreMarked(t *testing.T) {
 		if te := tc.raw.ToTraceEvent(0); !te.ArgsUnreadable || !strings.HasSuffix(te.Description, tc.want) {
 			t.Errorf("%s: unreadable %v, %q", te.EventName, te.ArgsUnreadable, te.Description)
 		}
+	}
+}
+
+// The alert for events over the share of one user is HIGH and says that they were
+// of any severity.
+func TestShedAlertNamesTheShare(t *testing.T) {
+	evt, ok := traceShedAlert(nil, map[uint32]uint64{traceShedShare: 7, TraceOpen: 3}, 1, time.Unix(0, 0))
+	if !ok || evt.Severity != SevHigh || !strings.Contains(evt.Description, "3 low-severity events") || !strings.Contains(evt.Description, "7 events of any severity") {
+		t.Errorf("alert %v: %s %q", ok, evt.SeverityName, evt.Description)
 	}
 }

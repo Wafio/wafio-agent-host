@@ -167,7 +167,7 @@ func (tm *TraceManager) readShedCounters() map[uint32]uint64 {
 		return nil
 	}
 	out := make(map[uint32]uint64)
-	for et := uint32(1); et <= TraceEventMax; et++ {
+	for et := traceShedShare; et <= TraceEventMax; et++ {
 		if n := sumPerCPU(tm.shedStatsMap, et); n > 0 {
 			out[et] = n
 		}

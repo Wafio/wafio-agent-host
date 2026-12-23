@@ -459,6 +459,12 @@ in a path stay as they are. The event says how sure its values are:
 
 The marks do not change what a policy matches.
 
+While one of the two trace rings is 6/8 full, one user in one cgroup gets 1,024
+events a second of what would otherwise always be kept, so one busy or hostile
+process does not take the room of the others. Events of a kernel Kill are not
+counted. The trace reports what it left out for this in the ring headroom alert, as
+events of any severity, with severity high.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the

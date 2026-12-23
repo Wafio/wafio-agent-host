@@ -14,18 +14,23 @@ func tracePriorityHarness(t *testing.T, body string) string {
 	t.Helper()
 	src := `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
 typedef int32_t __s32; typedef int64_t __s64;
-` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_") +
-		bpfSourceDefines(t, "wafio_trace.c", "TRACE_ROUTE_") +
+` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_", "TRACE_SHARE_") +
+		bpfSourceDefines(t, "wafio_trace.c", "TRACE_ROUTE_", "TRACE_RATE_") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_config") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_rule") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_ctl") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
-struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail; };
+struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; };
+` + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
 
 /* Maps: identity tokens dispatched by address. */
 static int trace_config_map, trace_priority_rules, trace_stats, trace_priority_stats, trace_priority_ctl, trace_priority_names, trace_shed_stats, trace_keep_names;
-static int trace_open_pending, trace_open_ctl, trace_open_stats;
+static int trace_open_pending, trace_open_ctl, trace_open_stats, trace_rates;
+/* trace_rates, and the clock behind it. */
+static struct { int used; struct trace_rate_key key; struct trace_rate val; } rates[4];
+static __u64 now_ns = 1;
+static __u64 bpf_ktime_get_ns(void) { return now_ns; }
 static struct trace_config cfg0;
 static struct trace_priority_rule rules[32];
 static struct trace_priority_ctl ctl0;
@@ -42,6 +47,10 @@ static __u64 current_tid = 100;
 static __u64 bpf_get_current_pid_tgid(void) { return current_tid; }
 static int pending_count(void) { int n = 0; for (int i = 0; i < PENDING_CAP; i++) n += pending[i].used; return n; }
 static void *bpf_map_lookup_elem(void *map, const void *key) {
+  if (map == &trace_rates) {
+    for (int i = 0; i < 4; i++) if (rates[i].used && !memcmp(&rates[i].key, key, sizeof rates[i].key)) return &rates[i].val;
+    return NULL;
+  }
   if (map == &trace_open_pending) {
     for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) return &pending[i].ev;
     return NULL;
@@ -67,6 +76,13 @@ static void *bpf_map_lookup_elem(void *map, const void *key) {
 }
 static long bpf_map_update_elem(void *map, const void *key, const void *value, __u64 flags) {
   (void)flags;
+  if (map == &trace_rates) {
+    for (int i = 0; i < 4; i++) if (!rates[i].used) {
+      rates[i].used = 1; memcpy(&rates[i].key, key, sizeof rates[i].key); memcpy(&rates[i].val, value, sizeof rates[i].val);
+      return 0;
+    }
+    return -7;
+  }
   if (map != &trace_open_pending) return -22;
   int free = -1;
   for (int i = 0; i < PENDING_CAP; i++) {
@@ -117,6 +133,9 @@ static int dir_calls, tail_calls;
 static int trace_record_dir(__u32 dirfd, __u32 first) { (void)dirfd; (void)first; dir_calls++; return 0; }
 static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
 ` + bpfSourceHelper(t, "wafio_trace.c", "trace_prio_stat") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_rate_over") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_ring_crowded") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_share_used") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_read_path") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_prio_ctl") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_is_kill_candidate") +
@@ -160,7 +179,7 @@ static __u64 name_hash(const char *name) {
 static void reset(void) {
   memset(stats, 0, sizeof stats); memset(prio, 0, sizeof prio); memset(shed, 0, sizeof shed);
   memset(open_stats, 0, sizeof open_stats); memset(pending, 0, sizeof pending);
-  dir_calls = tail_calls = 0;
+  memset(rates, 0, sizeof rates); dir_calls = tail_calls = 0;
   page_mapped = 1; enforce_calls = 0; kernel_kill_min = 0;
   trace_events.n = 0; trace_priority_events.n = 0;
 }
@@ -493,6 +512,53 @@ int main(void) { printf("%u\n", (unsigned)TRACE_NOISE_TYPES); return 0; }
 	}
 	if got := strings.TrimSpace(out); got != strconv.FormatUint(want, 10) {
 		t.Fatalf("TRACE_NOISE_TYPES = %s, want %d (file/network-only types)", got, want)
+	}
+}
+
+// While a ring is nearly full, one user in one cgroup gets TRACE_SHARE_PER_SEC
+// events a second of what is never shed, so its flood leaves room for the events
+// of the others on both rings. A record of a kernel Kill is always kept.
+func TestTraceShareOfAFullRing(t *testing.T) {
+	out := tracePriorityHarness(t, `
+static void emit_as(__u32 uid, __u64 cgroup, __u32 sev, __u32 action) {
+  struct wafio_event e = { 3, sev, action, 0, "" };
+  e.uid = uid; e.cgroup_id = cgroup;
+  submit_event(&e);
+}
+int main(void) {
+  cfg0.enabled = 1; cfg0.event_mask_lo = 0xffffffffu; cfg0.min_severity = SEV_INFO;
+  ctl0.attached = 1;
+  trace_events.cap = 8000; trace_priority_events.cap = 8000;
+
+  /* 6/8 of the ring without a limit, then the share of one second. */
+  for (int i = 0; i < 9000; i++) emit_as(1000, 7, SEV_HIGH, TRACE_ACTION_MONITOR);
+  EXPECT(trace_events.n == 6000 + TRACE_SHARE_PER_SEC, "one user took more than its share of the shared ring");
+  EXPECT(shed[TRACE_SHED_SHARE] == 3000 - TRACE_SHARE_PER_SEC && shed[3] == 0, "events over the share not counted");
+  int n = trace_events.n;
+  emit_as(1001, 7, SEV_HIGH, TRACE_ACTION_MONITOR);
+  emit_as(1000, 8, SEV_HIGH, TRACE_ACTION_MONITOR);
+  EXPECT(trace_events.n == n + 2, "the flood of one user limited another user or cgroup");
+  emit_as(1000, 7, SEV_HIGH, TRACE_ACTION_KILL);
+  EXPECT(trace_priority_events.n == 1, "record of a kernel Kill limited");
+  now_ns += 1000000000;
+  emit_as(1000, 7, SEV_HIGH, TRACE_ACTION_MONITOR);
+  EXPECT(trace_events.n == n + 3, "the share does not renew");
+
+  /* Kill candidates over the share leave the priority ring to the others. */
+  reset();
+  rules[3].enabled = 1; rules[3].min_severity = SEV_HIGH;
+  for (int i = 0; i < 9000; i++) emit_as(1000, 7, SEV_HIGH, TRACE_ACTION_MONITOR);
+  EXPECT(trace_priority_events.n == 6000 + TRACE_SHARE_PER_SEC, "one user took more than its share of the priority ring");
+  EXPECT(trace_events.n == 3000 - TRACE_SHARE_PER_SEC && shed[TRACE_SHED_SHARE] == 0, "candidates over the share not on the shared ring");
+  n = trace_priority_events.n;
+  emit_as(1001, 7, SEV_HIGH, TRACE_ACTION_MONITOR);
+  EXPECT(trace_priority_events.n == n + 1, "candidate of another user not on the priority ring");
+  printf("ok\n");
+  return failures != 0;
+}
+`)
+	if !strings.Contains(out, "ok") {
+		t.Fatal(out)
 	}
 }
 

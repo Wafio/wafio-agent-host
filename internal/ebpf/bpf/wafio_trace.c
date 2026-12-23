@@ -558,6 +558,23 @@ struct {
     __uint(max_entries, 256);
 } trace_late_pending SEC(".maps");
 
+/* Events of one source in the current second (trace_rate_over). */
+struct trace_rate_key {
+    __u64 cgroup_id;
+    __u32 uid;
+    __u32 _pad;
+};
+struct trace_rate {
+    __u64 since_ns;
+    __u64 events;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key,   struct trace_rate_key);
+    __type(value, struct trace_rate);
+    __uint(max_entries, 4096);
+} trace_rates SEC(".maps");
+
 /* Plain loads and stores only. __sync_val_compare_and_swap and
  * __sync_lock_test_and_set compile to BPF cmpxchg/xchg at every -mcpu, which
  * the verifier accepts only from Linux 5.12; inlined into every program, they
@@ -922,6 +939,41 @@ static __always_inline void trace_shed_count(__u32 type)
         __sync_fetch_and_add(cnt, 1);
 }
 
+/* Whether source k of trace_rates sent more than limit events in the current second,
+ * this one included. The counts are not exact: two CPUs can open a second at once. */
+static __always_inline int trace_rate_over(const struct trace_rate_key *k, __u64 limit)
+{
+    __u64 now = bpf_ktime_get_ns();
+    struct trace_rate *r = bpf_map_lookup_elem(&trace_rates, k);
+    if (!r) {
+        struct trace_rate first = { .since_ns = now, .events = 1 };
+        bpf_map_update_elem(&trace_rates, k, &first, BPF_ANY);
+        return 0;
+    }
+    if (now - r->since_ns >= 1000000000ULL) {
+        r->since_ns = now;
+        r->events = 1;
+        return 0;
+    }
+    __sync_fetch_and_add(&r->events, 1);
+    return r->events > limit;
+}
+
+/* Whether a ring is past the first shed level. */
+static __always_inline int trace_ring_crowded(void *ring)
+{
+    __u64 size = bpf_ringbuf_query(ring, BPF_RB_RING_SIZE);
+    __u64 used = bpf_ringbuf_query(ring, BPF_RB_AVAIL_DATA);
+    return size && used * 8 >= size * TRACE_SHED_NOISE_EIGHTHS;
+}
+
+/* Whether the event's user, in its cgroup, had its share of this second. */
+static __always_inline int trace_share_used(const struct wafio_event *evt)
+{
+    struct trace_rate_key k = { .cgroup_id = evt->cgroup_id, .uid = evt->uid };
+    return trace_rate_over(&k, TRACE_SHARE_PER_SEC);
+}
+
 #define TRACE_ROUTE_DROP     0
 #define TRACE_ROUTE_SHARED   1
 #define TRACE_ROUTE_PRIORITY 2
@@ -941,22 +993,33 @@ static __always_inline int trace_config_drops(struct wafio_event *evt)
  * want it, or the shared ring is nearly full: counted in trace_shed_stats), the
  * shared ring, or the kill-candidate ring. A kill candidate goes to
  * trace_priority_events first and falls back to the shared ring when that is
- * full (trace_export); any other event may be shed when the shared ring is
- * nearly full (trace_shed_wanted), unless trace_open_keep keeps it. open_name:
+ * full (trace_export) or its user has used its share of it; any other event may
+ * be shed when the shared ring is nearly full (trace_shed_wanted), unless
+ * trace_open_keep keeps it, or its user has used its share. open_name:
  * the event is an open (only trace_open_submit and trace_open_late_path pass
  * 1): check the final-component route and the openat shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
     if (trace_config_drops(evt))
         return TRACE_ROUTE_DROP;
-    if (trace_is_kill_candidate(evt) ||
-        (open_name && trace_open_name_candidate(evt)))
+    int candidate = trace_is_kill_candidate(evt) ||
+                    (open_name && trace_open_name_candidate(evt));
+    if (candidate && (evt->action == TRACE_ACTION_KILL ||
+                      !trace_ring_crowded(&trace_priority_events)))
         return TRACE_ROUTE_PRIORITY;
-    if (trace_shed_wanted(evt) && !(open_name && trace_open_keep(evt))) {
+    if (!candidate && trace_shed_wanted(evt) && !(open_name && trace_open_keep(evt))) {
         trace_shed_count(evt->event_type);
         return TRACE_ROUTE_DROP;
     }
-    return TRACE_ROUTE_SHARED;
+    int crowded = trace_ring_crowded(&trace_events);
+    if (!candidate && !crowded)
+        return TRACE_ROUTE_SHARED;
+    if (!trace_share_used(evt))
+        return candidate ? TRACE_ROUTE_PRIORITY : TRACE_ROUTE_SHARED;
+    if (!crowded)
+        return TRACE_ROUTE_SHARED;
+    trace_shed_count(TRACE_SHED_SHARE);
+    return TRACE_ROUTE_DROP;
 }
 
 /* Export on the ring trace_route chose; trace_stats[0] counts shared-ring
