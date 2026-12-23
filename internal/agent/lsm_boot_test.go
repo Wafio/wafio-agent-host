@@ -103,6 +103,22 @@ func TestLSMBootEnableOnAKernelWithBPF(t *testing.T) {
 	}
 }
 
+// Without update-grub, disable says that the boot configuration is unchanged.
+func TestLSMBootDisableWithoutUpdateGrub(t *testing.T) {
+	b, runs := newLSMBootLab(t, "lockdown,yama")
+	if err := b.Enable(&bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	b.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+	var out bytes.Buffer
+	if err := b.Disable(&out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "ran update-grub") || !strings.Contains(out.String(), "run update-grub") || len(*runs) != 1 {
+		t.Errorf("update-grub runs %v, output: %s", *runs, out.String())
+	}
+}
+
 func TestLSMBootEnableRefuses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		list  string
