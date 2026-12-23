@@ -1,6 +1,9 @@
 //! Hash and LRU hash maps of the kernel.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::{
+    ops::ControlFlow,
+    os::fd::{AsFd, OwnedFd},
+};
 
 use aya::{
     Pod,
@@ -50,8 +53,15 @@ impl<K: Pod + Send, V: Pod + Send> Map<K, V> for Hash<K, V> {
         removed(self.map.remove(key))
     }
 
-    #[allow(unsafe_code)]
     fn for_each(&self, visit: &mut dyn FnMut(&K, &V)) -> Result<(), MapError> {
+        self.walk_until(&mut |key, value| {
+            visit(key, value);
+            ControlFlow::Continue(())
+        })
+    }
+
+    #[allow(unsafe_code)]
+    fn walk_until(&self, visit: &mut dyn FnMut(&K, &V) -> ControlFlow<()>) -> Result<(), MapError> {
         // SAFETY: `fd` is the map `HashMap` checked to have keys and values as large as `K` and `V`.
         let walk = unsafe { batch::walk(self.fd.as_fd(), self.capacity, visit) }?;
         match walk {

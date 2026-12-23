@@ -3,6 +3,7 @@
 use std::{
     ffi::c_long,
     io,
+    ops::ControlFlow,
     os::fd::{AsRawFd, BorrowedFd},
     ptr,
 };
@@ -53,7 +54,7 @@ pub(crate) enum Walk {
 pub(crate) unsafe fn walk<K: Pod, V: Pod>(
     fd: BorrowedFd<'_>,
     max_entries: u32,
-    visit: &mut dyn FnMut(&K, &V),
+    visit: &mut dyn FnMut(&K, &V) -> ControlFlow<()>,
 ) -> io::Result<Walk> {
     let max_entries = (max_entries as usize).max(1);
     let mut chunk = (BUFFER_BYTES / (size_of::<K>() + size_of::<V>()).max(1))
@@ -102,7 +103,9 @@ pub(crate) unsafe fn walk<K: Pod, V: Pod>(
             }
         }
         for (key, value) in keys.iter().zip(&values) {
-            visit(key, value);
+            if visit(key, value).is_break() {
+                return Ok(Walk::Done);
+            }
         }
         match error {
             None if keys.is_empty() => return Ok(Walk::Done),
@@ -133,7 +136,12 @@ mod tests {
         let not_a_map = File::open("/dev/null").unwrap();
         let mut seen = 0;
         // SAFETY: not a map, so the kernel writes no entry.
-        let walk = unsafe { walk::<u32, u64>(not_a_map.as_fd(), 16, &mut |_, _| seen += 1) };
+        let walk = unsafe {
+            walk::<u32, u64>(not_a_map.as_fd(), 16, &mut |_, _| {
+                seen += 1;
+                ControlFlow::Continue(())
+            })
+        };
         assert_eq!((walk.unwrap(), seen), (Walk::Unsupported, 0));
     }
 }
