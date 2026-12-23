@@ -175,14 +175,20 @@ fn hold(connections: &mut Connections, trusted: bool) -> Receiver<()> {
     ended
 }
 
+/// Whether the connection was ended and its task dropped.
+async fn dropped(ended: Receiver<()>) -> bool {
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    matches!(ended, Ok(Err(_)))
+}
+
 #[tokio::test]
 async fn a_newcomer_is_turned_away_when_every_connection_has_shown_the_token() {
     let mut connections = Connections::new(2);
     let mut first = hold(&mut connections, true);
     let plain = hold(&mut connections, false);
     let mut second = hold(&mut connections, true);
-    assert!(plain.await.is_err(), "the plain one makes room");
-    assert!(hold(&mut connections, false).await.is_err(), "turned away");
+    assert!(dropped(plain).await, "the plain one makes room");
+    assert!(dropped(hold(&mut connections, false)).await, "turned away");
     for held in [&mut first, &mut second] {
         assert_eq!(held.try_recv(), Err(TryRecvError::Empty));
     }
