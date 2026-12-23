@@ -40,15 +40,15 @@ pub(super) async fn start(launch: Launch, stop: &CancellationToken) -> Running {
     let firewall = match begin(launch.firewall).await {
         Ok(started) => keep(started, &mut parts.firewall),
         Err(error) => {
-            tracing::error!("eBPF start failed: {error:#} (continuing without kernel firewall)");
-            parts.firewall_failure = Some(format!("the kernel firewall did not start: {error:#}"));
+            tracing::error!("eBPF start failed: {error} (continuing without kernel firewall)");
+            parts.firewall_failure = Some(format!("the kernel firewall did not start: {error}"));
             None
         }
     };
     let tracing = match begin(launch.tracing).await {
         Ok(started) => keep(started, &mut parts.tracing),
         Err(error) => {
-            tracing::error!("trace start failed: {error:#} (continuing without runtime tracing)");
+            tracing::error!("trace start failed: {error} (continuing without runtime tracing)");
             None
         }
     };

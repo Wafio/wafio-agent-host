@@ -41,7 +41,7 @@ async fn detach(name: &str, work: Option<Box<dyn Work>>, limit: Duration) {
     let Some(work) = work else { return };
     match timeout(limit, spawn_blocking(move || work.stop())).await {
         Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(error))) => tracing::error!("{name} stop error: {error:#}"),
+        Ok(Ok(Err(error))) => tracing::error!("{name} stop error: {error}"),
         Ok(Err(error)) => tracing::error!("{name} stop error: {error}"),
         Err(_) => tracing::error!(
             "{name} stop error: not done within {limit:?}; the exit detaches what is left"
