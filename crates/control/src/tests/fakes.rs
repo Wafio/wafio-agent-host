@@ -166,6 +166,8 @@ pub(super) struct Sink {
     pub policy: Mutex<Vec<u8>>,
     pub pins: Mutex<Vec<Vec<SocketAddr>>>,
     pub pinned: Mutex<Vec<SocketAddr>>,
+    /// What was pinned at each call of `control_plane_verified`.
+    pub verified: Mutex<Vec<Vec<SocketAddr>>>,
     /// The next filter is held inside the sink until this yields.
     pub held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -203,6 +205,11 @@ impl BundleSink for Sink {
             *pinned = endpoints.to_vec();
         }
         pinned.clone()
+    }
+
+    fn control_plane_verified(&self) {
+        let pinned = lock(&self.pinned).clone();
+        lock(&self.verified).push(pinned);
     }
 }
 
