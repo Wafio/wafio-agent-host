@@ -141,23 +141,26 @@ func walkCgroupSubtree(fsRoot, rel string, budget int) (map[uint64]string, bool)
 
 // walkRoots resolves every cgroup directory below the known container roots
 // to the container owning it (deepest root wins for nested containers).
-func (e *ContainerEnricher) walkRoots(roots map[string]*ContainerInfo) map[uint64]*ContainerInfo {
-	out := make(map[uint64]*ContainerInfo)
+// truncated: a root held more than cgroupWalkBudget directories.
+func (e *ContainerEnricher) walkRoots(roots map[string]*ContainerInfo) (out map[uint64]*ContainerInfo, truncated bool) {
+	out = make(map[uint64]*ContainerInfo)
 	for root := range roots {
-		found, _ := walkCgroupSubtree(e.cgroupFS, root, cgroupWalkBudget)
+		found, cut := walkCgroupSubtree(e.cgroupFS, root, cgroupWalkBudget)
+		truncated = truncated || cut
 		for ino, rel := range found {
 			if info := containerForCgroupPath(rel, roots); info != nil {
 				out[ino] = info
 			}
 		}
 	}
-	return out
+	return out, truncated
 }
 
 // rescanFor walks the container subtrees again for a cgroup ID no map knows
 // (a sub-cgroup created since the last refresh), at most once per
 // minRescanInterval. An ID still unknown afterwards is outside every
-// container and cached as such, so host events do not trigger walks.
+// container and cached as such, so host events do not trigger walks. Not
+// after a truncated walk, which cannot tell.
 func (e *ContainerEnricher) rescanFor(cgroupID uint64) *ContainerInfo {
 	e.rescanMu.Lock()
 	defer e.rescanMu.Unlock()
@@ -180,7 +183,7 @@ func (e *ContainerEnricher) rescanFor(cgroupID uint64) *ContainerInfo {
 	if e.walkHook != nil {
 		e.walkHook()
 	}
-	found := e.walkRoots(roots)
+	found, truncated := e.walkRoots(roots)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -193,12 +196,10 @@ func (e *ContainerEnricher) rescanFor(cgroupID uint64) *ContainerInfo {
 			e.byCgroupID[id] = owner
 		}
 	}
+	e.setTruncatedLocked(truncated)
 	info = e.byCgroupID[cgroupID]
-	if info == nil {
-		if len(e.unmatched) >= maxUnmatchedCgroups {
-			clear(e.unmatched)
-		}
-		e.unmatched[cgroupID] = time.Now()
+	if info == nil && !truncated {
+		e.markUnmatchedLocked(cgroupID)
 	}
 	return info
 }

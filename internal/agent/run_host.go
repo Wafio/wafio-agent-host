@@ -82,6 +82,12 @@ type HostConfig struct {
 	// start: the failure is logged and the listener still runs.
 	LocalAPITokenFile  string
 	LocalAPITokenGroup string
+	// ServerRequireHTTPS refuses the HTTP push to a ServerURL that is neither
+	// https nor a loopback address. Off: it is pushed to, with a warning.
+	ServerRequireHTTPS bool
+	// LocalAPIJailTokenGroup may read the jail-push token (empty:
+	// LocalAPITokenGroup).
+	LocalAPIJailTokenGroup string
 }
 
 // DefaultHostConfig returns the host agent defaults.
@@ -151,7 +157,7 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 		return err
 	}
 	errCh := make(chan error, 1)
-	closeListeners, err := startLocalAPI(ctx, cfg, localToken, ebpfMgr, traceMgr, errCh)
+	closeListeners, err := startLocalAPI(ctx, cfg, localToken, localJailTokenFor(cfg), ebpfMgr, traceMgr, errCh)
 	if err != nil {
 		return err
 	}
@@ -292,7 +298,8 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 		pushClient = NewPushClient(cfg.ServerURL, cfg.ListenAddr, ebpfMgr, traceMgr)
 		pushClient.HostKey = cfg.HostKey
 		pushClient.AgentName = cfg.AgentName
-		log.Printf("agent push client started → %s", cfg.ServerURL)
+		pushClient.requireHTTPS = cfg.ServerRequireHTTPS
+		log.Printf("agent push client set up → %s", cfg.ServerURL)
 	} else if cfg.ServerURL != "" && cfg.HostKey == "" {
 		log.Printf("WARNING: server URL configured but no WAFIO_HOST_KEY set; push disabled")
 	}
@@ -320,15 +327,31 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 	} else if cfg.GRPCServer != "" {
 		log.Printf("WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled")
 	}
-	if pushClient != nil && !grpcStarted {
+	// The client is built either way: the gRPC stream uses its collectors.
+	if pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS) {
 		go pushClient.Run(ctx)
 	}
+}
+
+// pushMayStart reports whether the HTTP push runs against serverURL, warning
+// once about a URL that leaves the host key unencrypted.
+func pushMayStart(serverURL string, requireHTTPS bool) bool {
+	err := checkPushURL(serverURL)
+	switch {
+	case err == nil:
+		return true
+	case requireHTTPS:
+		log.Printf("WARNING: HTTP push disabled (%s): %v", EnvServerRequireHTTPS, err)
+		return false
+	}
+	log.Printf("WARNING: %v. Use https; %s=true refuses such a URL", err, EnvServerRequireHTTPS)
+	return true
 }
 
 // startLocalAPI serves the local HTTP API (--listen) behind the token until
 // ctx ends. A serve error other than a closed listener goes to errCh. The
 // returned function closes the listeners; it is a no-op when the API is off.
-func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
+func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
 	if !servesLocalAPI(cfg) {
 		log.Printf("local API: off (--listen is empty); the control plane is the only control path")
 		return func() {}, nil
@@ -346,10 +369,13 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *w
 
 	server := &fasthttp.Server{
 		Name:                         "wafio-agent",
-		Handler:                      withLocalAPIAuth(token, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		Handler:                      withLocalAPIAuth(token, jailToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		HeaderReceived:               localAPIBodyLimit(token),
+		MaxRequestBodySize:           localAPIMaxOtherBody,
 		DisablePreParseMultipartForm: true,
 		NoDefaultContentType:         true,
 		ReduceMemoryUsage:            true,
+		Logger:                       log.Default(),
 		ReadTimeout:                  30 * time.Second,
 		WriteTimeout:                 0, // disabled for SSE streaming
 		IdleTimeout:                  120 * time.Second,
@@ -359,7 +385,7 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token string, ebpfMgr *w
 		return nil, err
 	}
 	for _, entry := range listeners {
-		ln := entry.ln
+		ln := &connLimit{Listener: entry.ln, max: localAPIMaxConnections}
 		endpoint := entry.endpoint
 		go func() {
 			log.Printf("agent http listening on %s", endpoint)
