@@ -1967,6 +1967,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "wafio-host-bpf",
  "wafio-host-enforce",
  "wafio-host-enrich",
