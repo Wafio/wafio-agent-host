@@ -6,12 +6,16 @@ use tracing::{info, warn};
 use wafio_host_model::{Refusal, firewall::ApplyReport};
 
 use crate::{
-    Bundles, PolicyOrigin, PolicySource, RestoreOutcome, TargetError, bundles::State,
-    record::Record, relax::relax_for_dns, sections,
+    Bundles, PolicyOrigin, PolicySource, RestoreOutcome,
+    bundles::State,
+    record::{MAX_ENDPOINTS, Record},
+    relax::relax_for_dns,
+    sections,
 };
 
 impl Bundles {
-    /// Pins the control plane first; without `control_plane` it uses the saved endpoints.
+    /// Pins the control plane first: the saved endpoints, then those of `control_plane` they lack. The latter are DNS
+    /// answers that no handshake has proved, so they are not saved.
     pub fn restore_last_good(&self, control_plane: &[SocketAddr]) -> RestoreOutcome {
         let mut state = self.lock();
         let (record, path) = match self.inner.last_good.load() {
@@ -24,9 +28,17 @@ impl Bundles {
                 return RestoreOutcome::Failed(reason);
             }
         };
-        let mut pinned = self.pin(&mut state, control_plane);
-        if pinned.is_empty() {
-            pinned = self.seed(&mut state, record.endpoints());
+        state.verified = record.endpoints();
+        let mut wanted = state.verified.clone();
+        wanted.extend(
+            control_plane
+                .iter()
+                .filter(|answer| !state.verified.contains(answer)),
+        );
+        wanted.truncate(MAX_ENDPOINTS);
+        let pinned = self.pin(&mut state, &wanted);
+        if control_plane.is_empty() && !pinned.is_empty() {
+            info!("[ebpf-grpc] control-plane pass-through seeded from the saved policy: {pinned:?}");
         }
         let saved = record.state.get();
         let relaxed = pinned.is_empty().then(|| relax_for_dns(saved)).flatten();
@@ -45,29 +57,6 @@ impl Bundles {
             RestoreOutcome::Relaxed
         } else {
             RestoreOutcome::Restored
-        }
-    }
-
-    /// Pins the saved endpoints for a control plane that cannot be resolved. The record already holds them.
-    fn seed(&self, state: &mut State, saved: Vec<SocketAddr>) -> Vec<SocketAddr> {
-        if saved.is_empty() {
-            return saved;
-        }
-        match self.inner.targets.firewall.pin_control_plane(&saved) {
-            Ok(pinned) => {
-                if !pinned.is_empty() {
-                    info!(
-                        "[ebpf-grpc] control-plane pass-through seeded from the saved policy: {pinned:?}"
-                    );
-                    state.pinned.clone_from(&pinned);
-                }
-                pinned
-            }
-            Err(TargetError::NotRunning(_)) => Vec::new(),
-            Err(error) => {
-                warn!("[ebpf-grpc] saved control-plane endpoints not seeded: {error}");
-                Vec::new()
-            }
         }
     }
 

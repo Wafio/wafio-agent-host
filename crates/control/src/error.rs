@@ -2,7 +2,8 @@ use std::{io, path::PathBuf};
 
 use thiserror::Error;
 
-/// Settings no retry can repair. A failed connection is not one: the stream tries again.
+/// Why a connection cannot be set up. [`run`](crate::run) returns only `Server`: the certificate files are read at each
+/// dial, and what is wrong with them is waited out like a failed connection.
 #[derive(Debug, Error)]
 pub enum SetupError {
     #[error("invalid control plane address {0:?}: want host:port")]

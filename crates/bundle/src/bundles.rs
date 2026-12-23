@@ -30,8 +30,10 @@ pub(crate) struct Inner {
 #[derive(Default)]
 pub(crate) struct State {
     generations: Generations,
-    /// The control plane endpoints pinned last, saved with the next record.
+    /// The control plane endpoints pinned last.
     pub pinned: Vec<SocketAddr>,
+    /// The endpoints that completed a handshake, saved with each record.
+    pub verified: Vec<SocketAddr>,
     /// The saved state runs with DNS allowed out until the control plane is pinned.
     pub relaxed: bool,
     pub source: PolicySource,
@@ -87,7 +89,7 @@ impl Bundles {
         let desired = checked.state.as_ref().map(|(desired, _)| desired);
         let report = self.inner.targets.apply(desired, checked.policies)?;
         if let Some((_, sent)) = checked.state {
-            self.save(generation, &state.pinned, sent);
+            self.save(generation, &state.verified, sent);
             // A push replaces a relaxed restore.
             state.relaxed = false;
             state.source = PolicySource {
@@ -100,17 +102,17 @@ impl Bundles {
         Ok(report)
     }
 
-    fn save(&self, generation: i64, pinned: &[SocketAddr], sent: &str) {
+    fn save(&self, generation: i64, verified: &[SocketAddr], sent: &str) {
         let now = Timestamp::from(SystemTime::now());
-        match Record::new(generation, now, pinned, sent) {
+        match Record::new(generation, now, verified, sent) {
             Ok(record) => self.inner.last_good.save(&record, None),
             Err(error) => warn!("[ebpf-grpc] last good firewall policy not saved: {error}"),
         }
     }
 
-    /// Pins through the firewall, keeps the endpoints for the next save, rewrites the saved record when they changed, then
-    /// applies a relaxed state as it was saved. An empty list changes nothing and returns the ones pinned before, and so
-    /// does a failed write. Returns none when the firewall does not run or its object lacks the map.
+    /// Pins through the firewall, then applies a relaxed state as it was saved. An empty list changes nothing and returns
+    /// the ones pinned before, and so does a failed write. Returns none when the firewall does not run or its object lacks
+    /// the map.
     pub fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
         let mut state = self.lock();
         let pinned = self.pin(&mut state, endpoints);
@@ -126,9 +128,8 @@ impl Bundles {
         }
         match self.inner.targets.firewall.pin_control_plane(endpoints) {
             Ok(pinned) => {
-                if !pinned.is_empty() && pinned != state.pinned {
+                if !pinned.is_empty() {
                     state.pinned.clone_from(&pinned);
-                    self.inner.last_good.update_endpoints(&pinned);
                 }
                 pinned
             }
@@ -138,6 +139,17 @@ impl Bundles {
                 state.pinned.clone()
             }
         }
+    }
+
+    /// Saves the endpoints that completed a handshake, for the next start. Returns those saved; empty input returns those
+    /// saved before.
+    pub fn save_control_plane(&self, verified: &[SocketAddr]) -> Vec<SocketAddr> {
+        let mut state = self.lock();
+        if !verified.is_empty() {
+            state.verified = verified.to_vec();
+            self.inner.last_good.update_endpoints(verified);
+        }
+        state.verified.clone()
     }
 
     pub fn policy_source(&self) -> PolicySource {

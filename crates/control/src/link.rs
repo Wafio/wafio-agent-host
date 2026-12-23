@@ -1,10 +1,13 @@
 //! The state of the link, for the metrics and for the batches that report it.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use serde::Serialize;
 
-use crate::retention::Retention;
+use crate::{FastBatch, retention::Retention};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +48,8 @@ pub(crate) struct State {
     pub padded_batches: u64,
     pub compression: Compression,
     pub retention: Retention,
+    /// Drained events the retention has no room for yet: shared events cost less to hold than their JSON.
+    pub deferred: VecDeque<FastBatch>,
 }
 
 impl Link {

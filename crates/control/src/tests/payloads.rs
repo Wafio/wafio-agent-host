@@ -27,7 +27,6 @@ fn fast_batch(input: &Value) -> FastBatch {
         enforcement: list("enforcement").iter().map(enforcement).collect(),
         metrics: input.get("metrics").map(metrics),
         forward: None,
-        trace_filtered: 0,
     }
 }
 
@@ -273,27 +272,26 @@ async fn an_agent_without_a_name_takes_the_host_name() {
     assert_eq!(hello.agent_name, "edge-1.example@ebpf");
 }
 
-/// The files of the dataset are checked by the binary; the stream wraps what it reports.
+/// The binary looks at the files; the stream wraps what it reports.
 #[tokio::test]
-async fn secdata_status() {
-    for case in load::<Vec<Value>>("secdata_status") {
-        let name = case["name"].as_str().expect("name");
-        let security_data = case["expected"]["status"].to_string().into_bytes();
-        let (source, sink) = parts();
-        let agent = agent(&source, &sink, Report { security_data });
-        let (tx, mut rx) = channel();
-        Session::new(&agent, tx)
-            .handle(super::downstream::welcome())
-            .await
-            .expect("the stream stays");
-        let sent = ack(rx.try_recv().expect("the status"));
-        let actual = json!({
-            "command_id": sent.command_id,
-            "ok": sent.ok,
-            "status": serde_json::from_str::<Value>(&sent.error).expect("JSON"),
-        });
-        assert_matches(name, &case["expected"], &actual);
-    }
+async fn the_state_of_the_data_files_goes_as_an_ack() {
+    let status = r#"{"geoip-country":{"exists":false,"size_bytes":0,"modified_at":"","path":"/x"}}"#;
+    let (source, sink) = parts();
+    let report = Report {
+        security_data: status.into(),
+        ..Report::default()
+    };
+    let agent = agent(&source, &sink, report);
+    let (tx, mut rx) = channel();
+    Session::new(&agent, tx)
+        .handle(super::downstream::welcome())
+        .await
+        .expect("the stream stays");
+    let sent = ack(rx.try_recv().expect("the status"));
+    assert_eq!(
+        (sent.command_id.as_str(), sent.ok, sent.error.as_str()),
+        ("secdata:status", true, status)
+    );
 }
 
 #[test]

@@ -1,12 +1,18 @@
 //! The life of the stream over a control plane played by the test, in paused time.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, atomic::Ordering},
+    thread,
     time::Duration,
 };
 
-use serde_json::Value;
-use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+use serde_json::{Value, json};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
@@ -18,8 +24,10 @@ use super::{
     fakes::{Report, Sink, Source, agent, body, channel, event, lock, parts, record},
 };
 use crate::{
-    FastBatch, Link,
-    send::MAX_BODY_BYTES,
+    Compression, FastBatch, Link,
+    dial::QUEUE,
+    retention::LIMITS,
+    send::{FINAL_FLUSH, MAX_BODY_BYTES},
     stream::{Connection, Dial, Inbound, Session, serve},
 };
 
@@ -181,6 +189,45 @@ async fn sleep(seconds: u64) {
     tokio::time::sleep(Duration::from_secs(seconds)).await;
 }
 
+/// Confirms every batch and hands it on, so that the stream never waits for its reader.
+fn confirming(mut peer: Peer) -> mpsc::UnboundedReceiver<Value> {
+    let (batches, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(message) = peer.sent.recv().await {
+            if let Some(Kind::Ack(ack)) = message.kind
+                && ack.command_id == "ebpf:telemetry:v2"
+            {
+                let batch = body(&ack);
+                peer.confirm(&batch);
+                let _ = batches.send(batch);
+            }
+        }
+    });
+    received
+}
+
+async fn next_with(batches: &mut mpsc::UnboundedReceiver<Value>, key: &str) -> Value {
+    loop {
+        let batch = batches.recv().await.expect("the stream is open");
+        if !batch[key].is_null() {
+            return batch;
+        }
+    }
+}
+
+fn events_in(batch: &Value) -> usize {
+    batch["trace_events"].as_array().map_or(0, Vec::len)
+}
+
+/// Sends a filter the agent refuses, which is still another one than none.
+async fn give_filter(peer: &Peer, sink: &Sink) {
+    let given = lock(&sink.filters).len();
+    peer.send(command("trace:forward_filter", "{}"));
+    while lock(&sink.filters).len() == given {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn dials_again_with_growing_waits_that_start_over_after_a_healthy_stream() {
     let mut run = Run::start(vec![Answer::Refused; 4]);
@@ -315,29 +362,6 @@ async fn a_stop_flushes_to_a_control_plane_that_never_answered() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_drain_the_filter_thinned_out_still_counts_as_full() {
-    let mut run = Run::start(Vec::new());
-    let mut peer = run.peer().await;
-    for _ in 0..4 {
-        run.source.queue_events(10);
-    }
-    for batch in lock(&run.source.queued).iter_mut() {
-        batch.trace_filtered = 490;
-    }
-    let started = Instant::now();
-    for _ in 0..4 {
-        let batch = peer.batch_with("trace_events").await;
-        peer.confirm(&batch);
-    }
-    assert!(
-        started.elapsed() <= Duration::from_millis(300),
-        "{:?}",
-        started.elapsed()
-    );
-    run.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn events_too_long_for_one_message_go_in_several() {
     let mut run = Run::start(Vec::new());
     let mut peer = run.peer().await;
@@ -455,4 +479,221 @@ async fn the_cadence_follows_the_demand() {
     assert_eq!(slow(&run.source).len(), 1);
     reader.abort();
     run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_long_drain_waits_as_events_for_room_in_the_retention() {
+    let mut run = Run::start(Vec::new());
+    let mut peer = run.peer().await;
+    let mut long = event("sh");
+    // A drain of 500 of these is about 36 MiB of JSON.
+    long.args = "\u{1}".repeat(12_000).into();
+    run.source.queue(FastBatch {
+        trace_events: (0..500).map(|_| record(long.clone())).collect(),
+        ..FastBatch::default()
+    });
+    sleep(2).await;
+    let mut arrived = HashMap::new();
+    while arrived.values().sum::<usize>() < 500 {
+        let pending = run.link.delivery().pending_bytes;
+        assert!(pending <= LIMITS.max_bytes + MAX_BODY_BYTES, "{pending}");
+        let batch = peer.batch_with("trace_events").await;
+        arrived.insert(batch["batch_id"].to_string(), events_in(&batch));
+        peer.confirm(&batch);
+    }
+    assert_eq!(run.link.delivery().dropped_events, 0);
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn batches_expire_while_the_control_plane_is_away() {
+    let mut answers = vec![Answer::Open];
+    answers.extend([Answer::Refused; 20]);
+    let mut run = Run::start(answers);
+    let mut peer = run.peer().await;
+    run.source.queue_events(3);
+    peer.batch_with("trace_events").await;
+    drop(peer);
+    sleep(120).await;
+    let delivery = run.link.delivery();
+    assert_eq!((delivery.pending_batches, delivery.pending_bytes), (0, 0));
+    assert_eq!(delivery.dropped_events, 3);
+    let lost: usize = lock(&run.source.lost)
+        .iter()
+        .map(|counts| counts.events)
+        .sum();
+    assert_eq!(lost, 3);
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn something_urgent_or_a_full_queue_does_not_wait_for_the_interval() {
+    for urgent in [true, false] {
+        let mut run = Run::start(Vec::new());
+        let mut batches = confirming(run.peer().await);
+        // The fills are at 0.25 s, 1.25 s and so on: this is just after one.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        let flag = if urgent {
+            &run.source.urgent
+        } else {
+            &run.source.full
+        };
+        flag.store(true, Ordering::Relaxed);
+        run.source.queue_events(1);
+        let queued = Instant::now();
+        next_with(&mut batches, "trace_events").await;
+        let waited = queued.elapsed();
+        assert!(waited <= Duration::from_millis(250), "{urgent} {waited:?}");
+        run.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_drains_four_full_batches() {
+    let mut run = Run::start(Vec::new());
+    let mut batches = confirming(run.peer().await);
+    for _ in 0..5 {
+        run.source.queue_events(500);
+    }
+    let source = run.source.clone();
+    run.finish().await;
+    let mut events = 0;
+    while let Some(batch) = batches.recv().await {
+        events += events_in(&batch);
+    }
+    assert_eq!(events, 2000);
+    assert_eq!(lock(&source.queued).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unchanged_rule_lists_go_once() {
+    let mut run = Run::start(Vec::new());
+    *lock(&run.source.slow) = json!({
+        "trace_status": {},
+        "rule_stats": {"blocklist": [{"ip": "192.0.2.1", "hits": 1}]},
+    });
+    let mut batches = confirming(run.peer().await);
+    let first = next_with(&mut batches, "trace_status").await;
+    assert!(!first["rule_stats"]["blocklist"].is_null(), "{first}");
+    let second = next_with(&mut batches, "trace_status").await;
+    assert!(second["rule_stats"].is_null(), "{second}");
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_takes_the_filter_off_before_the_last_batch_and_takes_no_other() {
+    let mut run = Run::start(Vec::new());
+    let peer = run.peer().await;
+    give_filter(&peer, &run.sink).await;
+    run.source.queue_events(1);
+    run.stop.cancel();
+    // The last batch waits for its receipt, so the stream still listens.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    peer.send(command("trace:forward_filter", "{}"));
+    run.task.await.expect("the stream task ends");
+    assert_eq!(
+        lock(&run.source.filled_under).last(),
+        Some(&FilterState::Off)
+    );
+    let filters = lock(&run.sink.filters).clone();
+    assert_eq!(
+        filters,
+        [FilterState::Invalid, FilterState::Off, FilterState::Off]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_filter_of_a_stream_ends_with_it() {
+    let mut run = Run::start(Vec::new());
+    let peer = run.peer().await;
+    give_filter(&peer, &run.sink).await;
+    drop(peer);
+    let _next = run.peer().await;
+    assert_eq!(
+        *lock(&run.sink.filters),
+        [FilterState::Invalid, FilterState::Off]
+    );
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gzip_ends_with_the_stream_that_asked_for_it() {
+    let mut run = Run::start(Vec::new());
+    let first = run.peer().await;
+    first.send(command("telemetry:demand", r#"{"telemetry_gzip":true}"#));
+    while run.link.delivery().compression != Compression::Gzip {
+        tokio::task::yield_now().await;
+    }
+    drop(first);
+    let mut batches = confirming(run.peer().await);
+    assert_eq!(run.link.delivery().compression, Compression::None);
+    run.source.queue_events(1);
+    let batch = next_with(&mut batches, "trace_events").await;
+    assert_eq!(batch["telemetry_delivery"]["compression"], "none");
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_room_does_not_count_towards_the_resend() {
+    let (source, sink) = parts();
+    let agent = agent(&source, &sink, Report::default());
+    let (tx, mut rx) = channel();
+    for _ in 0..QUEUE {
+        tx.try_send(AgentMessage::default()).expect("room");
+    }
+    let session = Session::new(&agent, tx);
+    session.retain_fast(FastBatch {
+        trace_events: vec![record(event("sh"))],
+        ..FastBatch::default()
+    });
+    let reader = async {
+        sleep(5).await;
+        for _ in 0..QUEUE {
+            rx.recv().await.expect("a message");
+        }
+    };
+    let (sent, ()) = tokio::join!(session.flush(), reader);
+    assert!(sent);
+    assert!(!session.flush().await, "just sent, so not due again");
+}
+
+/// In real time: a paused clock does not move while a call of the sink hangs.
+#[tokio::test]
+async fn a_busy_sink_does_not_cost_the_last_batch() {
+    let mut run = Run::start(Vec::new());
+    let mut batches = confirming(run.peer().await);
+    let (release, held) = std::sync::mpsc::channel();
+    *lock(&run.sink.held) = Some(held);
+    run.source.queue_events(2);
+    let started = Instant::now();
+    run.stop.cancel();
+    let batch = timeout(FINAL_FLUSH, next_with(&mut batches, "trace_events"));
+    assert_eq!(events_in(&batch.await.expect("sent")), 2);
+    let ended = timeout(FINAL_FLUSH, run.task).await;
+    ended.expect("in time").expect("the stream task ends");
+    assert!(started.elapsed() < FINAL_FLUSH, "{:?}", started.elapsed());
+    release.send(()).expect("still held");
+}
+
+#[tokio::test]
+async fn the_heartbeat_carries_the_host_facts_read_off_the_stream_task() {
+    let (source, sink) = parts();
+    let report = Report::default();
+    let threads = report.threads.clone();
+    let agent = agent(&source, &sink, report);
+    let (tx, mut rx) = channel();
+    let session = Session::new(&agent, tx);
+    session.handle(welcome()).await.expect("the stream stays");
+    let first = tokio::select! {
+        never = session.heartbeat_loop() => match never {},
+        first = rx.recv() => first.expect("a heartbeat"),
+    };
+    let Some(Kind::Heartbeat(heartbeat)) = first.kind else {
+        panic!("not a heartbeat: {first:?}");
+    };
+    assert_eq!(heartbeat.host_info_json, br#"{"hostname":"edge-1"}"#);
+    // The security data at the welcome, the host info with the heartbeat.
+    let threads = lock(&threads);
+    assert_eq!(threads.len(), 2);
+    assert!(!threads.contains(&thread::current().id()));
 }

@@ -78,12 +78,12 @@ fn golden_last_good_write() {
         }
         let bundles = agent(&Arc::new(Host::new()), dir.path());
         if let Some(pinned) = &input.pinned_endpoints {
-            bundles.pin_control_plane(pinned);
+            bundles.save_control_plane(pinned);
         }
         let body = format!(r#"{{"ebpf_state":{}}}"#, input.ebpf_state);
         bundles.apply(input.generation, body.as_bytes()).unwrap();
         if input.update_endpoints {
-            bundles.pin_control_plane(input.later_endpoints.as_deref().unwrap_or_default());
+            bundles.save_control_plane(input.later_endpoints.as_deref().unwrap_or_default());
         }
         case.check(&written(dir.path()));
     }
