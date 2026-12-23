@@ -155,6 +155,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 
 	var seq uint64
 	var evCur, trCur sseCursor
+	var enfCur uint64
 	if channels["events"] && h.Manager != nil {
 		evCur.pos = h.Manager.RecentEventsEnd()
 	}
@@ -167,7 +168,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 		}
 	}()
 
-	h.sendInitialBurst(w, channels, &seq)
+	h.sendInitialBurst(w, channels, &seq, &enfCur)
 	if err := w.Flush(); err != nil {
 		return
 	}
@@ -186,7 +187,7 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 			h.sendTrace(w, &seq, &trCur)
 		}
 		if channels["enforcement"] && h.Trace != nil {
-			h.sendEnforcement(w, &seq)
+			h.sendEnforcement(w, &seq, &enfCur)
 		}
 
 		// Medium channels, every 3s.
@@ -220,8 +221,9 @@ func (h *SSEHandler) streamLoop(w *bufio.Writer, channels map[string]bool) {
 
 // sendInitialBurst pushes current snapshots for the subscribed channels
 // immediately. The events and trace channels have none: they carry only what
-// arrives after the connection opens.
-func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool, seq *uint64) {
+// arrives after the connection opens. The enforcement channel starts with the
+// log as it is, then carries what is new or changed in it.
+func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool, seq, enfCur *uint64) {
 	if channels["status"] {
 		h.sendStatus(w, seq)
 	}
@@ -238,7 +240,7 @@ func (h *SSEHandler) sendInitialBurst(w *bufio.Writer, channels map[string]bool,
 		h.sendStats(w, seq)
 	}
 	if channels["enforcement"] && h.Trace != nil {
-		h.sendEnforcement(w, seq)
+		h.sendEnforcement(w, seq, enfCur)
 	}
 }
 
@@ -312,8 +314,9 @@ func (h *SSEHandler) sendStats(w *bufio.Writer, seq *uint64) {
 	writeSSE(w, "stats", seq, s)
 }
 
-func (h *SSEHandler) sendEnforcement(w *bufio.Writer, seq *uint64) {
-	entries := h.Trace.GetEnforcementLog(500)
+func (h *SSEHandler) sendEnforcement(w *bufio.Writer, seq, cur *uint64) {
+	entries, next := h.Trace.EnforcementLogSince(*cur, 500)
+	*cur = next
 	if len(entries) == 0 {
 		return
 	}

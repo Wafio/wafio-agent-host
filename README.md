@@ -143,11 +143,15 @@ allows DNS until the address is known. If this check refuses the policy, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 
-A change to a running firewall is refused only when it takes SSH access away.
-When the policy in force does not open the required port either, the change is
-applied and the log names the port, as long as it keeps an SSH port that is open
-now. In that state the agent also reports the open SSH ports to the control
-plane, so that the policy can still be edited there.
+A change to a running firewall that fails this check is refused, with one
+exception. It is applied, and the log names the port, when the policy in force
+does not open that port either and the change certainly takes no SSH access
+away: an SSH listener was found, the policy in force is enforced and drops by
+default, every rule that lets an SSH port in and every allowlist entry stays, no
+rule that drops an SSH port is new, no block of half an address family or more
+is added, and geo allow mode gets no tighter. In that state the agent also
+reports the open SSH ports to the control plane, so that the policy can still be
+edited there.
 
 ### Kill with BPF-LSM
 
@@ -578,16 +582,16 @@ directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. T
 slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
 
-The enforcement log is bounded too: when it is full it gives up its oldest least
-severe entry, so kills stay longest, then HIGH and CRITICAL events. A kill that
-fails again for the same policy and process within a minute goes before all of
-these; until then it is kept and sent like any other. The journal gets each line
-about one policy and process at most once a minute, with the number left out
-before it. The local
-API also shows the entries already sent to the control plane, until new ones
-need their room. Clearing the log through the API empties what it shows. Entries
-not yet sent are still sent, unless the log fills up: it gives up cleared
-entries first.
+The enforcement log is bounded too: when it is full it gives up its oldest
+least severe entry, so kills stay longest, then HIGH and CRITICAL events. A
+kill that fails again for the same policy or chain, process and kind of event
+within a minute goes before all of these; until then it is kept and sent like
+any other. The journal gets each line about one policy and process at most once
+a minute, with the number left out before it. The local API also shows the
+entries already sent to the control plane, until new ones need their room. Its
+event stream sends a new client the log once, then each new or changed entry.
+Clearing the log through the API empties what it shows. Entries not yet sent
+are still sent, unless the log fills up: it gives up cleared entries first.
 
 ### Memory use and map sizes
 

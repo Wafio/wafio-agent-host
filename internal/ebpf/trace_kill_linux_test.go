@@ -89,6 +89,13 @@ func TestRefusedKillLinesAreLimited(t *testing.T) {
 	if n := strings.Count(out.String(), "\n"); n != 3 {
 		t.Fatalf("%d lines, want one per policy:\n%s", n, out.String())
 	}
+	// Another process, and a later one with the same PID, get their own line.
+	for _, evt := range []TraceEvent{{PID: 301, ProcessStartNs: 7}, {PID: 300, ProcessStartNs: 8}} {
+		tm.logProcess(&evt, 3, "simulate (dry-run) pid=%d policy=%d would have been killed/alerted", evt.PID, 3)
+	}
+	if n := strings.Count(out.String(), "\n"); n != 5 {
+		t.Fatalf("%d lines, want one per process:\n%s", n, out.String())
+	}
 	if got := len(tm.GetEnforcementLog(0)); got != 100 {
 		t.Fatalf("%d entries, want every refused kill", got)
 	}

@@ -62,7 +62,7 @@ func TestIsSSHDaemon(t *testing.T) {
 // A change is refused only when it takes SSH access away: root's sshd on 22, a
 // user's on 2222, and a policy in force that opens 2222 only.
 func TestGuardJudgesAChangeAgainstThePolicyInForce(t *testing.T) {
-	conntrack := &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}}
+	conntrack := &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, EnableConntrack: true}}
 	denyAll := &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}
 	allowAll := &PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "allow"}
 	allow := func(ports ...uint16) (rules []PortPolicyAPI) {
@@ -111,5 +111,11 @@ func TestGuardJudgesAChangeAgainstThePolicyInForce(t *testing.T) {
 		if got := reportedSSHPorts(tc.state); !slices.Equal(got, tc.report) {
 			t.Errorf("%s: reported %v, want %v", tc.name, got, tc.report)
 		}
+	}
+	// A policy in force that drops nothing decides nothing.
+	observed := inForce(denyAll, 2222)
+	observed.cfg = &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, MonitorOnly: true, EnableConntrack: true}}
+	if got := reportedSSHPorts(observed); !slices.Equal(got, []uint16{22}) {
+		t.Errorf("monitor only: reported %v", got)
 	}
 }

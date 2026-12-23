@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -40,6 +41,36 @@ func TestRepeatedFailedKillsLeaveTheLogFirst(t *testing.T) {
 	}
 }
 
+// A failed kill is a repeat only of the same kind: the first one for another
+// chain, another kind of event or another severity stays like any first one.
+func TestFirstFailedKillOfAKindStays(t *testing.T) {
+	harmless := TraceEvent{PID: 300, ProcessStartNs: 7, TimestampNs: 1, EventType: 1, Severity: SevInfo}
+	otherType, moreSevere := harmless, harmless
+	otherType.TimestampNs, otherType.EventType = 2, 5
+	moreSevere.TimestampNs, moreSevere.Severity = 2, SevCritical
+	chain := func(pe *PolicyEngine, label string, evt TraceEvent) {
+		pe.RecordCorrelationKill(label, evt, false)
+		pe.RecordSignalOutcome(0, evt, errors.New("refused"))
+	}
+	policy := func(pe *PolicyEngine, evt TraceEvent) { pe.RecordSignalOutcome(1, evt, errors.New("refused")) }
+	another := harmless
+	another.TimestampNs = 2
+	for name, record := range map[string]func(*PolicyEngine){
+		"another chain":      func(pe *PolicyEngine) { chain(pe, "one", harmless); chain(pe, "two", another) },
+		"another event type": func(pe *PolicyEngine) { policy(pe, harmless); policy(pe, otherType) },
+		"a higher severity":  func(pe *PolicyEngine) { policy(pe, harmless); policy(pe, moreSevere) },
+	} {
+		pe := NewPolicyEngine()
+		record(pe)
+		for i := range pe.maxLogEntries {
+			pe.appendLogLocked(EnforcementLogEntry{Action: "alert", Event: TraceEvent{PID: 1000 + uint32(i)}})
+		}
+		if !slices.ContainsFunc(pe.DrainEnforcementLog(0), func(e EnforcementLogEntry) bool { return e.Event.TimestampNs == 2 }) {
+			t.Errorf("%s: the second failed kill is gone", name)
+		}
+	}
+}
+
 // Repeats are not folded: each attempt is one entry for the control plane.
 func TestEveryFailedKillIsSent(t *testing.T) {
 	pe := NewPolicyEngine()
@@ -71,5 +102,39 @@ func TestRepeatFilter(t *testing.T) {
 		if len(f.seen) > maxRepeatKeys {
 			t.Fatalf("%d keys held", len(f.seen))
 		}
+	}
+}
+
+// An entry that becomes a repeat after an eviction searched past it is still
+// given up first.
+func TestEntryThatBecomesARepeatLaterLeavesFirst(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 4
+	add := func(e EnforcementLogEntry) {
+		pe.mu.Lock()
+		defer pe.mu.Unlock()
+		pe.appendLogLocked(e)
+	}
+	first := TraceEvent{PID: 300, ProcessStartNs: 7, TimestampNs: 1}
+	second := first
+	second.TimestampNs = 2
+	add(EnforcementLogEntry{PolicyID: 1, Action: "kill", Event: first})
+	add(EnforcementLogEntry{PolicyID: 1, Action: "kill", Event: second})
+	for range 3 {
+		add(EnforcementLogEntry{Action: "alert"})
+	}
+	pe.RecordSignalOutcome(1, first, errors.New("refused"))
+	pe.RecordSignalOutcome(1, second, errors.New("refused"))
+	add(EnforcementLogEntry{Action: "alert"})
+	alerts := 0
+	for _, e := range pe.GetEnforcementLog(0) {
+		if e.Action == "alert" {
+			alerts++
+		} else if e.Event.TimestampNs != 1 {
+			t.Error("the repeat stayed")
+		}
+	}
+	if alerts != 3 {
+		t.Errorf("%d alerts left, want 3", alerts)
 	}
 }

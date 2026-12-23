@@ -14,7 +14,7 @@ import (
 
 // hangingEnviron makes the environ of pid in the fake proc a pipe nobody
 // writes to, as a read that waits on the process does. The returned function
-// lets one waiting read finish.
+// lets every read finish, waiting or not yet started.
 func hangingEnviron(t *testing.T, proc string, pid uint32) func() {
 	t.Helper()
 	path := filepath.Join(proc, strconv.FormatUint(uint64(pid), 10), "environ")
@@ -25,11 +25,19 @@ func hangingEnviron(t *testing.T, proc string, pid uint32) func() {
 		t.Fatal(err)
 	}
 	return func() {
-		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		// A writer wakes every read that waits, and later reads find an empty
+		// file. Opening to read and write never blocks on a pipe.
+		pipe, err := os.OpenFile(path, os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = f.Close()
+		defer func() { _ = pipe.Close() }()
+		if err := os.WriteFile(path+".empty", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".empty", path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -103,8 +111,7 @@ func TestUserspaceKillDoesNotWaitForTheProcess(t *testing.T) {
 		t.Error("curl is protected")
 	}
 
-	release() // the kill's read
-	release() // the arm's
+	release()
 	for deadline := time.Now().Add(10 * time.Second); reasons(4242) == ""; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no outcome once the check answered")
