@@ -37,6 +37,7 @@ async fn only_healthz_answers_without_the_token() {
     }
     let open = server.call("GET", "/healthz", None, None).await;
     assert_eq!(open.status, 200);
+    assert_eq!(open.headers["server"], "wafio-agent");
     for path in ["/internal/config", "/v1/analyze", "/nope"] {
         assert_eq!(server.get(path).await.status, 404, "{path}");
     }
