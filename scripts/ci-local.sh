@@ -106,11 +106,11 @@ step "gate script tests" script_tests
 step "proto copy" scripts/sync-proto.sh --check
 step "cargo fmt" cargo fmt --all --check
 step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+step "eBPF objects" ebpf_objects
 step "cargo test" cargo test --locked --workspace
 step "cargo deny" cargo deny --locked check
 step "crate advisories" python3 -B scripts/advisories.py Cargo.lock
 step "crate notices" python3 -B scripts/gen-notices.py --check NOTICES.txt
-step "eBPF objects" ebpf_objects
 if [ "$(id -u)" = 0 ]; then
   step "kernel verifier" verifier
 else

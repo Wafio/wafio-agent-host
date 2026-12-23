@@ -2,3 +2,5 @@
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"
+# The kernel lab runs static test binaries.
+targets = ["x86_64-unknown-linux-musl"]

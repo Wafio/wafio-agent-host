@@ -22,5 +22,7 @@ WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-kernel.test \
   -test.count=1 -test.v -test.timeout=10m -test.run "$tests" 2>&1 | grep -v '^=== '
 WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-lab.test --ignored --nocapture --test-threads=1 2>&1
 echo "LAB-RUST-EXIT $?"
+WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-unit.test --nocapture --test-threads=1 loader::tests::kernel 2>&1
+echo "LAB-RUST-EXIT $?"
 echo "LAB-END"
 poweroff -f

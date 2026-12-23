@@ -4,12 +4,13 @@
 # the denial tests, which skip on a kernel without bpf in its LSM list (every
 # little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
 # object. Then the lab test of crates/bpf, a static musl binary, attaches all four
-# objects through the crate, reads ring and perf events and detaches.
+# objects through the crate, reads ring and perf events and detaches. The loader's
+# kernel tests of the crate, which need root, run from its unit test binary.
 #
 #   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
 #   LAB_TESTS='^TestKernelLSMDenies$' scripts/kernel-lab/run.sh
-#   LAB_TESTS='^$' scripts/kernel-lab/run.sh       the Rust lab test only
+#   LAB_TESTS='^$' scripts/kernel-lab/run.sh       the Rust tests only
 #
 # Needs Linux, Docker, Go, Rust with the x86_64-unknown-linux-musl target and
 # /dev/kvm (without it QEMU runs in TCG, many times slower). The kernels come from the distribution archives once and are kept in
@@ -33,9 +34,12 @@ cd "$root"
 echo "kernel-lab: building the objects and the test binary" >&2
 scripts/build-ebpf.sh >/dev/null
 CGO_ENABLED=0 go test -c -o build/ebpf-kernel.test ./internal/ebpf/
-rust_test=$(cargo test --locked -p wafio-host-bpf --test lab --target x86_64-unknown-linux-musl --no-run \
-  --message-format=json-render-diagnostics | sed -n 's/.*"executable":"\([^"]*\/lab-[^"]*\)".*/\1/p')
-[ -x "$rust_test" ] || { echo "kernel-lab: cargo built no lab test binary" >&2; exit 1; }
+built=$(cargo test --locked -p wafio-host-bpf --lib --test lab --target x86_64-unknown-linux-musl --no-run \
+  --message-format=json-render-diagnostics)
+binary() { sed -n 's/.*"executable":"\([^"]*\/'"$1"'-[^"]*\)".*/\1/p' <<<"$built"; }
+rust_test=$(binary lab)
+rust_unit=$(binary wafio_host_bpf)
+[ -x "$rust_test" ] && [ -x "$rust_unit" ] || { echo "kernel-lab: cargo built no test binaries" >&2; exit 1; }
 for k in "${kernels[@]}"; do
   fetch "$k"
   fetch_modules "$k"
@@ -49,6 +53,7 @@ mkdir -p "$work/root/objs"
 cp -r build/ebpf "$work/root/objs/ebpf"
 cp build/ebpf-kernel.test "$work/root/objs/"
 cp "$rust_test" "$work/root/objs/rust-lab.test"
+cp "$rust_unit" "$work/root/objs/rust-unit.test"
 for k in "${kernels[@]}"; do
   mkdir -p "$work/root/modules/$k"
   cp "$cache/$k/modules/"* "$work/root/modules/$k/"
@@ -78,7 +83,7 @@ for k in "${kernels[@]}"; do
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf wafio_lab_kernel=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
   grep -aE '^(LAB-|--- |test )' "$log" || true
-  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RUST-EXIT 0' "$log" || grep -q '^--- FAIL' "$log"; then
+  if ! grep -q '^LAB-END' "$log" || [ "$(grep -c '^LAB-RUST-EXIT 0' "$log")" != 2 ] || grep -q '^--- FAIL' "$log"; then
     echo "   FAILED (see $log)"
     failed=$((failed + 1))
   fi
