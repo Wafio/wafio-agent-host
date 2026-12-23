@@ -62,9 +62,8 @@ type savedFirewall struct {
 	Version    int       `json:"version"`
 	Generation int64     `json:"generation"` // desired-state generation from the control plane
 	SavedAt    time.Time `json:"saved_at"`
-	// ControlPlane: the endpoints written to wafio_cp_endpoints when saved
-	// (and refreshed when they change), to seed the dataplane at start when
-	// the control plane cannot be resolved.
+	// ControlPlane: the endpoints to seed the dataplane with at start when the
+	// control plane cannot be resolved (see cpEndpointsToSave).
 	ControlPlane []string        `json:"control_plane,omitempty"`
 	State        json.RawMessage `json:"ebpf_state"`
 }
@@ -109,9 +108,7 @@ func endpointStrings(eps []netip.AddrPort) []string {
 // endpoints (0600, atomic rename).
 func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
 	rec := savedFirewall{Version: 1, Generation: generation, SavedAt: time.Now().UTC(), State: raw}
-	if p := pinnedCPEndpoints.Load(); p != nil {
-		rec.ControlPlane = endpointStrings(*p)
-	}
+	rec.ControlPlane = endpointStrings(cpEndpointsToSave())
 	writeSavedFirewall(&rec)
 }
 
@@ -148,7 +145,7 @@ func writeSavedFirewall(rec *savedFirewall) {
 	}
 }
 
-// updateSavedControlPlane records new pinned endpoints in the saved record.
+// updateSavedControlPlane records new endpoints in the saved record.
 func updateSavedControlPlane(eps []netip.AddrPort) {
 	rec, _, _ := loadLastGoodFirewall()
 	if rec == nil {
@@ -274,6 +271,9 @@ func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 	if rec == nil {
 		setPolicySource(policySourceInfo{Source: "default"})
 		return
+	}
+	if eps := rec.endpoints(); len(eps) > 0 {
+		provenCPEndpoint.CompareAndSwap(nil, &eps[0])
 	}
 	pinned := refreshControlPlaneEndpoints(ctx, serverAddr)
 	if len(pinned) == 0 {

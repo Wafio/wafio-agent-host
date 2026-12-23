@@ -3,9 +3,13 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +17,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/agentcore"
+	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
+	"google.golang.org/grpc/peer"
 )
 
 // recordFiles points the record locations at temporary directories.
@@ -208,5 +216,161 @@ func TestRecordNotPrivateToTheAgentIsSkipped(t *testing.T) {
 		if err := os.Chmod(filepath.Dir(lib), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A DNS answer adds addresses but never removes the one the control plane
+// proved itself on, and only that one is saved.
+func TestProvenControlPlaneSurvivesAnotherDNSAnswer(t *testing.T) {
+	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
+	reset := func() {
+		pinnedCPEndpoints.Store(nil)
+		provenCPEndpoint.Store(nil)
+		answeredCPEndpoints.Store(nil)
+	}
+	reset()
+	t.Cleanup(reset)
+	resolve := func(ips ...string) []netip.AddrPort {
+		var answer agentcore.LookupNetIPFunc = func(context.Context, string, string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, ip := range ips {
+				out = append(out, netip.MustParseAddr(ip))
+			}
+			return out, nil
+		}
+		return refreshPinnedEndpoints(context.Background(), "cp.example.com:9090", &fakeCPSetter{}, answer)
+	}
+	peer := func(ip string) net.Addr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: 9090} }
+	ap := func(ip string) netip.AddrPort { return netip.MustParseAddrPort(ip + ":9090") }
+	saved := func() []netip.AddrPort {
+		rec, _, err := loadLastGoodFirewall()
+		if err != nil || rec == nil {
+			t.Fatalf("record: %v", err)
+		}
+		return rec.endpoints()
+	}
+
+	resolve("203.0.113.9")
+	markControlPlaneProven(peer("203.0.113.9"))
+	saveLastGoodFirewall([]byte(`{}`), 1)
+
+	if got := resolve("198.51.100.66"); !slices.Equal(got, []netip.AddrPort{ap("198.51.100.66"), ap("203.0.113.9")}) {
+		t.Fatalf("pinned %v", got)
+	}
+	markControlPlaneProven(peer("192.0.2.1")) // not an endpoint the stream dials
+	if got := saved(); !slices.Equal(got, []netip.AddrPort{ap("203.0.113.9")}) {
+		t.Fatalf("saved %v, want the proven address only", got)
+	}
+
+	// The control plane moved and answered on the new address.
+	markControlPlaneProven(peer("198.51.100.66"))
+	if got := saved(); !slices.Equal(got, []netip.AddrPort{ap("198.51.100.66")}) {
+		t.Fatalf("saved %v", got)
+	}
+	if got := resolve("198.51.100.66"); !slices.Equal(got, []netip.AddrPort{ap("198.51.100.66")}) {
+		t.Fatalf("the old address stays pinned: %v", got)
+	}
+
+	// Two addresses of one control plane are both kept for a start without DNS.
+	resolve("192.0.2.20", "198.51.100.66")
+	if got := saved(); len(got) != 2 || got[0] != ap("198.51.100.66") {
+		t.Fatalf("saved %v, want the proven address first and the other of its answer", got)
+	}
+}
+
+// The proven address is dialed first while the last answer names it or there
+// is none; attempts without a welcome move on.
+func TestDialOrder(t *testing.T) {
+	a, b, c := netip.MustParseAddrPort("192.0.2.1:9090"), netip.MustParseAddrPort("192.0.2.2:9090"), netip.MustParseAddrPort("192.0.2.3:9090")
+	reset := func() {
+		pinnedCPEndpoints.Store(nil)
+		provenCPEndpoint.Store(nil)
+		answeredCPEndpoints.Store(nil)
+	}
+	reset()
+	t.Cleanup(reset)
+	pinned := []netip.AddrPort{a, b, c}
+	provenCPEndpoint.Store(&c)
+	for attempt, want := range [][]netip.AddrPort{{c, a, b}, {a, b, c}, {b, c, a}, {c, a, b}} {
+		if got := dialOrder(pinned, attempt); !slices.Equal(got, want) {
+			t.Errorf("attempt %d: %v, want %v", attempt, got, want)
+		}
+	}
+	if !slices.Equal(pinned, []netip.AddrPort{a, b, c}) {
+		t.Errorf("pinned set reordered: %v", pinned)
+	}
+	// The answer no longer names the proven address: the answer's order first.
+	answeredCPEndpoints.Store(&[]netip.AddrPort{a, b})
+	for attempt, want := range [][]netip.AddrPort{{a, b, c}, {b, c, a}, {c, a, b}} {
+		if got := dialOrder(pinned, attempt); !slices.Equal(got, want) {
+			t.Errorf("proven outside the answer, attempt %d: %v, want %v", attempt, got, want)
+		}
+	}
+	answeredCPEndpoints.Store(&[]netip.AddrPort{a, c})
+	if got := dialOrder(pinned, 0); got[0] != c {
+		t.Errorf("proven inside the answer: %v", got)
+	}
+
+	// At start the configured address is another literal one than the saved
+	// record proved: it is dialed first, without a DNS answer.
+	reset()
+	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
+	provenCPEndpoint.Store(&a)
+	noDNS := func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Fatal("a literal address was looked up")
+		return nil, nil
+	}
+	moved := refreshPinnedEndpoints(context.Background(), b.String(), &fakeCPSetter{}, noDNS)
+	for attempt, want := range []netip.AddrPort{b, a, b} {
+		if got := dialOrder(moved, attempt); got[0] != want {
+			t.Errorf("changed literal address, attempt %d: %v, want %v first", attempt, got, want)
+		}
+	}
+
+	provenCPEndpoint.Store(nil)
+	if got := dialOrder(pinned, 0); !slices.Equal(got, pinned) {
+		t.Errorf("nothing proven: %v", got)
+	}
+}
+
+type welcomeStream struct {
+	agentv1.AgentControl_StreamClient
+	ctx  context.Context
+	msgs []*agentv1.ServerMessage
+}
+
+func (s *welcomeStream) Context() context.Context { return s.ctx }
+
+func (s *welcomeStream) Recv() (*agentv1.ServerMessage, error) {
+	if len(s.msgs) == 0 {
+		return nil, io.EOF
+	}
+	m := s.msgs[0]
+	s.msgs = s.msgs[1:]
+	return m, nil
+}
+
+// A welcome on the stream proves the address it came from.
+func TestWelcomeProvesTheControlPlaneAddress(t *testing.T) {
+	recordFiles(t)
+	ap := netip.MustParseAddrPort("203.0.113.9:9090")
+	pinnedCPEndpoints.Store(&[]netip.AddrPort{ap})
+	provenCPEndpoint.Store(nil)
+	dialAttempts.Store(3)
+	t.Cleanup(func() {
+		pinnedCPEndpoints.Store(nil)
+		provenCPEndpoint.Store(nil)
+		dialAttempts.Store(0)
+	})
+	stream := &welcomeStream{
+		ctx:  peer.NewContext(context.Background(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(ap)}),
+		msgs: []*agentv1.ServerMessage{{Kind: &agentv1.ServerMessage_Welcome{Welcome: &agentv1.Welcome{}}}},
+	}
+	send := func(*agentv1.AgentMessage) error { return nil }
+	if err := receiveEBPFStream(stream, newTelemetryDemand(), newTraceForwardFilter(), send); err != nil {
+		t.Fatal(err)
+	}
+	if p := provenCPEndpoint.Load(); p == nil || *p != ap || dialAttempts.Load() != 0 {
+		t.Fatalf("proven %v, attempts %d", p, dialAttempts.Load())
 	}
 }

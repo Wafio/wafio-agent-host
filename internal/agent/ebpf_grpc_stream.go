@@ -23,6 +23,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 )
 
 type ebpfGRPCStreamConfig struct {
@@ -512,6 +513,11 @@ func receiveEBPFStream(stream agentv1.AgentControl_StreamClient, demand *telemet
 			return err
 		}
 		if w := msg.GetWelcome(); w != nil {
+			// The welcome is the first thing only the real control plane can
+			// have sent: its address is proven.
+			if p, ok := peer.FromContext(stream.Context()); ok {
+				markControlPlaneProven(p.Addr)
+			}
 			log.Printf("[ebpf-grpc] welcome: agent_id=%s heartbeat=%ds",
 				w.GetAgentId(), w.GetHeartbeatSeconds())
 			// Report installed security-data components so the control plane can

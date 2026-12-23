@@ -31,6 +31,82 @@ var cpMapMissingLogged atomic.Bool
 // it an address the dataplane does not pass.
 var pinnedCPEndpoints atomic.Pointer[[]netip.AddrPort]
 
+// provenCPEndpoint is the address the control plane last answered on with its
+// certificate (at start, the one saved with the last good policy). A DNS answer
+// never takes it out of the map.
+var provenCPEndpoint atomic.Pointer[netip.AddrPort]
+
+// answeredCPEndpoints is the last DNS answer that reached the map.
+var answeredCPEndpoints atomic.Pointer[[]netip.AddrPort]
+
+// cpEndpointsToSave is what the record keeps: the pinned endpoints until a
+// stream proved one, then that one first, followed by the rest of the DNS answer
+// only when the answer names it too (more addresses of the same control plane).
+func cpEndpointsToSave() []netip.AddrPort {
+	p := provenCPEndpoint.Load()
+	if p == nil {
+		if pinned := pinnedCPEndpoints.Load(); pinned != nil {
+			return *pinned
+		}
+		return nil
+	}
+	out := []netip.AddrPort{*p}
+	if answer := answeredCPEndpoints.Load(); answer != nil && slices.Contains(*answer, *p) {
+		for _, ep := range *answer {
+			if ep != *p {
+				out = append(out, ep)
+			}
+		}
+	}
+	return out
+}
+
+// withProven adds the proven endpoint to a resolved set, last so the dial
+// order stays that of the answer. A full answer gives up its last address.
+func withProven(eps []netip.AddrPort) []netip.AddrPort {
+	p := provenCPEndpoint.Load()
+	if p == nil || slices.Contains(eps, *p) {
+		return eps
+	}
+	return append(slices.Clone(eps[:min(len(eps), agentcore.MaxControlPlaneEndpoints-1)]), *p)
+}
+
+// dialAttempts counts the stream dials since the last welcome.
+var dialAttempts atomic.Uint32
+
+// dialOrder puts the proven endpoint first while the last answer names it, or
+// before there is one; a control plane that moved is dialed where DNS or the
+// configured address now points. Each further attempt without a welcome starts
+// one endpoint later, so no single endpoint holds the dialer.
+func dialOrder(pinned []netip.AddrPort, attempt int) []netip.AddrPort {
+	order := slices.Clone(pinned)
+	p, answer := provenCPEndpoint.Load(), answeredCPEndpoints.Load()
+	if p != nil && (answer == nil || slices.Contains(*answer, *p)) {
+		if i := slices.Index(order, *p); i > 0 {
+			order = append([]netip.AddrPort{*p}, slices.Delete(order, i, i+1)...)
+		}
+	}
+	n := attempt % len(order)
+	return append(order[n:], order[:n]...)
+}
+
+// markControlPlaneProven records the peer of a stream that passed TLS, when it
+// is one of the pinned endpoints (without pins the peer may be a proxy).
+func markControlPlaneProven(peer net.Addr) {
+	dialAttempts.Store(0)
+	tcp, ok := peer.(*net.TCPAddr)
+	pinned := pinnedCPEndpoints.Load()
+	if !ok || pinned == nil {
+		return
+	}
+	ap := netip.AddrPortFrom(tcp.AddrPort().Addr().Unmap(), tcp.AddrPort().Port())
+	if !slices.Contains(*pinned, ap) {
+		return
+	}
+	provenCPEndpoint.Store(&ap)
+	updateSavedControlPlane(cpEndpointsToSave())
+}
+
 // cpEndpointSetter is the slice of *wafebpf.Manager used here.
 type cpEndpointSetter interface {
 	SetControlPlaneEndpoints([]netip.AddrPort) error
@@ -62,6 +138,8 @@ func refreshPinnedEndpoints(ctx context.Context, serverAddr string, mgr cpEndpoi
 		log.Printf("[ebpf-grpc] control-plane pass-through not refreshed (keeping previous): %v", err)
 		return previous()
 	}
+	answer := endpoints
+	endpoints = withProven(answer)
 	if err := mgr.SetControlPlaneEndpoints(endpoints); err != nil {
 		if errors.Is(err, wafebpf.ErrNoControlPlaneMap) {
 			if cpMapMissingLogged.CompareAndSwap(false, true) {
@@ -77,8 +155,9 @@ func refreshPinnedEndpoints(ctx context.Context, serverAddr string, mgr cpEndpoi
 		changed = !slices.Equal(*p, endpoints)
 	}
 	pinnedCPEndpoints.Store(&endpoints)
+	answeredCPEndpoints.Store(&answer)
 	if changed {
-		updateSavedControlPlane(endpoints)
+		updateSavedControlPlane(cpEndpointsToSave())
 	}
 	return endpoints
 }
@@ -118,7 +197,8 @@ func controlPlaneDialTarget(serverAddr string, pinned []netip.AddrPort) (string,
 		return serverAddr, nil
 	}
 	target := "passthrough:///" + net.JoinHostPort(host, strconv.Itoa(int(port)))
-	return target, []grpc.DialOption{grpc.WithContextDialer(pinnedDialer(pinned))}
+	order := dialOrder(pinned, int(dialAttempts.Add(1)-1))
+	return target, []grpc.DialOption{grpc.WithContextDialer(pinnedDialer(order))}
 }
 
 // pinnedDialer tries each endpoint in order, five seconds each.
