@@ -218,6 +218,33 @@ which is why its total is larger. The trace maps add 4.8 MiB at the smallest sca
 and 19 MiB at full scale (the ring and `trace_open_pending`). The README table
 lists the totals by host memory.
 
+## The agent on each kernel
+
+`scripts/kernel-lab/agent.sh` runs the whole agent, under systemd and its shipped
+unit, in a VM of each kernel of the lab. The VM has the userland of the distribution,
+a veth pair into a namespace for the packets and the fake control plane of the bench
+lab. While the Go agent is in the tree it runs the same scenarios, and a check fails
+when a value is not the expected one or when the two agents show different values.
+Differences that are meant carry their reason and are listed as `KNOWN`.
+
+```sh
+flock ~/wr/hr-heavy.lock scripts/kernel-lab/agent.sh debian12   # one kernel
+scripts/kernel-lab/agent.sh                                     # all six
+LAB_REUSE=1 scripts/kernel-lab/agent.sh debian11                # binaries of the last run
+```
+
+| Scenario | What it checks |
+|---|---|
+| Start and stop | Start without a control plane or a saved firewall; what is on the interface before and after a stop. |
+| Restore | The saved firewall after a stop, with the control plane unreachable and with none configured; after `SIGKILL` and the restart by systemd; after `systemctl restart`. |
+| Firewall | Block and allow lists with expiry, ingress and egress deny, port rules, egress blocklist, rate limit and SYN pressure, against real connections. |
+| Trace | An event of every kind the agent lists, alert, kill, kill in the kernel, denial by BPF-LSM, and that protected processes and journald stay up. |
+| Local API | Both token files and what each token may call. |
+| Upgrade and rollback | From a running Go agent to the Rust agent and back, stopped and killed, with the control plane out of reach at each start. |
+
+The console log of each kernel is `build/agent-lab/<kernel>.log`; its `LAB-CHECK`
+lines hold the value each agent showed.
+
 ## Performance harness
 
 `scripts/bench-lab/run.sh` measures the host agent in a KVM guest: the agent as root in

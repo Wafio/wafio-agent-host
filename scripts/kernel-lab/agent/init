@@ -1,0 +1,23 @@
+#!/lab/busybox sh
+# First program of the lab VM: loads the modules, moves the userland into a tmpfs, which systemd needs to sandbox
+# its units, and hands over to systemd.
+B=/lab/busybox
+$B mount -t proc proc /proc
+$B mount -t devtmpfs devtmpfs /dev
+# clsact, BPF filters and veth are modules.
+for m in $($B cat /lab/modules/order.txt); do
+  $B insmod "/lab/modules/$m" || $B echo "LAB-INFO insmod $m failed"
+done
+$B mkdir -p /newroot
+# A tmpfs root is world-writable unless told otherwise, and the agent does not trust paths below such a directory.
+$B mount -t tmpfs -o size=75%,mode=755 tmpfs /newroot
+cd /
+for d in *; do
+  case $d in proc | sys | dev | newroot) ;; *) $B cp -a "$d" /newroot/ ;; esac
+done
+$B mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp
+$B cp /newroot/lab/wafio-lab.service /newroot/etc/systemd/system/
+$B umount /proc /dev
+# busybox switches the root only when there is an /init to delete.
+$B touch /init
+exec $B switch_root /newroot /lib/systemd/systemd

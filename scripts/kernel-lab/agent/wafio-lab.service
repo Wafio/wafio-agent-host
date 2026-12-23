@@ -1,0 +1,12 @@
+[Unit]
+Description=Scenarios of the agent lab
+Requires=multi-user.target
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /lab/lab.py
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TimeoutStartSec=900
