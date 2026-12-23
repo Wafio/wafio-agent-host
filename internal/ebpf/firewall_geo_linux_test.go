@@ -268,8 +268,8 @@ func TestKernelGeoXDPVerifiedInstructions(t *testing.T) {
 		depth := stack.FindString(p.VerifierLog)
 		t.Logf("%s: %d static instructions, %d verified instructions, %s", name,
 			len(spec.Programs[name].Instructions), n, depth)
-		if n > 500000 {
-			t.Errorf("%s: %d verified instructions, over half the 1M budget", name, n)
+		if n > firewallInsnBudget {
+			t.Errorf("%s: %d verified instructions, keep it under %d", name, n, firewallInsnBudget)
 		}
 		// The per-family programs' own frame stays at the 320 B it had
 		// before allow mode: kernels that round every frame of a call chain

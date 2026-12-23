@@ -211,13 +211,18 @@ counts include its tests. "Kernel tests" is `TestBPF*` and `TestKernel*` of
 The skips are tests that need a newer kernel feature, and the kill scenario on 6.8.
 The XDP verifier accepts `bpf_sk_lookup_tcp` and the TC verifier accepts the
 allocate-on-insert egress map on all four kernels. The verifier log counts these
-processed instructions (limit 1,000,000):
+processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns at
+600,000, a tenth above the highest):
 
 | Kernel | `wafio_xdp_v4` | `wafio_xdp_v6` | `wafio_tc_egress` |
 |---|---|---|---|
-| 5.10, 6.1 | 314757 | 336770 | 484335 |
-| 5.15 | 434834 | 356124 | 584082 |
-| 6.8 | 192923 | 217738 | 382594 |
+| 5.10.0-43 and -46, 6.1 | 357241 | 306835 | 479122 |
+| 5.10.0-30, 5.15.0-91 and later | 465083 | 322447 | 450891 |
+| 5.15.0-25 | 442616 | 374444 | 485654 |
+| 5.15.0-72 | 483151 | 414257 | 548371 |
+| 6.8 | 202307 | 268352 | 362519 |
+| 6.12 | 206863 | 202246 | 249725 |
+| 6.17 | 225893 | 205508 | 295889 |
 
 The same tests also pass on kernel 6.17 (the build host, as root).
 
