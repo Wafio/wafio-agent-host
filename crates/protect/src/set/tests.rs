@@ -123,6 +123,7 @@ fn a_replaced_binary_stays_protected_and_a_file_that_only_reads_as_one_does_not(
     let set = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
     let real = Running::start(&tree, &program);
     let posing = Running::start(&tree, &marked);
+    set.refresh_paths();
     let reason = |child: &Running| set.protects(process(child.0.id(), "")).map(|p| p.reason);
     let expected = format!("protected executable {}", program.display());
     assert_eq!(reason(&real).as_deref(), Some(expected.as_str()));
@@ -164,6 +165,7 @@ fn a_replaced_binary_with_a_backup_name_stays_protected_once_a_refresh_saw_its_f
     assert_eq!(tgids.entries().len(), 1);
     // A name left is no proof of a replaced image to a set that never saw the file.
     let fresh = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
+    fresh.refresh_paths();
     assert_eq!(fresh.protects(process(pid, "")), None);
 }
 
@@ -218,10 +220,58 @@ fn a_traced_process_is_protected_only_when_it_is_root() {
     }
     let settings = settings(&[], &[daemon.to_str().unwrap()], true);
     let set = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
+    set.refresh_paths();
     let protected = |pid| set.protects(process(pid, "")).is_some();
     assert!(protected(200));
     assert!(!protected(201), "its tracer can make it run anything");
     assert!(protected(202), "only root can trace it");
+}
+
+#[test]
+fn a_glance_tells_all_but_the_processes_that_run_a_file_by_a_protected_name() {
+    let tree = Tree::new();
+    let sshd = tree.file("sys/sshd", 0o755);
+    tree.process(200, &sshd);
+    tree.process(201, &tree.file("sys/curl", 0o755));
+    tree.process(202, &sshd);
+    fs::remove_file(tree.path("proc/202/exe")).unwrap();
+    tree.stat(202, start_of(202), 0x0020_0000);
+    let set = daemons(&tree, maps(&FakeMap::new(16)));
+
+    let protected = |reason: &str| {
+        Glance::Protected(Protection {
+            reason: reason.to_owned(),
+        })
+    };
+    let glance = |pid| set.glance(process(pid, "sshd"));
+    assert_eq!(glance(1), protected("pid 1"));
+    assert_eq!(glance(AGENT), protected("the agent itself"));
+    assert_eq!(glance(200), Glance::Candidate);
+    assert_eq!(glance(201), Glance::Unprotected);
+    assert_eq!(glance(202), protected("protected kernel thread sshd"));
+    assert_eq!(glance(999), Glance::Unprotected);
+}
+
+/// A FIFO that nobody writes to stands for a process that holds its memory lock.
+#[test]
+fn the_environment_is_not_read_by_a_glance_nor_for_a_process_that_fails_another_check() {
+    let tree = Tree::new();
+    let sshd = tree.file("sys/sshd", 0o755);
+    tree.process(200, &sshd);
+    tree.status(200, 1000, 2);
+    let environ = tree.path("proc/200/environ");
+    fs::remove_file(&environ).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &environ,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR,
+        0,
+    )
+    .unwrap();
+    let set = daemons(&tree, maps(&FakeMap::new(16)));
+    assert_eq!(set.glance(process(200, "sshd")), Glance::Candidate);
+    assert_eq!(set.protects(process(200, "sshd")), None);
 }
 
 #[test]

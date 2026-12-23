@@ -12,9 +12,10 @@ use tracing::{info, warn};
 use wafio_host_bpf::ProtectMaps;
 
 use crate::{
-    Background, ProcessRef, ProtectSettings, Protection, SelfCheck, StartError,
+    Background, Glance, ProcessRef, ProtectSettings, Protection, SelfCheck, StartError,
     background::unavailable,
     cgroup::unit_check_available,
+    exe_link::ExeLink,
     host::Host,
     identity,
     kernel_set::{Core, Counts, KernelSet},
@@ -121,23 +122,57 @@ impl ProtectedSet {
         }
     }
 
-    /// Reads /proc anew, because the set may be seconds old.
+    /// The part of [`Self::protects`] that never waits for the process or for a file system, for the thread that reads
+    /// the events.
+    pub fn glance(&self, process: ProcessRef<'_>) -> Glance {
+        if let Some(reason) = self.never_killed(process.pid) {
+            return Glance::Protected(Protection { reason });
+        }
+        let Core { host, roster, .. } = &self.inner.core;
+        let (mut identity, _) = identity::glance(host, roster, &self.leads(), process.pid);
+        if let Some(exe) = &identity.exe
+            && roster.is_candidate(&ExeLink::parse(exe).path)
+        {
+            return Glance::Candidate;
+        }
+        if identity.comm.is_empty() {
+            identity.comm = process.comm.into();
+        }
+        roster
+            .judge(&identity)
+            .map_or(Glance::Unprotected, |reason| {
+                Glance::Protected(Protection { reason })
+            })
+    }
+
+    /// Reads /proc anew, because the set may be seconds old, and compares with the last walk of the configured paths.
+    /// It can wait for the process or for a file system.
     pub fn protects(&self, process: ProcessRef<'_>) -> Option<Protection> {
         let core = &self.inner.core;
-        // Also the broadcast and process group targets of kill(2).
-        let reason = if process.pid <= 1 {
-            format!("pid {}", process.pid)
-        } else if process.pid == core.agent_pid {
-            "the agent itself".to_owned()
-        } else {
-            let leads = self.refresh_leads();
+        let reason = self.never_killed(process.pid).or_else(|| {
+            let leads = self.leads();
             let mut identity = identity::read(&core.host, &core.roster, &leads, process.pid);
             if identity.comm.is_empty() {
                 identity.comm = process.comm.into();
             }
-            core.roster.judge(&identity)?
-        };
+            core.roster.judge(&identity)
+        })?;
         Some(Protection { reason })
+    }
+
+    /// Init and the agent, and with them the broadcast and process group targets of kill(2).
+    fn never_killed(&self, pid: u32) -> Option<String> {
+        if pid <= 1 {
+            Some(format!("pid {pid}"))
+        } else {
+            (pid == self.inner.core.agent_pid).then(|| "the agent itself".to_owned())
+        }
+    }
+
+    /// Walks the configured paths again, before a check that must see a link changed just now. It can wait for a file
+    /// system.
+    pub fn refresh_paths(&self) {
+        self.refresh_leads();
     }
 
     /// Syncs the kernel set and reports what is covered. Waits for a scan of /proc, so not for an async task.

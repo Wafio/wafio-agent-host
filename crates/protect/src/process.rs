@@ -19,6 +19,16 @@ pub struct Protection {
     pub reason: String,
 }
 
+/// What [`ProtectedSet::glance`](crate::ProtectedSet::glance) can tell of a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Glance {
+    Protected(Protection),
+    Unprotected,
+    /// It runs a file by a protected name or path; only [`ProtectedSet::protects`](crate::ProtectedSet::protects) can
+    /// tell whether that is the host's own.
+    Candidate,
+}
+
 /// A start time in the clock ticks that /proc and the kernel set use.
 pub fn start_ticks(start_ns: u64) -> u64 {
     start_ns / NS_PER_TICK

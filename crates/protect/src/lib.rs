@@ -32,7 +32,7 @@ mod watch;
 
 pub use background::Background;
 pub use error::{SettingsError, StartError};
-pub use process::{ProcessRef, Protection, start_ticks};
+pub use process::{Glance, ProcessRef, Protection, start_ticks};
 pub use self_check::SelfCheck;
 pub use set::ProtectedSet;
 pub use settings::{ProtectFlags, ProtectSettings, ProtectValues};

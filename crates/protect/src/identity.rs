@@ -1,6 +1,6 @@
 //! Reads who a process is from /proc: its file, owner, unit and namespaces.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::Path};
 
 use crate::{
     cgroup, exe_link::ExeLink, host::Host, host_exe, leads::Leads, procfs, roster::Roster,
@@ -41,7 +41,18 @@ pub(crate) struct Identity {
     pub image: Option<FileInfo>,
 }
 
-pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Identity {
+fn mount_namespace(host: &Host, dir: &Path) -> Check {
+    procfs::same_namespace(&dir.join("ns/mnt"), &host.proc_root.join("1/ns/mnt"))
+}
+
+/// What the links and the name of a process say, with its exe link as /proc shows it. The kernel answers these reads
+/// without waiting for the process or for a file system.
+pub(crate) fn glance(
+    host: &Host,
+    roster: &Roster,
+    leads: &Leads,
+    pid: u32,
+) -> (Identity, Option<OsString>) {
     let dir = host.pid_dir(pid);
     let link = procfs::exe_link(&dir);
     let mut identity = Identity {
@@ -49,20 +60,25 @@ pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Ide
         comm: procfs::comm(&dir),
         ..Identity::default()
     };
-    let mount_namespace =
-        || procfs::same_namespace(&dir.join("ns/mnt"), &host.proc_root.join("1/ns/mnt"));
+    // Kernel threads and exiting processes: only a protected name is worth the further reads.
+    if link.is_none() && roster.has_comm(&identity.comm) {
+        identity.host_mnt_ns = mount_namespace(host, &dir);
+        identity.kernel_thread = procfs::kernel_thread(&dir);
+    }
+    (identity, link)
+}
+
+/// Can wait for the process or for a file system once the process could be protected.
+pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Identity {
+    let (mut identity, link) = glance(host, roster, leads, pid);
     let (Some(link), Some(exe)) = (link, identity.exe.as_deref().map(ExeLink::parse)) else {
-        // Kernel threads and exiting processes: only a protected name is worth the further reads.
-        if roster.has_comm(&identity.comm) {
-            identity.host_mnt_ns = mount_namespace();
-            identity.kernel_thread = procfs::kernel_thread(&dir);
-        }
         return identity;
     };
     if !roster.is_candidate(&exe.path) {
         return identity;
     }
-    identity.host_mnt_ns = mount_namespace();
+    let dir = host.pid_dir(pid);
+    identity.host_mnt_ns = mount_namespace(host, &dir);
     let walk = leads.walk_of(roster, &exe.path);
     let verified_before = |file: &FileInfo| leads.seen.holds(&exe.path, file);
     let checked = host_exe::check(host, &dir, &link, walk, verified_before);
@@ -70,11 +86,12 @@ pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Ide
     identity.untrusted = checked.untrusted;
     identity.image = checked.image;
     identity.root_uids = procfs::root_uids(&dir);
-    identity.preload = procfs::loader_injection(&dir);
     identity.traced = procfs::traced(&dir);
     identity.cgroup = roster
         .units
         .get(&exe.path)
         .and_then(|unit| cgroup::of_process(&host.proc_root, pid, unit));
+    // Last, and only when all else passed: the read waits for the memory lock of the process.
+    identity.preload = roster.judge(&identity).is_some() && procfs::loader_injection(&dir);
     identity
 }

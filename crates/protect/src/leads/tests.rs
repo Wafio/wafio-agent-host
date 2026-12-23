@@ -25,6 +25,7 @@ fn scanned(tree: &Tree, roster: &Roster, leads: &Leads) -> (Vec<u32>, Vec<PathBu
 fn guard(tree: &Tree, exe_paths: &[&str], pid: u32) -> Option<String> {
     let maps = wafio_host_bpf::fake::trace_maps().protect;
     let set = ProtectedSet::new(tree.host(), &settings(&[], exe_paths, true), maps, 9999);
+    set.refresh_paths();
     set.protects(ProcessRef {
         pid,
         start_ns: 0,
