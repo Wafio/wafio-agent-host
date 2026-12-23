@@ -303,6 +303,7 @@ async fn serve_answers_for_the_parts_it_is_given() {
     let trace_status = get("/api/ebpf/trace/status").await.json();
     assert_eq!(trace_status["running"], true);
     assert_eq!(trace_status.get("forward_filter"), None);
+    assert_eq!(trace_status.get("forward_filter_digest"), None);
     assert_eq!(get("/api/ebpf/trace/config").await.status, 200);
     assert_eq!(get("/api/ebpf/trace/events").await.json(), json!([]));
     assert_eq!(get("/api/ebpf/trace/stats").await.status, 200);

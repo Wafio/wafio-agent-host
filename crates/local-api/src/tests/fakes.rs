@@ -306,6 +306,7 @@ impl Tracer for FakeTrace {
     fn status(&self) -> TraceStatus {
         TraceStatus {
             termination_mode: "unsupported",
+            forward_filter_digest: "of-the-control-plane".to_owned(),
             expected_probes: 47,
             queue_depth: 3,
             policies_total: 1,

@@ -43,6 +43,7 @@ fn not_found() -> Answer {
 pub(crate) fn status<T: Tracer>(trace: &T) -> TraceStatus {
     let mut status = trace.status();
     status.forward_filter = None;
+    status.forward_filter_digest.clear();
     status
 }
 
