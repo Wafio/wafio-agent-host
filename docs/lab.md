@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), then the connection scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; about three minutes for all five with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), `TestKernelFlowPolicyMatchesPrograms` (the agent and the packet programs decide alike about random connections under random policies) and `TestKernelTakeOverForwarded` (what the start copies from the kernel's table), then the connection and restart scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; about three minutes a kernel with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -171,17 +171,24 @@ drop policy of the machine stops it, so run them in a VM or a network namespace.
   fail at once under ingress Deny All, on the host and in a container.
 - `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
   gets the whole answer, on the host and in a container.
-- `TestVMScenarioContainerFlowsSurviveRestart`: with `nft` translating addresses as a
-  container runtime does, a download of a container, a published port and a routed
-  container go on through a restart of the firewall under Deny All in both directions,
-  quiet or in the middle of a transfer.
+
+The scenarios in `firewall_restart_linux_test.go` start the firewall as the agent does
+(attach, saved policy, forwarded connections, control plane), with `nft` translating
+addresses as a container runtime does and Deny All in both directions:
+
+- `TestVMScenarioContainerFlowsSurviveRestart`: a download of a container, a published
+  port and a routed container go on through a restart, quiet or in the middle of a
+  transfer, on an interface alone and as a member of a bridge or a bond.
+- `TestVMScenarioRestartKeepsThePolicy`: a connection opened while no agent ran, or
+  before the policy was back, goes on when the policy allows it and ends when a port
+  rule, the blocklist or the country refuses it.
 
 ### Running them in QEMU
 
-`scripts/kernel-lab/run.sh` does this for the connection scenarios
+`scripts/kernel-lab/run.sh` does this for the connection and restart scenarios
 (`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
-kernels build veth, `sch_ingress`, `cls_bpf` and address translation as modules, and the
-guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
+kernels build veth, `sch_ingress`, `cls_bpf`, address translation, bridge and bond as modules,
+and the guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with
 `ip link set lo up` for the loopback sockets of the socket proof tests and

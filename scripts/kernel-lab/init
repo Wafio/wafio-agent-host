@@ -13,11 +13,11 @@ mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
 ip link set lo up
 ulimit -n 65536
 echo "LAB-BEGIN kernel=$(uname -r) lsm=$(cat /sys/kernel/security/lsm 2>&1)"
+# lab= of the kernel command line reaches PID 1 as a variable.
+for m in $(cat /modules/"$lab"/order.txt); do insmod "/modules/$lab/$m"; done
 tests=$(cat /lab-tests)
 WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-kernel.test \
   -test.count=1 -test.v -test.timeout=10m -test.run "$tests" 2>&1 | grep -v '^=== '
-# lab= of the kernel command line reaches PID 1 as a variable.
-for m in $(cat /modules/"$lab"/order.txt); do insmod "/modules/$lab/$m"; done
 WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-vm-scenarios.test \
   -test.count=1 -test.v -test.timeout=5m -test.run "$(cat /lab-scenarios)" 2>&1 | grep -v '^=== '
 echo "LAB-END"

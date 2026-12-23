@@ -2,9 +2,9 @@
 # Boot distribution kernels with BPF-LSM on (lsm=lockdown,yama,bpf) in QEMU and
 # run the kernel tests of internal/ebpf inside: the verifier, the LSM object and
 # the denial tests, which skip on a kernel without bpf in its LSM list (every
-# little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
-# object. Then the firewall scenarios of internal/ebpf/integration that need
-# real connections on a veth pair.
+# little-vm-helper image of ebpf-vm.yml), the open path test of the trace object
+# and the takeover of forwarded connections. Then the firewall scenarios of
+# internal/ebpf/integration that need real connections on a veth pair.
 #
 #   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
@@ -21,15 +21,15 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
-scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurviveRestart)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOverForwarded)$'}
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurviveRestart|RestartKeepsThePolicy)$'}
 image=wafio-kernel-lab:2
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
 
 # fetch <name>: the newest generic kernel image of a release, from its own
 # archive, with the modules the scenarios need (veth, TC before 6.6, address
-# translation) and order.txt, which names them dependencies first.
+# translation, bridge, bond) and order.txt, which names them dependencies first.
 fetch() {
   local name=$1 base
   case $name in
@@ -40,7 +40,7 @@ fetch() {
     debian13) base=debian:13-slim ;;
     *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && grep -qs nft_masq "$cache/$name/modules/order.txt" && return 0
+  [ -s "$cache/$name/vmlinuz" ] && grep -qs bonding "$cache/$name/modules/order.txt" && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
   docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
@@ -68,7 +68,7 @@ fetch() {
     release=$(ls /tmp/x/lib/modules)
     depmod -b /tmp/x "$release"
     mkdir -p /out/modules
-    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink; do
+    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy; do
       modprobe -d /tmp/x -S "$release" --show-depends "$m"
     done > /tmp/depends
     awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
