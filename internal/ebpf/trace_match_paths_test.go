@@ -6,12 +6,20 @@ import (
 	"testing"
 )
 
-// evalOne runs one policy over evt and returns the action and the log note.
+// evalOne runs one policy that chose full coverage over evt and returns the
+// action and the log note.
 func evalOne(t *testing.T, p EnforcementPolicy, evt TraceEvent) (uint32, string) {
+	t.Helper()
+	return evalCoverage(t, true, p, evt)
+}
+
+func evalCoverage(t *testing.T, full bool, p EnforcementPolicy, evt TraceEvent) (uint32, string) {
 	t.Helper()
 	pe := NewPolicyEngine()
 	p.Enabled = true
-	addPolicy(t, pe, p)
+	if id := addPolicy(t, pe, p).ID; full {
+		pe.fullCoverage = map[uint32]bool{id: true}
+	}
 	action, _ := pe.Evaluate(evt)
 	log := pe.GetEnforcementLog(1)
 	if len(log) == 0 {
@@ -69,7 +77,7 @@ func TestUncertainPathAlertsOnly(t *testing.T) {
 	other := TraceEvent{EventType: TraceOpen, EventName: "openat", PID: 77, Filename: "/proc/78/root/etc/shadow", Severity: SevHigh}
 	whole := high
 	whole.MatchFilename = "/etc/sha"
-	if NewPolicyEngine().matchOtherPath(&whole, other) {
+	if NewPolicyEngine().matchOtherPath(&whole, other, "") {
 		t.Error("another process's procfs link was rewritten")
 	}
 }
@@ -107,6 +115,7 @@ func TestHeldMatchLosesTheTie(t *testing.T) {
 	if held.ID >= plain.ID {
 		t.Fatal("the held policy must have the lower ID")
 	}
+	pe.fullCoverage = map[uint32]bool{held.ID: true, plain.ID: true}
 	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/var/x", Args: "/srv/evil/x"}
 	for range 50 {
 		if action, id := pe.Evaluate(evt); action != ActionAlert || id != plain.ID {
@@ -161,14 +170,15 @@ func TestUnreadArgumentAlertsOnly(t *testing.T) {
 	}
 }
 
-// A relative exec path stays as written. Where the process runs the file at
-// that path in its directory, the joined path is matched as well, for an alert
-// only: the directory is read after the fact.
+// A relative exec path stays as written and the event carries its directory.
+// Where the process runs the file at that path there, the joined path is matched
+// as well, for an alert only: the directory is read after the fact.
 func TestRelativeExecAlertsOnItsDirectory(t *testing.T) {
 	fakeProcCWD(t, 4242, nil)
 	image := filepath.Join(fakeCWD, "payload")
+	reads := 0
 	prev := procExeFn
-	procExeFn = func(uint32) (string, error) { return image, nil }
+	procExeFn = func(uint32) (string, error) { reads++; return image, nil }
 	t.Cleanup(func() { procExeFn = prev })
 	event := func() TraceEvent { return rawEvent(4242, TraceExecve, "./payload", "").ToTraceEvent(0) }
 	kill := func(term string) EnforcementPolicy {
@@ -178,6 +188,9 @@ func TestRelativeExecAlertsOnItsDirectory(t *testing.T) {
 	te := event()
 	if te.Filename != "./payload" || te.Cwd != fakeCWD || te.PathUnresolved {
 		t.Fatalf("filename=%q cwd=%q unresolved=%t", te.Filename, te.Cwd, te.PathUnresolved)
+	}
+	if action, _ := evalCoverage(t, false, kill(fakeCWD+"/"), te); action != ActionMonitor || reads != 0 {
+		t.Errorf("standard coverage: action=%d, image read %d times", action, reads)
 	}
 	if action, note := evalOne(t, kill(fakeCWD+"/"), te); action != ActionAlert || note == "" {
 		t.Errorf("kill policy on the directory: action=%d note=%q, want an alert that says why", action, note)
@@ -191,14 +204,47 @@ func TestRelativeExecAlertsOnItsDirectory(t *testing.T) {
 
 	// The exec is not done yet, or the file is a script its interpreter reads.
 	image = "/usr/bin/bash"
-	te = event()
-	if te.Cwd != "" {
-		t.Fatalf("cwd=%q for a file that is not the image", te.Cwd)
-	}
 	if action, _ := evalOne(t, kill(fakeCWD+"/"), te); action != ActionMonitor {
 		t.Errorf("directory term without a confirmed directory: action=%d", action)
 	}
 	if action, _ := evalOne(t, kill("/usr/local/bin/payload"), te); action != ActionAlert {
 		t.Errorf("file term without a confirmed directory: action=%d, want alert", action)
+	}
+}
+
+// The other readings of an event count for a policy with full coverage only:
+// without it a policy records nothing for them, whatever its action.
+func TestAddedFormsNeedFullCoverage(t *testing.T) {
+	fakeProcCWD(t, 4242, nil)
+	prev := procExeFn
+	procExeFn = func(uint32) (string, error) { return filepath.Join(fakeCWD, "payload"), nil }
+	t.Cleanup(func() { procExeFn = prev })
+	open := func(name string, unresolved bool) TraceEvent {
+		return TraceEvent{EventType: TraceOpen, EventName: "openat", PID: 4242, Filename: name, PathUnresolved: unresolved}
+	}
+	for _, tc := range []struct {
+		name, term, severity string
+		evt                  TraceEvent
+	}{
+		{"rename onto a watched path", "/etc/ld.so.preload", "",
+			TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/tmp/x", Args: "/etc/ld.so.preload"}},
+		{"program under a watched directory", fakeCWD + "/", "",
+			rawEvent(4242, TraceExecve, "./payload", "").ToTraceEvent(0)},
+		{"procfs working directory", "/etc/shadow", "", open("/proc/self/cwd/shadow", false)},
+		{"procfs root, raised severity", "/etc/shadow", "high", open("/proc/self/root/etc/shadow", false)},
+		{"name after ..", "/etc/shadow", "", rawEvent(4242, TraceOpen, "/tmp/d/../shadow", "").ToTraceEvent(0)},
+		{"unknown directory", "/etc/shadow", "", open("shadow", true)},
+		{"unreadable argument", "/etc/shadow", "",
+			(&RawTraceEvent{PID: 7, EventType: TraceUnlink, ProcFlags: traceEvtArgsUnreadable}).ToTraceEvent(0)},
+	} {
+		for _, action := range []string{"kill", "alert", "simulate"} {
+			p := EnforcementPolicy{Name: "p", Action: action, EventTypes: []string{tc.evt.EventName}, MatchFilename: tc.term, MinSeverity: tc.severity}
+			if got, _ := evalCoverage(t, false, p, tc.evt); got != ActionMonitor {
+				t.Errorf("%s, %s, standard coverage: action=%d, want none", tc.name, action, got)
+			}
+			if got, _ := evalCoverage(t, true, p, tc.evt); got == ActionMonitor || got == ActionKill {
+				t.Errorf("%s, %s, full coverage: action=%d", tc.name, action, got)
+			}
+		}
 	}
 }

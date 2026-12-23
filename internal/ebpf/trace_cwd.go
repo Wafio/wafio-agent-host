@@ -187,26 +187,19 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	te.Cwd = cwd
 }
 
-// noteExecDirectory records, for a relative exec path, the directory in which
-// the file is the image the process runs. Filename stays as the process wrote
-// it: the directory is read after the fact, so a policy that matches only the
-// joined path records an alert (matchOtherPath). A script stays as written.
+// noteExecDirectory records the directory a relative exec path starts from, read
+// after the fact like that of a file event. Filename stays as the process wrote
+// it: ranPath confirms the joined path where a policy asks for it.
 func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
 	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
 		return
 	}
-	var dir string
-	var ok bool
 	if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
-		dir, ok = dirfdPath(r.PID, r.Detail)
+		if dir, ok := dirfdPath(r.PID, r.Detail); ok {
+			te.Cwd = dir
+		}
 	} else if cwd, err := procCWDFn(r.PID); err == nil {
-		dir, ok = cwd, true
-	}
-	if !ok {
-		return
-	}
-	if image, err := procExeFn(r.PID); err == nil && image == filepath.Join(dir, te.Filename) {
-		te.Cwd = dir
+		te.Cwd = cwd
 	}
 }
 

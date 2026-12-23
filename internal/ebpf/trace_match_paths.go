@@ -8,19 +8,34 @@ import (
 )
 
 // Matches that are not certain enough to kill on. match_filename reads
-// Filename as the event carries it, and these are tried besides: a rename
-// destination, a procfs alias, a relative exec path joined to its directory, a
-// path whose directory is not known or that steps back with "..", and a path or
-// address the kernel could not read. A policy that matches only here records an
-// alert; a Kill policy does not kill on it.
+// Filename as the event carries it; for a policy with full coverage these are
+// tried besides: a rename destination, a procfs alias, a relative exec path
+// joined to its directory, a path whose directory is not known or that steps
+// back with "..", and a path or address the kernel could not read. A policy that
+// matches only here records an alert; a Kill policy does not kill on it.
 
-// matchUncertain reports whether p may match evt in one of those ways.
-func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent) bool {
-	return pe.matchOtherPath(p, evt) || pe.matchUnread(p, evt)
+// matchUncertain reports whether p may match evt in one of those ways. ran is
+// ranPath(evt).
+func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent, ran string) bool {
+	return pe.matchOtherPath(p, evt, ran) || pe.matchUnread(p, evt)
+}
+
+// ranPath is a relative exec path joined to the directory of the event, where
+// the process runs the file at that path; "" where that is not known. A script
+// has none: the process runs its interpreter.
+func ranPath(evt TraceEvent) string {
+	if !isExecEventType(evt.EventType) || evt.Cwd == "" || evt.Filename == "" || filepath.IsAbs(evt.Filename) {
+		return ""
+	}
+	path := filepath.Join(evt.Cwd, evt.Filename)
+	if image, err := procExeFn(evt.PID); err != nil || image != path {
+		return ""
+	}
+	return path
 }
 
 // matchOtherPath tries the other paths a file or exec event may name.
-func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent) bool {
+func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent, ran string) bool {
 	exec := isExecEventType(evt.EventType)
 	if !exec && !isFileEventType(evt.EventType) {
 		return false
@@ -53,7 +68,7 @@ func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent) boo
 		}
 		return pe.matchPolicy(p, e)
 	}
-	if relativeExec && evt.Cwd != "" && matches(filepath.Join(evt.Cwd, evt.Filename)) {
+	if matches(ran) {
 		return true
 	}
 	names := [2]string{evt.Filename}
@@ -70,7 +85,7 @@ func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent) boo
 		if matches(alias) {
 			return true
 		}
-		if tail == "" && (evt.PathUnresolved || climbed && filepath.IsAbs(name) || relativeExec && evt.Cwd == "") {
+		if tail == "" && (evt.PathUnresolved || climbed && filepath.IsAbs(name) || relativeExec && ran == "") {
 			tail = uncertainTail(name)
 		}
 		if tail == "" {

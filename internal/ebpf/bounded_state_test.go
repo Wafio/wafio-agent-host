@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -64,6 +65,68 @@ func TestFullEnforcementLogKeepsKills(t *testing.T) {
 	}
 	if sent := pe.DrainEnforcementLog(0); len(sent) != 5 {
 		t.Fatalf("clearing kept %d entries from the control plane, want 5 sent", 5-len(sent))
+	}
+}
+
+// The eviction search starts where the last one ended; every way an entry
+// leaves or changes rank has to keep that right. Compared with a search of the
+// whole log.
+func TestFullEnforcementLogEvictionOrder(t *testing.T) {
+	type entry struct {
+		id, severity uint32
+		action       string
+		cleared      bool
+	}
+	rank := func(e entry) int {
+		return (&EnforcementLogEntry{Action: e.action, cleared: e.cleared, Event: TraceEvent{Severity: e.severity}}).logRank()
+	}
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 8
+	var want []entry
+	rng := rand.New(rand.NewPCG(1, 2))
+	for id := range uint32(20000) {
+		switch op := rng.IntN(40); {
+		case op == 0:
+			pe.ClearEnforcementLog()
+			for i := range want {
+				want[i].cleared = true
+			}
+		case op == 1:
+			want = want[len(pe.DrainEnforcementLog(3)):]
+		case op < 6 && len(want) > 0:
+			i := rng.IntN(len(want))
+			pe.RecordSignalCoalesced(0, TraceEvent{PID: want[i].id, TimestampNs: int64(want[i].id)})
+			want = slices.Delete(want, i, i+1)
+		default:
+			e := entry{id: id, severity: SevInfo, action: "alert"}
+			switch rng.IntN(5) {
+			case 0:
+				e.action = "kill"
+			case 1:
+				e.severity = SevHigh
+			}
+			pe.appendLogLocked(EnforcementLogEntry{Action: e.action, Event: TraceEvent{PID: id, TimestampNs: int64(id), Severity: e.severity}})
+			if want = append(want, e); len(want) > pe.maxLogEntries {
+				victim := 0
+				for i := range want {
+					if rank(want[i]) < rank(want[victim]) {
+						victim = i
+					}
+				}
+				want = slices.Delete(want, victim, victim+1)
+			}
+		}
+		got := make([]uint32, len(pe.enforcementLog))
+		for i, e := range pe.enforcementLog {
+			got[i] = e.Event.PID
+		}
+		ids := make([]uint32, len(want))
+		for i, e := range want {
+			ids[i] = e.id
+		}
+		if !slices.Equal(got, ids) {
+			t.Fatalf("step %d: log %v, want %v", id, got, ids)
+		}
 	}
 }
 

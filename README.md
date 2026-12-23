@@ -203,10 +203,12 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
-### Matches that only alert
+### Matches for full coverage
 
-A Kill policy kills on what the agent read for certain. When a policy matches
-only one of the following, the agent records an alert and does not kill:
+A policy matches `match_filename` against the path the event carries. The agent
+can also read an event in other ways, for a policy that chooses full coverage.
+No control plane sends that choice yet, so a policy matches as it did before and
+records nothing for these:
 
 - the new name of a rename;
 - a path whose directory is not known: a relative path of a process that has
@@ -219,9 +221,10 @@ only one of the following, the agent records an alert and does not kill:
   there is the program that runs;
 - a path or address the kernel could not read from the process.
 
-An Alert policy treats these as matches. A relative exec path stays as the
-process wrote it in the event, and it is what a Kill policy and a correlation
-chain see. A script started by a relative path is not joined to a directory.
+With full coverage a match found only this way records an alert, also for a Kill
+policy, which does not kill on it. A relative exec path stays as the process
+wrote it in the event, which also carries the directory of the process, read
+after the exec. Kill policies and correlation chains see the path as written.
 
 ### Correlation chains that kill
 

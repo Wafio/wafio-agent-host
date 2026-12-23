@@ -25,10 +25,18 @@ import (
 //     fired at the process's next traced syscall. Protected processes are
 //     never targeted (trace_protect.go).
 type PolicyEngine struct {
-	mu                sync.RWMutex
-	policies          map[uint32]*EnforcementPolicy
-	nextID            uint32
-	enforcementLog    []EnforcementLogEntry
+	mu       sync.RWMutex
+	policies map[uint32]*EnforcementPolicy
+	// fullCoverage names the policies that chose full coverage: only they match
+	// what matchUncertain finds. Nothing sets it yet.
+	// shortcut: a set by ID because the shared policy type has no field for the
+	// choice; read that field once it exists.
+	fullCoverage   map[uint32]bool
+	nextID         uint32
+	enforcementLog []EnforcementLogEntry
+	// logFrom[r] is a position before which the log holds no entry of logRank
+	// r+rankCleared; an eviction starts its search there.
+	logFrom           [4]int
 	maxLogEntries     int
 	droppedLogEntries uint64
 	lastLogTime       time.Time
@@ -330,6 +338,10 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 	var bestPolicyID uint32
 	var bestHeld bool // the winner is a Kill policy that only alerts here
 	bestPri := ActionPriority(bestAction)
+	var ran string
+	if len(pe.fullCoverage) > 0 {
+		ran = ranPath(evt)
+	}
 
 	for _, p := range pe.policies {
 		if !p.Enabled || (evt.Action != ActionMonitor && p.ID == evt.PolicyID) {
@@ -339,7 +351,8 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 		pAction := ParseActionName(p.Action)
 		held := false
 		if !pe.matchPolicy(p, evt) {
-			if !pe.matchUncertain(p, evt) {
+			// The other readings of an event count for full coverage only.
+			if !pe.fullCoverage[p.ID] || !pe.matchUncertain(p, evt, ran) {
 				continue
 			}
 			if pAction == ActionKill {
@@ -703,14 +716,7 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
 	pe.enforcementLog = append(pe.enforcementLog, e)
 	for len(pe.enforcementLog) > pe.maxLogEntries {
-		victim, rank := 0, pe.enforcementLog[0].logRank()
-		// Cleared entries are the oldest ones: when there is one it is the
-		// first, so a rank of 0 or below ends the search.
-		for i := 1; i < len(pe.enforcementLog) && rank > 0; i++ {
-			if r := pe.enforcementLog[i].logRank(); r < rank {
-				victim, rank = i, r
-			}
-		}
+		victim := pe.logVictimLocked()
 		// Close the gap from the shorter side.
 		if victim < len(pe.enforcementLog)/2 {
 			copy(pe.enforcementLog[1:victim+1], pe.enforcementLog[:victim])
@@ -719,7 +725,33 @@ func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
 		} else {
 			pe.enforcementLog = slices.Delete(pe.enforcementLog, victim, victim+1)
 		}
+		pe.logRemovedLocked(victim)
 		pe.droppedLogEntries++
+	}
+}
+
+// logVictimLocked is the position of the oldest entry of the lowest rank.
+// logFrom keeps an append from reading the whole log.
+func (pe *PolicyEngine) logVictimLocked() int {
+	for r := range pe.logFrom {
+		i := pe.logFrom[r]
+		for i < len(pe.enforcementLog) && pe.enforcementLog[i].logRank() != r+rankCleared {
+			i++
+		}
+		pe.logFrom[r] = i
+		if i < len(pe.enforcementLog) {
+			return i
+		}
+	}
+	return 0
+}
+
+// logRemovedLocked keeps logFrom true after the entry at i left the log.
+func (pe *PolicyEngine) logRemovedLocked(i int) {
+	for r, from := range pe.logFrom {
+		if from > i {
+			pe.logFrom[r] = from - 1
+		}
 	}
 }
 
@@ -786,6 +818,7 @@ func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	}
 	// Shift remaining entries to the front so future appends start fresh.
 	pe.enforcementLog = append(pe.enforcementLog[:0], pe.enforcementLog[limit:]...)
+	pe.logFrom = [4]int{}
 	return out
 }
 
@@ -872,6 +905,7 @@ func (pe *PolicyEngine) ClearEnforcementLog() {
 	for i := range pe.enforcementLog {
 		pe.enforcementLog[i].cleared = true
 	}
+	pe.logFrom = [4]int{}
 }
 
 // RecordCorrelationKill appends the enforcement entry of a correlation chain
@@ -974,6 +1008,7 @@ func (pe *PolicyEngine) RecordSignalCoalesced(policyID uint32, evt TraceEvent) {
 		e := pe.enforcementLog[i]
 		if e.PolicyID == policyID && e.Event.TimestampNs == evt.TimestampNs && e.Event.PID == evt.PID {
 			pe.enforcementLog = append(pe.enforcementLog[:i], pe.enforcementLog[i+1:]...)
+			pe.logRemovedLocked(i)
 			return
 		}
 	}
