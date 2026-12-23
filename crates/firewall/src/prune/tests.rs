@@ -42,9 +42,14 @@ fn sources_quiet_for_two_windows_are_removed() {
         };
         maps.port_scan.insert(&source(number), &state).unwrap();
     }
-    prune(&mut maps, NOW).unwrap();
+    prune(&mut maps, NOW, 0).unwrap();
     assert_eq!(rates.entries().len(), 1);
     assert_eq!(rates.entries()[0].0, source(1));
+    assert_eq!(scans.entries().len(), 2, "one table a tick");
+    for tick in 1..TABLES {
+        prune(&mut maps, NOW, tick).unwrap();
+    }
+    assert_eq!(scans.entries().len(), 1);
     assert_eq!(scans.entries()[0].0, source(1));
 }
 
@@ -67,6 +72,6 @@ fn the_configured_window_counts_and_one_tick_removes_a_batch() {
     maps.rate_state
         .insert(&source(count), &started(15))
         .unwrap();
-    prune(&mut maps, NOW).unwrap();
+    prune(&mut maps, NOW, TABLES).unwrap();
     assert_eq!(rates.entries().len(), 2);
 }

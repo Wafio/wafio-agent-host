@@ -201,7 +201,7 @@ impl Firewall {
     fn read_counters(&self, run: u64) {
         let now = Now::read();
         let mut dataplane = lock(&self.inner.dataplane);
-        if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime) {
+        if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime, run) {
             tracing::warn!("detection state cleanup: {error}");
         }
         if run.is_multiple_of(READINGS_PER_SAMPLE) {
