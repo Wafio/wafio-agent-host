@@ -830,8 +830,8 @@ static __always_inline int trace_is_kill_candidate(const struct wafio_event *evt
  * compares case-insensitively); the agent hashes names the same way. */
 static __always_inline __u64 trace_name_hash_byte(__u64 h, __u8 c)
 {
-    if (c >= 'A' && c <= 'Z')
-        c |= 0x20;
+    __u32 n = (__u32)c - 'A'; /* no branch: each one doubles the paths of the verifier */
+    c |= ((n - 26) & ~n) >> 31 << 5;
     return (h ^ c) * TRACE_FNV64_PRIME;
 }
 
@@ -932,6 +932,22 @@ static __always_inline int trace_open_keep(const struct wafio_event *evt)
     return 0;
 }
 
+/* The two scans of the scratch event as functions of their own: the verifier walks
+ * each loop once per program, not once per state of the caller. */
+__noinline int trace_open_scan_candidate(void)
+{
+    __u32 zero = 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    return held && trace_open_name_candidate(&held->evt);
+}
+
+__noinline int trace_open_scan_keep(void)
+{
+    __u32 zero = 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    return !held || trace_open_keep(&held->evt);
+}
+
 /* Shared-ring headroom (wafio_trace.h, TRACE_SHED_*): 1 = this event may be
  * shed at the ring's current fill. Only a monitor event below MEDIUM that is
  * not a credential change (the caller also rules out kill candidates and,
@@ -1019,18 +1035,19 @@ static __always_inline int trace_config_drops(struct wafio_event *evt)
  * full (trace_export) or its user has used its share of it; any other event may
  * be shed when the shared ring is nearly full (trace_shed_wanted), unless
  * trace_open_keep keeps it, or its user has used its share. open_name:
- * the event is an open (only trace_open_submit and trace_open_late_path pass
- * 1): check the final-component route and the openat shed exemptions. */
+ * the event is an open in the scratch buffer (only trace_open_submit and
+ * trace_open_late_path pass 1): check the final-component route and the openat
+ * shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
     if (trace_config_drops(evt))
         return TRACE_ROUTE_DROP;
     int candidate = trace_is_kill_candidate(evt) ||
-                    (open_name && trace_open_name_candidate(evt));
+                    (open_name && trace_open_scan_candidate());
     if (candidate && (evt->action == TRACE_ACTION_KILL ||
                       !trace_ring_crowded(&trace_priority_events)))
         return TRACE_ROUTE_PRIORITY;
-    if (!candidate && trace_shed_wanted(evt) && !(open_name && trace_open_keep(evt))) {
+    if (!candidate && trace_shed_wanted(evt) && !(open_name && trace_open_scan_keep())) {
         trace_shed_count(evt->event_type);
         return TRACE_ROUTE_DROP;
     }
@@ -1517,6 +1534,14 @@ trace_open_enter(struct wafio_event *evt, const char *fn, __u32 kind)
     trace_open_submit(evt, kind); /* routed here, exported with the result */
 }
 
+static __always_inline void trace_to_scratch(const struct wafio_event *evt)
+{
+    __u32 zero = 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (held)
+        bpf_probe_read_kernel(&held->evt, sizeof(held->evt), evt);
+}
+
 /* The exit side of trace_open_hold_path: the syscall has mapped the page, so the
  * path reads now. Returns the route. The buffer is read after the syscall, so
  * another thread may have rewritten it since the kernel copied the path; the
@@ -1528,6 +1553,7 @@ static __always_inline int trace_open_late_path(struct wafio_event *pend, const 
         pend->proc_flags |= TRACE_EVT_PATH_CUT;
     trace_open_severity(pend);
     enforce_check(pend);
+    trace_to_scratch(pend); /* trace_route scans the path there */
     return trace_route(pend, 1);
 }
 

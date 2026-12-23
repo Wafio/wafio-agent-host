@@ -132,6 +132,10 @@ static __u64 bpf_ringbuf_query(void *ringp, __u64 flags) {
 static int dir_calls, tail_calls;
 static int trace_record_dir(__u32 dirfd, __u32 first) { (void)dirfd; (void)first; dir_calls++; return 0; }
 static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
+/* The kernel scans the scratch event; here that is the caller's. */
+#define trace_open_scan_candidate() trace_open_name_candidate(evt)
+#define trace_open_scan_keep() trace_open_keep(evt)
+static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 ` + bpfSourceHelper(t, "wafio_trace.c", "trace_prio_stat") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_rate_over") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_ring_crowded") +
@@ -300,6 +304,8 @@ int main(void) {
   reset(); ctl0.open_names = 0;
   emit_open("/etc/./shadow", SEV_INFO);
   EXPECT(trace_priority_events.n == 0, "routed with no names listed");
+  for (int c = 0; c < 256; c++)
+    EXPECT(trace_name_hash_byte(0, c) == (__u64)(c >= 'A' && c <= 'Z' ? c + 32 : c) * TRACE_FNV64_PRIME, "case of a byte");
   /* Hashes for the Go side to compare. */
   const char *names_[] = { "shadow", "Shadow", "sudoers.d", "passwd", "" };
   for (int i = 0; i < 5; i++) printf("%s %016llx\n", names_[i], (unsigned long long)name_hash(names_[i]));

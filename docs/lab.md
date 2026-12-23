@@ -194,6 +194,21 @@ processed instructions (limit 1,000,000):
 
 The same tests also pass on kernel 6.17 (the build host, as root).
 
+The verifier counts these processed instructions for the open, openat, openat2 and creat
+programs of `wafio_trace.o`, the highest of each kind (the test allows 500,000). No other
+program of that file takes more than 3,900.
+
+| Kernel | Exit | Tracepoint entry | Kprobe entry |
+|---|---|---|---|
+| 5.10.0-30, 5.15.0-160, 5.15.0-204 | 109808 | 111222 | 113484 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89063 | 90412 | 92519 |
+| 5.15.0-25 | 110045 | 111492 | 113658 |
+| 5.15.0-72 | 110045 | 111762 | 114057 |
+| 6.8.0-151 | 99542 | 101277 | 102840 |
+| 6.12.118 | 97875 | 99610 | 101173 |
+| 6.17 | 97940 | 99836 | 101181 |
+| 7.0.0-56 | 97940 | 99836 | 101190 |
+
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused
 inserts plus 16384 entries for 150000 spoofed sources plus the real ones.
