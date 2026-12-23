@@ -227,16 +227,15 @@ well:
 - a chown by a path that starts from a directory descriptor;
 - a program started as `./program`, below the directory it was started from.
 
-A Kill policy kills for these. For what follows it only records an alert, and the
-log entry says so:
+A Kill policy kills for these, and for what `standard` matches as before. For what
+follows it only records an alert, and the log entry says so:
 
 - a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
   32-bit system call: ordinary programs make them;
 - `tkill`, which names a thread that can be the caller's own;
 - a path whose directory is not known: a relative path of a process that has exited,
   or a path below `/proc/self/cwd` or `/proc/self/fd`;
-- the file name of a path written with `..`, which may step back over a symlink
-  (the path cleaned as text is matched as any other);
+- a path written with `..` behind a directory, which may step back over a symlink;
 - a relative program path without a recorded directory, because the directory is
   very deep or the program has more than four arguments. It is joined to the
   directory of the process when the file there is the program that runs. Otherwise
@@ -527,6 +526,7 @@ for example `setuid(0) requested [setresuid]`:
 | `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
 | `connect` | a send with `MSG_FASTOPEN` | always |
 | `mount` | `move_mount` | always |
+| `accept4` | `accept` | a policy with full coverage can match it |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
@@ -535,14 +535,14 @@ second column do there to an owner, a mode or an ID has severity low.
 
 Kill chains and enforcement policies with standard coverage match the calls in the
 first column. The events of the second column are recorded, go to the detection rules
-and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial works on the operation itself, whichever call asks for it (see
-"Kill with BPF-LSM").
+and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial
+works on the operation itself, whichever call asks for it (see "Kill with BPF-LSM").
 
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
-for a rename and for a program), else the agent asks `/proc` when it reads the event. Symbolic links
-in a path stay as they are. The event says how sure its values are:
+for a rename and for a program), else the agent asks `/proc` when it reads the event.
+Symbolic links in a path stay as they are. The event says how sure its values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy
@@ -783,9 +783,10 @@ The agent refuses an unknown name, and announces the firewall feature
 A port rule with port 0 and a protocol number allows that protocol in every mode:
 GRE is `{"port": 0, "proto": "gre"}`, or `"47"`. Such a rule can only allow. The
 tunnels (IPIP 4, GRE 47, ESP 50, AH 51), SCTP 132, VRRP 112, IGMP 2 and a ping that
-this host starts (ICMP 1, ICMPv6 58, egress) need one under essential and deny. A dropped packet gives an event with the
-protocol, the ICMP type (`icmp_type`, byte `tcp_flags` of the kernel event) and the
-reason `port_policy`; in monitor mode it passes and the event says `would_drop`.
+this host starts (ICMP 1, ICMPv6 58, egress) need one under essential and deny. A
+dropped packet gives an event with the protocol, the ICMP type (`icmp_type`, byte
+`tcp_flags` of the kernel event) and the reason `port_policy`; in monitor mode it
+passes and the event says `would_drop`.
 
 An XDP buffer can end before the ports of a packet with long IPv6 extension
 headers. TC ingress then applies the port policy.
