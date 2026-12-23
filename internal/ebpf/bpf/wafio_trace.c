@@ -2477,6 +2477,30 @@ int trace_ksys_symlinkat(struct pt_regs *ctx)
 }
 #endif
 
+/* Whether the caller is in the user namespace of the host. In any other one root is an
+ * ordinary user of the host. */
+static __always_inline int trace_in_host_ns(void)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    return !BPF_CORE_READ(task, cred, user_ns, level);
+}
+
+/* The id that a host id has in the user namespace of the map, TRACE_ID_KEEP for none:
+ * a call names the ids of its caller's namespace, cred and inodes hold the host's.
+ * shortcut: none in a map of more than five ranges either (the kernel keeps those
+ * in a sorted array), search map->forward if one shows up. */
+static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id)
+{
+    struct uid_gid_extent e[5] = {};
+    if (BPF_CORE_READ(map, nr_extents) > 5 || bpf_core_read(e, sizeof(e), &map->extent))
+        return TRACE_ID_KEEP;
+    for (int i = 0; i < 5; i++) {
+        if (id - e[i].lower_first < e[i].count)
+            return e[i].first + (id - e[i].lower_first);
+    }
+    return TRACE_ID_KEEP;
+}
+
 /* ── chmod event: fchmodat() and chmod()/fchmodat2() ───────────────────── */
 static __always_inline int
 trace_chmod_path(__u32 dirfd, const char *fn, __u32 mode)
@@ -2585,7 +2609,7 @@ int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     /* A package manager sets the set-ID bits it unpacks this way, as root. */
-    if (mode & 06000)
+    if ((mode & 06000) && trace_in_host_ns())
         evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
     evt->detail = (__u32)ctx->args[0];
     evt->flags  = mode;
@@ -2618,7 +2642,7 @@ trace_chown_path(__u32 dirfd, const char *fn, __u32 uid, __u32 gid, __u32 call)
 
     /* Changing ownership to root → high. tar and dpkg run as root and do it with
      * lchown for every file they unpack. */
-    if (uid == 0 && (!call || evt->uid != 0))
+    if (uid == 0 && (!call || (evt->uid != 0 && trace_in_host_ns())))
         evt->severity = SEV_HIGH;
 
     bump_stat(TRACE_EVENT_CHOWN);
@@ -2698,7 +2722,9 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
     if (uid == TRACE_ID_KEEP || !should_trace(TRACE_EVENT_CHOWN, SEV_LOW))
         return 0;
     struct file *file = trace_fd_file(ctx->args[0]);
-    if (!file || BPF_CORE_READ(file, f_inode, i_uid.val) == uid)
+    struct task_struct *task = (void *)bpf_get_current_task();
+    const struct user_namespace *ns = BPF_CORE_READ(task, cred, user_ns);
+    if (!file || trace_ns_id(&ns->uid_map, BPF_CORE_READ(file, f_inode, i_uid.val)) == uid)
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CHOWN, SEV_LOW);
@@ -2707,7 +2733,7 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
     evt->detail = uid;
     evt->flags  = (__u32)ctx->args[2];
     evt->aux    = (__u32)ctx->args[0];
-    if (uid == 0 && evt->uid != 0)
+    if (uid == 0 && evt->uid != 0 && trace_in_host_ns())
         evt->severity = SEV_HIGH;
     trace_mark_call(evt, TRACE_CALL_FCHOWN);
     trace_record_dir(ctx->args[0], 0);
@@ -3157,7 +3183,8 @@ int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
  * id. Daemons and logins switch the effective id back and forth with these calls,
  * so two cases are recorded: id 0 for a process that holds it in none of the three
  * and has the capability to take it (sshd asks without one, to see that it is
- * refused; inside a user namespace 0 is an ordinary user), and a new real id. */
+ * refused; below the host's user namespace 0 is an ordinary user), and a new real
+ * id. */
 #define TRACE_CAP_SETGID 6
 #define TRACE_CAP_SETUID 7
 static __always_inline int
@@ -3165,14 +3192,16 @@ trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
 {
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
     const struct cred *cred = BPF_CORE_READ(task, cred);
+    const struct user_namespace *ns = BPF_CORE_READ(cred, user_ns);
     int root = want[0] == 0 || want[1] == 0 || want[2] == 0;
     __u64 caps = 0; /* kernel_cap_t: two __u32 up to 6.2, a __u64 since */
     bpf_core_read(&caps, sizeof(caps), &cred->cap_effective);
     __u64 needed = 1ULL << (type == TRACE_EVENT_SETUID ? TRACE_CAP_SETUID : TRACE_CAP_SETGID);
     __u32 sev;
-    if (root && old[0] && old[1] && old[2] && (caps & needed) && !BPF_CORE_READ(cred, user_ns, level))
+    if (root && old[0] && old[1] && old[2] && (caps & needed) && trace_in_host_ns())
         sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
-    else if (want[0] != TRACE_ID_KEEP && want[0] != old[0])
+    else if (want[0] != TRACE_ID_KEEP &&
+             want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0]))
         sev = SEV_LOW;
     else
         return 0;

@@ -47,6 +47,8 @@ static void submit_event_routed(struct wafio_event *e, int open_name) {}
 static void trace_open_release_stale(void) {}
 static void trace_open_submit(struct wafio_event *e, __u32 kind) {}
 static int trace_record_dir(__u32 dirfd, __u32 first) { return 0; }
+static int in_host_ns = 1;
+static int trace_in_host_ns(void) { return in_host_ns; }
 static int trace_path_tail(__u64 path) { return 0; }
 static int trace_path_submit(struct wafio_event *e, const void *path, const void *args) { return 0; }
 static int trace_open_hold_path(struct wafio_event *e, const char *fn, __u32 kind) { return 0; }
@@ -193,6 +195,10 @@ int main(void) {
  CHECK(fchownat,0,(unsigned long)"/tmp/x",0,0,0,SEV_HIGH);
  CHECK(lchown,(unsigned long)"/tmp/x",0,0,0,0,SEV_LOW);
  CHECK(chown,(unsigned long)"/tmp/x",0,0,1000,1000,SEV_HIGH);
+ in_host_ns = 0; /* root of a container with ids of its own */
+ CHECK(chown,(unsigned long)"/tmp/x",0,0,100000,100000,SEV_LOW);
+ CHECK(fchownat,0,(unsigned long)"/tmp/x",0,100000,100000,SEV_HIGH);
+ in_host_ns = 1;
  /* Real uid/gid can remain zero after only effective credentials are dropped. */
  struct syscall_enter_ctx root = {{0}};
  identity=0; credentials.euid.val=1000; credentials.egid.val=1000;

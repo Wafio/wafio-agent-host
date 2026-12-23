@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -395,6 +396,77 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	})
 }
 
+// Root of a user namespace below the host's is an ordinary user of the host: what it
+// does to its own files and ids is LOW, and an owner or id that stays the same is no
+// change.
+func TestKernelTraceUserNamespace(t *testing.T) {
+	_, events := attachedTrace(t)
+	const root = 100000
+	dir, err := os.MkdirTemp("", "userns") // not t.TempDir: that one is closed to other users
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chown(dir, root, root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), execHelperEnv+"=userns "+filepath.Join(dir, "f"))
+	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: root, Size: 1000}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER, UidMappings: ids, GidMappings: ids, GidMappingsEnableSetgroups: true,
+		Credential: &syscall.Credential{},
+	}
+	drainEvents(events)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper: %v %s", err, out)
+	}
+	calls := map[uint32]int{}
+	for _, e := range processEvents(events, cmd.Process.Pid) {
+		if e.EventType != TraceChown && e.EventType != TraceChmod && e.EventType != TraceSetuid && e.EventType != TraceSetgid || e.call() == 0 {
+			continue
+		}
+		calls[e.call()]++
+		if te := e.ToTraceEvent(0); te.Severity > SevLow {
+			t.Errorf("%s: %s", te.SeverityName, te.Description)
+		}
+	}
+	if want := map[uint32]int{10: 1, 11: 2, 12: 1, 2: 1, 4: 1}; !maps.Equal(calls, want) {
+		t.Errorf("events by call %v, want %v", calls, want)
+	}
+}
+
+// userNamespaceCalls is what the root user of a namespace does in the test above.
+func userNamespaceCalls(t *testing.T, file string) {
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(file, unix.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, other := func() error { return unix.Fchown(fd, 0, 0) }, func() error { return unix.Fchown(fd, 1, 1) }
+	if err := errors.Join(unix.Lchown(file, 0, 0), same(), other(), same(), unix.Fchmod(fd, 0o4755)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // the ids of one thread, which ends with its goroutine
+		const keep, noSetuidFixup = ^uintptr(0), 1 << 2
+		for _, call := range [][4]uintptr{
+			{unix.SYS_PRCTL, unix.PR_SET_SECUREBITS, noSetuidFixup},
+			{unix.SYS_SETRESGID, 0, 0, 0}, {unix.SYS_SETRESGID, 5, 5, 5}, {unix.SYS_SETREGID, keep, 0},
+			{unix.SYS_SETRESUID, 0, 0, 0}, {unix.SYS_SETRESUID, 5, 5, 5}, {unix.SYS_SETREUID, keep, 0},
+		} {
+			if _, _, errno := unix.RawSyscall(call[0], call[1], call[2], call[3]); errno != 0 {
+				t.Errorf("call %v: %v", call, errno)
+			}
+		}
+	}()
+	<-done
+}
+
 // A kernel function that is missing, and one the kernel has but refuses to probe,
 // are not the same.
 func TestKernelAttachFunction(t *testing.T) {
@@ -549,6 +621,9 @@ func TestTraceExecHelper(t *testing.T) {
 		if err := os.Rename(file, file+".new"); err != nil {
 			t.Fatal(err)
 		}
+		return
+	case "userns":
+		userNamespaceCalls(t, file)
 		return
 	}
 	path := untouchedPage(t, dir, "path", filepath.Join(dir, "true"))

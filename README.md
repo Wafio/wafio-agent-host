@@ -460,6 +460,10 @@ for example `setuid(0) requested [setresuid]`:
 | `mount` | `move_mount` | always |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
+A container can have a user namespace of its own (LXC, rootless Podman, Docker with
+`userns-remap`). Its root is an ordinary user of the host, so what the calls of the
+second column do there to an owner, a mode or an ID has severity low.
+
 Enforcement policies, whatever their action, and kill chains match the calls in the
 first column. The events of the second column are recorded and go to the detection
 rules. BPF-LSM denial works on the operation itself, whichever call asks for it (see
