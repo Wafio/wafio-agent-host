@@ -15,6 +15,7 @@ use wafio_host_protect::ProtectedSet;
 use crate::checks::Checks;
 use crate::deferred::Deferred;
 use crate::kernel_rules::{self, Rules};
+use crate::kill::Refusals;
 use crate::log::{Labels, Log};
 use crate::lsm::Lsm;
 use crate::matcher::{ALERT_ONLY, Matcher, Rule};
@@ -36,6 +37,7 @@ pub(crate) struct Inner {
     pub deferred: Mutex<Deferred>,
     pub lsm: Option<Mutex<Lsm>>,
     pub log: Mutex<Log>,
+    pub refusals: Mutex<Refusals>,
     /// Events of kills that ended after they were stored as requested.
     pub late: Mutex<Vec<TraceEvent>>,
     pub checks: Checks,
@@ -118,6 +120,7 @@ impl Enforcer {
                 deferred: Mutex::new(Deferred::new(maps.deferred)),
                 lsm,
                 log: Mutex::default(),
+                refusals: Mutex::default(),
                 late: Mutex::default(),
                 checks: Checks::default(),
                 protect,

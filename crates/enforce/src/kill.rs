@@ -1,5 +1,8 @@
 //! Ends the process of a matched event: the protected check, a verified signal, then the kernel's deferred one.
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use tracing::{info, warn};
 use wafio_host_model::trace::{SignalOutcome, TraceEvent};
 use wafio_host_protect::{Glance, ProcessRef, Protection};
@@ -13,6 +16,33 @@ use crate::{Enforcer, KillOutcome};
 
 /// The key of the walk of the configured paths among the checks; no process has it.
 const CONFIGURED_PATHS: u32 = 0;
+
+const REFUSAL_REPEAT: Duration = Duration::from_secs(60);
+const MAX_REFUSALS: usize = 1024;
+
+/// The refusals logged lately, by policy and process. The journal's daemon is protected, so a line for every refused
+/// event of a policy that matches it would make it open files again, without end.
+#[derive(Default)]
+pub(crate) struct Refusals(HashMap<(u32, u32), (Instant, u64)>);
+
+impl Refusals {
+    /// The number left out since the last line when this one is to be written, else nothing.
+    fn note(&mut self, key: (u32, u32), now: Instant) -> Option<u64> {
+        let left_out = match self.0.get_mut(&key) {
+            Some((at, left_out)) if now.duration_since(*at) < REFUSAL_REPEAT => {
+                *left_out += 1;
+                return None;
+            }
+            Some((_, left_out)) => *left_out,
+            None => 0,
+        };
+        if self.0.len() >= MAX_REFUSALS {
+            self.0.clear();
+        }
+        self.0.insert(key, (now, 0));
+        Some(left_out)
+    }
+}
 
 fn process(event: &TraceEvent) -> ProcessRef<'_> {
     ProcessRef {
@@ -102,7 +132,14 @@ impl Enforcer {
         let (pid, policy) = (event.pid, event.policy_id);
         if let Some(protection) = protection {
             let reason = format!("refusing to kill protected process: {}", protection.reason);
-            warn!("userspace kill pid={pid} policy={policy} refused: {reason}");
+            let noted = lock(&self.inner.refusals).note((policy, pid), Instant::now());
+            if let Some(left_out) = noted {
+                let more = match left_out {
+                    0 => String::new(),
+                    n => format!(" ({n} more since the last line)"),
+                };
+                warn!("userspace kill pid={pid} policy={policy} refused: {reason}{more}");
+            }
             return self.settle(event, Err(KillFailure::failed(reason)));
         }
         match self.inner.signals.kill(process(event)) {
@@ -183,3 +220,6 @@ impl Enforcer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
