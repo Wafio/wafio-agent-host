@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -238,7 +239,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	client("port the policy refuses, answers may leave", "203.0.113.9:443", "5556", 3, refused)
 	client("blocked client", "203.0.113.66:40003", "8080", 3, refused)
 	for i, v := range []*ConnVal{nil, {TCPState: 1, FlagsSeen: 0x12}, {TCPState: 1, FlagsSeen: ConnVerified | ConnReply | 0x12},
-		{TCPState: 1, FlagsSeen: ConnOutbound | 0x10}, &refusedVal} {
+		{TCPState: 1, FlagsSeen: ConnOutbound | 0x10}, {LastSeenNs: neverFresh, TCPState: 1}} {
 		k := client(fmt.Sprintf("connection the firewall did not accept, %d", i), fmt.Sprintf("203.0.113.11:%d", 40000+i), "8080", 3, none)
 		if err := earlier.Delete(k); err != nil {
 			t.Fatal(err)
@@ -379,8 +380,8 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	if v := flowEntry(t, xdp, live); v == nil || v.Packets != 7 {
 		t.Errorf("the entry of a live connection was replaced: %+v", v)
 	}
-	if v := flowEntry(t, xdp, late); v == nil || v.LastSeenNs != refusedVal.LastSeenNs {
-		t.Errorf("the entry of a refused connection can be fresh: %+v", v)
+	if v := flowEntry(t, xdp, late); v == nil || v.LastSeenNs != neverFresh || v.FirstSeenNs == 0 {
+		t.Errorf("the entry of a refused connection can be fresh, or older than geo allow mode: %+v", v)
 	}
 	// The next start finds this table.
 	next, err := m.earlierConnections()
@@ -390,6 +391,65 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	defer next.Close()
 	if !hasAccepted(next, live) || hasAccepted(next, late) {
 		t.Error("the table for the next start does not hold what this one accepted")
+	}
+}
+
+// While the agent runs, geo allow mode spares the connections that the firewall
+// accepted before the mode was set, of the host and of containers. Everything
+// else in the policy counts for them too.
+func TestKernelTakeOverWhileRunning(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	m.log.SetOutput(io.Discard)
+	wan, add := ctHost(t)
+	m.ifIndex = wan
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1, EnableGeoblock: 1})
+	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1})
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 8080, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
+	putListEntry(t, xdp, false, "203.0.113.66")
+	since := monoNow(t)
+	putPacketMap(t, xdp, mapGeoConfig, uint32(0), GeoConfig{Mode: geoModeAllowValue, AllowSinceNs: since})
+	pinEarlierConnections(t, m)
+
+	conns := []struct {
+		what   string
+		client string
+		port   uint16
+		first  uint64
+		flags  uint32
+		goesOn bool // while the agent runs
+	}{
+		{"accepted before allow mode", "203.0.113.9:40000", 8080, since - 1, ConnVerified | 0x12, true},
+		{"accepted after it", "203.0.113.9:40001", 8080, since + 1, ConnVerified | 0x12, false},
+		{"not accepted", "203.0.113.9:40002", 8080, since - 1, 0x12, false},
+		{"on a refused port", "203.0.113.9:40003", 5555, since - 1, ConnVerified | 0x12, false},
+		{"from a blocked address", "203.0.113.66:40004", 8080, since - 1, ConnVerified | 0x12, false},
+	}
+	for _, running := range []bool{false, true} {
+		for _, forwarded := range []bool{false, true} {
+			for _, c := range conns {
+				from := netip.MustParseAddrPort(c.client)
+				host := "198.51.100.1"
+				if forwarded {
+					host = "198.51.100.2"
+					if !running {
+						add([2]string{c.client, fmt.Sprintf("%s:%d", host, c.port)}, [2]string{"172.17.0.2:80", c.client}, 3)
+					}
+				}
+				putPacketMap(t, xdp, mapConntrack, connKey4(from.Addr().String(), host, from.Port(), c.port),
+					ConnVal{FirstSeenNs: c.first, LastSeenNs: monoNow(t), Packets: 7, TCPState: 1, FlagsSeen: c.flags})
+			}
+		}
+		m.TakeOverForwarded(t.Context())
+		for _, host := range []string{"198.51.100.1", "198.51.100.2"} {
+			for _, c := range conns {
+				from := netip.MustParseAddrPort(c.client)
+				v := flowEntry(t, xdp, connKey4(from.Addr().String(), host, from.Port(), c.port))
+				if got := v != nil && v.Packets == 7; got != (running && c.goesOn) {
+					t.Errorf("to %s, %s, agent running %v: goes on %v", host, c.what, running, got)
+				}
+			}
+		}
 	}
 }
 

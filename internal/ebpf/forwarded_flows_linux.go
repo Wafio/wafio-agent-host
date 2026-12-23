@@ -137,10 +137,11 @@ func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry 
 }
 
 // TakeOverForwarded lets the TCP connections this host already forwards through
-// the interface go on; a UDP flow recovers with its next packet. Call it once,
-// with the saved policy in the maps and before the control plane connects: a
-// connection that the policy in force would not let open ends, also one opened
-// between the attach and the policy. A push may land meanwhile.
+// the interface go on; a UDP flow recovers with its next packet. Call it after a
+// start, with the saved policy in the maps and before the control plane connects,
+// and when XDP is back under a running agent. A connection that the policy in
+// force would not let open ends, also one opened between the attach and the
+// policy; what geo allow mode spares goes on. A push may land meanwhile.
 func (m *Manager) TakeOverForwarded(ctx context.Context) {
 	earlier, err := m.earlierConnections()
 	defer func() { _ = earlier.Close() }() // may be nil
@@ -183,11 +184,12 @@ func (m *Manager) earlierConnections() (*ebpf.Map, error) {
 
 // pinConnections leaves the table of this agent for the next start.
 func (m *Manager) pinConnections() error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.conntrackMap == nil {
 		return errNotRunning
 	}
+	m.takenOver = m.conntrackMap
 	path := m.pinnedConnections()
 	_ = m.conntrackMap.Unpin() // else Pin takes a path it knows for done
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -231,8 +233,9 @@ func (m *Manager) dropRefused() error {
 	var v ConnVal
 	iter := m.conntrackMap.Iterate()
 	for iter.Next(&k, &v) {
+		out := v.FlagsSeen&ConnOutbound != 0
 		opened := k.Proto == unix.IPPROTO_UDP || k.Proto == unix.IPPROTO_TCP && v.FlagsSeen&(0x02|ConnOutbound) != 0
-		if opened && v.FlagsSeen&ConnReply == 0 && !policy.admits(k, v.FlagsSeen&ConnOutbound != 0) {
+		if opened && v.FlagsSeen&ConnReply == 0 && !policy.admits(k, out) && !policy.spares(k, v) {
 			refused = append(refused, ctEntry{k, v.FlagsSeen})
 		}
 	}
@@ -241,7 +244,7 @@ func (m *Manager) dropRefused() error {
 		// Only this mark says that a client opened it. An entry kept for a UDP flow
 		// of the host would make its next packet an answer.
 		if r.mark&ConnVerified != 0 {
-			m.holdInbound(r.key, refusedVal)
+			m.holdInbound(r.key, policy.refusedVal())
 		} else if e := m.conntrackMap.Delete(r.key); e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
 			err = errors.Join(err, e)
 		}
@@ -249,10 +252,15 @@ func (m *Manager) dropRefused() error {
 	return err
 }
 
-// refusedVal is the entry of a connection that the policy refuses. It never
-// counts as fresh, whatever the uptime, so the client stays out, and the answers
-// meet the egress policy without TC taking them for a connection of the host.
-var refusedVal = ConnVal{LastSeenNs: math.MaxUint64, TCPState: 1}
+// neverFresh is a time of last use that no uptime makes recent.
+const neverFresh = math.MaxUint64
+
+// refusedVal is the entry of a connection that the policy refuses: the client
+// stays out, and the answers meet the egress policy without TC taking them for a
+// connection of the host. Geo allow mode does not spare one that starts now.
+func (p *flowPolicy) refusedVal() ConnVal {
+	return ConnVal{FirstSeenNs: p.now, LastSeenNs: neverFresh, TCPState: 1}
+}
 
 // accepted reports whether the programs saw a client open the connection and the
 // host accept it.
@@ -278,9 +286,9 @@ func (m *Manager) holdInbound(k ConnKey, v ConnVal) (written bool) {
 	for range holdTries {
 		var present ConnVal
 		right := found(m.conntrackMap, k, &present)
-		if v == refusedVal {
+		if v.LastSeenNs == neverFresh {
 			// XDP changes both with every packet it lets in.
-			right = right && present.LastSeenNs == v.LastSeenNs && present.FlagsSeen&ConnReply == 0
+			right = right && present.LastSeenNs == neverFresh && present.FlagsSeen&ConnReply == 0
 		} else {
 			right = right && present.accepted()
 		}
@@ -310,11 +318,14 @@ func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOv
 	if closing {
 		v.TCPState = 2
 	}
+	var present ConnVal
 	switch admitted := policy.admits(e.key, outbound); {
+	case !admitted && found(m.conntrackMap, e.key, &present) && policy.spares(e.key, present):
+		m.holdInbound(e.key, present)
 	case !admitted:
 		n.refused++
 		if !outbound {
-			m.holdInbound(e.key, refusedVal)
+			m.holdInbound(e.key, policy.refusedVal())
 		}
 	case outbound:
 		if m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil {

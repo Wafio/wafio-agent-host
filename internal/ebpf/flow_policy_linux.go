@@ -19,7 +19,8 @@ type flowPolicy struct {
 	now      uint64
 	open     bool // switched off or monitor mode: nothing is dropped
 	geo      bool
-	geoAllow bool // geo allow mode
+	geoAllow bool   // geo allow mode
+	since    uint64 // it spares connections from before; 0 on a table that is new since a start
 	ports    PortPolicyConfig
 }
 
@@ -33,7 +34,11 @@ type flowEnd struct {
 }
 
 func (m *Manager) newFlowPolicy() (*flowPolicy, error) {
-	p := &flowPolicy{m: m, now: m.ktimeNow()}
+	now, err := monotonicNow() // the programs' clock; ktimeNow moves with the wall clock
+	if err != nil {
+		return nil, fmt.Errorf("read the clock: %w", err)
+	}
+	p := &flowPolicy{m: m, now: now}
 	var cfg GlobalConfig
 	if err := m.configMap.Lookup(uint32(0), &cfg); err != nil {
 		return nil, fmt.Errorf("read the firewall config: %w", err)
@@ -45,6 +50,9 @@ func (m *Manager) newFlowPolicy() (*flowPolicy, error) {
 	found(m.geoConfigMap, uint32(0), &geo)
 	p.open = cfg.Enabled == 0 || cfg.Mode == 1
 	p.geo, p.geoAllow = cfg.EnableGeoblock != 0, geo.Mode == geoModeAllowValue
+	if p.geoAllow && m.takenOver == m.conntrackMap {
+		p.since = geo.AllowSinceNs
+	}
 	return p, nil
 }
 
@@ -66,6 +74,18 @@ func (p *flowPolicy) admits(k ConnKey, outbound bool) bool {
 		return p.egress(e)
 	}
 	return p.ingress(e)
+}
+
+// spares reports whether only the country speaks against the client's connection
+// k and geo allow mode lets it go on: the firewall accepted it before the mode
+// was set. XDP also looks at how long it was quiet (geo_tracked_inbound).
+func (p *flowPolicy) spares(k ConnKey, v ConnVal) bool {
+	if !v.accepted() || v.FirstSeenNs >= p.since {
+		return false
+	}
+	anywhere := *p
+	anywhere.geo = false
+	return anywhere.admits(k, false)
 }
 
 func (p *flowPolicy) ingress(e flowEnd) bool {

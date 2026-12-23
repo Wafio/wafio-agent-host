@@ -82,6 +82,7 @@ type Manager struct {
 	rateStateMap       *ebpf.Map
 	synStateMap        *ebpf.Map
 	conntrackMap       *ebpf.Map
+	takenOver          *ebpf.Map // conntrackMap once TakeOverForwarded ran on it
 	geoipMap           *ebpf.Map
 	geoBlockedMap      *ebpf.Map
 	geoCIDR4Map        *ebpf.Map

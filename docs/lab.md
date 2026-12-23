@@ -185,6 +185,9 @@ addresses as a container runtime does and Deny All in both directions:
   agent ran, or before the policy was back goes on when the policy allows it and ends when
   a port rule, the blocklist or the country refuses it. A client's connection from the time
   without an agent goes on only when its answers may leave.
+- `TestVMScenarioTakeOverSparesOpenSessions`: a session on the host and one to a
+  container that are open when geo allow mode is set go on after the connections are
+  taken over once more under the running agent, and a new one from there does not open.
 - `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
   when the agent, which has no control plane, restarts and the local API sets the default
   deny again.

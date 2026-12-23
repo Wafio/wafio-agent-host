@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -439,6 +440,77 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 			defer a.stop()
 			if got := tc.transfer("pushbytes %d", tc.size, 3*time.Second, nil); got != tc.want {
 				t.Errorf("transfer after the start: %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// Geo allow mode spares the connections that are open when it is set, and so does
+// taking connections over once more while the agent runs.
+func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	labServer(ct, labWebPort)
+	ln, err := net.Listen("tcp", netip.AddrPortFrom(n.hostAddr, labPublishedPort+1).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	state := labRules(nil)
+	cfg := state["config"].(ebpf.FullConfigAPI)
+	cfg.Global.EnableGeoblock = true
+	state["config"] = cfg
+	state["port_policies"] = append(state["port_policies"].([]ebpf.PortPolicyAPI),
+		ebpf.PortPolicyAPI{Port: labPublishedPort + 1, Proto: "tcp", Direction: "ingress", Action: "allow"})
+	for _, tc := range []struct {
+		name string
+		port uint16
+		use  func(t *testing.T) string
+	}{
+		{"host", labPublishedPort + 1, func(*testing.T) string {
+			n.send("holdwrite")
+			return n.expect("holdwrite", 8*time.Second)
+		}},
+		{"container", labPublishedPort, func(t *testing.T) string {
+			ct.expect("push-accepted", 5*time.Second)
+			defer func() { ct.send("forget"); ct.expect("forget", 5*time.Second) }()
+			return labFlow{client: n, server: ct}.transfer("pushbytes %d", labTailBytes, 5*time.Second, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *ebpf.Manager
+			a := &labAgent{t: t, n: n}
+			a.start(state, func(started *ebpf.Manager) { m = started })
+			defer a.stop()
+			open := func() string {
+				n.send("hold %s %s", netip.AddrPortFrom(n.hostAddr, tc.port), n.peerAddr)
+				return n.expect("hold ", 10*time.Second)
+			}
+			if got := open(); got != "ok" {
+				t.Fatalf("connection: %s", got)
+			}
+			if err := m.ApplyGeoRanges(ebpf.GeoModeAllow, []string{"ID"}, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}); err != nil {
+				t.Fatal(err)
+			}
+			m.TakeOverForwarded(t.Context())
+			if got := tc.use(t); got != "ok" {
+				t.Errorf("the open connection: %s", got)
+			}
+			if got := open(); got != "timeout" {
+				t.Errorf("a new connection from another country: %s, want timeout", got)
 			}
 		})
 	}
