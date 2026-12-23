@@ -717,13 +717,15 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 }
 
 // markRepeat marks a kill that did not happen as a repeat when the same policy
-// failed to kill the same process within repeatWindow. Every entry is still
-// sent; a full log gives the repeats up before anything else it shows.
+// or chain failed to kill the same process for the same kind of event, at the
+// same severity, within repeatWindow. Every entry is still sent; a full log
+// gives the repeats up before anything else it shows.
 func (pe *PolicyEngine) markRepeat(e *EnforcementLogEntry) {
 	if e.Action != "kill" || e.Success {
 		return
 	}
-	first, _ := pe.failedKills.note(repeatKey{policyID: e.PolicyID, pid: e.Event.PID, start: e.Event.ProcessStartNs}, time.Now())
+	first, _ := pe.failedKills.note(repeatKey{policyID: e.PolicyID, pid: e.Event.PID, start: e.Event.ProcessStartNs,
+		line: e.PolicyName, eventType: e.Event.EventType, severity: e.Event.Severity}, time.Now())
 	e.repeat = e.repeat || !first
 }
 

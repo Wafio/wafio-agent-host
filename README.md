@@ -580,8 +580,8 @@ once a class drains empty.
 
 The enforcement log is bounded too: when it is full it gives up its oldest least
 severe entry, so kills stay longest, then HIGH and CRITICAL events. A kill that
-fails again for the same policy and process within a minute goes before all of
-these; until then it is kept and sent like any other. The journal gets each line
+fails again for the same policy or chain, process and kind of event within a
+minute goes before all of these; until then it is kept and sent like any other. The journal gets each line
 about one policy and process at most once a minute, with the number left out
 before it. The local
 API also shows the entries already sent to the control plane, until new ones

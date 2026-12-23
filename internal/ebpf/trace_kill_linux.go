@@ -162,7 +162,7 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 // each policy, process and line, with the number left out before it. A line for
 // every event would feed a policy that matches the journal daemon.
 func (tm *TraceManager) logProcess(evt *TraceEvent, policyID uint32, format string, args ...any) {
-	first, left := tm.processLines.note(repeatKey{policyID, evt.PID, evt.ProcessStartNs, format}, time.Now())
+	first, left := tm.processLines.note(repeatKey{policyID: policyID, pid: evt.PID, start: evt.ProcessStartNs, line: format}, time.Now())
 	if !first {
 		return
 	}

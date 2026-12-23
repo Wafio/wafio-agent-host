@@ -15,7 +15,9 @@ const maxRepeatKeys = 1024
 type repeatKey struct {
 	policyID, pid uint32
 	start         uint64
-	line          string // the log format; "" for an enforcement log entry
+	line          string // the log format, or the policy or chain of an enforcement log entry
+	// The kind of event of an enforcement log entry.
+	eventType, severity uint32
 }
 
 type repeatSeen struct {

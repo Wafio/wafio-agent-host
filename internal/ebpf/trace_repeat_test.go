@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -37,6 +38,36 @@ func TestRepeatedFailedKillsLeaveTheLogFirst(t *testing.T) {
 	}
 	if kept != 1 || alerts != 1 {
 		t.Fatalf("%d delivered kills and %d alerts left, want 1 and 1", kept, alerts)
+	}
+}
+
+// A failed kill is a repeat only of the same kind: the first one for another
+// chain, another kind of event or another severity stays like any first one.
+func TestFirstFailedKillOfAKindStays(t *testing.T) {
+	harmless := TraceEvent{PID: 300, ProcessStartNs: 7, TimestampNs: 1, EventType: 1, Severity: SevInfo}
+	otherType, moreSevere := harmless, harmless
+	otherType.TimestampNs, otherType.EventType = 2, 5
+	moreSevere.TimestampNs, moreSevere.Severity = 2, SevCritical
+	chain := func(pe *PolicyEngine, label string, evt TraceEvent) {
+		pe.RecordCorrelationKill(label, evt, false)
+		pe.RecordSignalOutcome(0, evt, errors.New("refused"))
+	}
+	policy := func(pe *PolicyEngine, evt TraceEvent) { pe.RecordSignalOutcome(1, evt, errors.New("refused")) }
+	another := harmless
+	another.TimestampNs = 2
+	for name, record := range map[string]func(*PolicyEngine){
+		"another chain":      func(pe *PolicyEngine) { chain(pe, "one", harmless); chain(pe, "two", another) },
+		"another event type": func(pe *PolicyEngine) { policy(pe, harmless); policy(pe, otherType) },
+		"a higher severity":  func(pe *PolicyEngine) { policy(pe, harmless); policy(pe, moreSevere) },
+	} {
+		pe := NewPolicyEngine()
+		record(pe)
+		for i := range pe.maxLogEntries {
+			pe.appendLogLocked(EnforcementLogEntry{Action: "alert", Event: TraceEvent{PID: 1000 + uint32(i)}})
+		}
+		if !slices.ContainsFunc(pe.DrainEnforcementLog(0), func(e EnforcementLogEntry) bool { return e.Event.TimestampNs == 2 }) {
+			t.Errorf("%s: the second failed kill is gone", name)
+		}
 	}
 }
 
