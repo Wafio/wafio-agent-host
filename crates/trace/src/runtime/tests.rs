@@ -1,11 +1,14 @@
+use std::sync::Arc;
+
 use wafio_host_bpf::{
     PerCpu, abi,
     fake::{FakeMap, trace_maps},
 };
+use wafio_host_enforce::{EnforceSettings, Enforcer, LsmState};
 use wafio_host_model::trace::EventKind;
 
 use super::*;
-use crate::test_support::{Record, decoder, kill_chains, parts};
+use crate::test_support::{NoSignals, Record, decoder, kill_chains, parts};
 
 fn without_rings(parts: Parts) -> TraceRuntime {
     TraceRuntime::without_rings(
@@ -15,6 +18,21 @@ fn without_rings(parts: Parts) -> TraceRuntime {
         parts.containers,
         parts.settings,
     )
+}
+
+#[tokio::test]
+async fn the_status_says_no_enforcement_for_an_object_that_takes_no_rule() {
+    let (mut parts, _background) = parts();
+    let mut maps = trace_maps().enforce;
+    maps.rules = FakeMap::new(0).boxed();
+    let settings = EnforceSettings {
+        agent_pid: parts.settings.agent_pid,
+        lsm: LsmState::Off,
+        priority_ring: false,
+    };
+    let protect = parts.protect.clone();
+    parts.enforcer = Enforcer::new(maps, None, protect, Arc::new(NoSignals), settings);
+    assert!(!without_rings(parts).status().enforcement);
 }
 
 #[test]

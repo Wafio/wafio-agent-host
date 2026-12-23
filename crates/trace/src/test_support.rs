@@ -18,7 +18,7 @@ use crate::{
     pipeline::{Arranged, Parts, Pipeline},
 };
 
-struct NoSignals;
+pub(crate) struct NoSignals;
 
 impl Signals for NoSignals {
     fn kill(&self, _process: ProcessRef<'_>) -> KillOutcome {
