@@ -1,6 +1,10 @@
 //! How far each process or cgroup has come in each kill chain. The number of entities is bounded.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    time::Duration,
+};
 
 use wafio_host_model::Timestamp;
 
@@ -64,6 +68,7 @@ pub struct ChainTracker {
     progress: Vec<HashMap<Entity, Progress>>,
     swept: Timestamp,
     limits: Limits,
+    evicted: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +102,13 @@ impl ChainTracker {
                 per_chain: MAX_ENTITIES_PER_CHAIN,
                 total: MAX_ENTITIES,
             },
+            evicted: 0,
         }
+    }
+
+    /// The entities whose progress this tracker dropped to stay within its limits.
+    pub fn evicted(&self) -> u64 {
+        self.evicted
     }
 
     pub fn chains(&self) -> &[KillChain] {
@@ -117,18 +128,19 @@ impl ChainTracker {
             self.sweep(event.timestamp);
         }
         let limit = self.limits.per_chain;
+        let evicted = &mut self.evicted;
         let moves: Vec<Move> = self
             .chains
             .iter()
             .zip(&mut self.progress)
             .enumerate()
             .filter_map(|(chain, (rule, open))| {
-                let stage = advance_one(rule, open, event, limit)?;
+                let stage = advance_one(rule, open, event, limit, evicted)?;
                 Some(Move { chain, stage })
             })
             .collect();
         if !moves.is_empty() {
-            self.hold_total();
+            self.hold_total(event);
         }
         moves
     }
@@ -137,16 +149,18 @@ impl ChainTracker {
         for (chain, open) in self.chains.iter().zip(&mut self.progress) {
             let kept = STATE_TTL.saturating_add(chain.max_span());
             open.retain(|_, progress| now.saturating_since(progress.since) <= kept);
+            give_back(open);
         }
         self.swept = now;
     }
 
-    fn hold_total(&mut self) {
+    fn hold_total(&mut self, event: &ChainEvent<'_>) {
         let tracked: usize = self.progress.iter().map(HashMap::len).sum();
         if tracked > self.limits.total
             && let Some(largest) = self.progress.iter_mut().max_by_key(|open| open.len())
         {
-            drop_oldest(largest);
+            let moved = [Scope::Process, Scope::Cgroup].map(|scope| Entity::of(scope, event));
+            self.evicted = self.evicted.saturating_add(evict(largest, &moved));
         }
     }
 }
@@ -157,6 +171,7 @@ fn advance_one(
     open: &mut HashMap<Entity, Progress>,
     event: &ChainEvent<'_>,
     limit: usize,
+    evicted: &mut u64,
 ) -> Option<usize> {
     let entity = Entity::of(chain.scope(), event);
     let now = event.timestamp;
@@ -182,7 +197,7 @@ fn advance_one(
         return None;
     }
     if open.len() >= limit && !open.contains_key(&entity) {
-        drop_oldest(open);
+        *evicted = evicted.saturating_add(evict(open, &[]));
     }
     let started = Progress {
         stage: Some(0),
@@ -192,15 +207,33 @@ fn advance_one(
     Some(0)
 }
 
-/// Drops the eighth that moved longest ago. In bulk, so that each entity of a flood pays a small, constant price.
-fn drop_oldest(open: &mut HashMap<Entity, Progress>) {
-    let mut moved: Vec<Timestamp> = open.values().map(|progress| progress.since).collect();
-    if moved.is_empty() {
-        return;
+/// Drops an eighth, in bulk so that each entity of a flood pays a small, constant price. Entities at the first stage and
+/// completed ones go before those further along. Chance picks among equals, not age, which the order of the events would
+/// decide. What `moved` names goes last. Returns how many it dropped.
+fn evict(open: &mut HashMap<Entity, Progress>, moved: &[Entity]) -> u64 {
+    // New keys each time: the map's own order would spare the same entries round after round.
+    let chance = RandomState::new();
+    let rank = |entity: &Entity, progress: &Progress| {
+        let further = progress.stage.is_some_and(|stage| stage > 0);
+        (moved.contains(entity), further, chance.hash_one(entity))
+    };
+    let mut ranks: Vec<_> = open
+        .iter()
+        .map(|(entity, progress)| rank(entity, progress))
+        .collect();
+    let before = ranks.len();
+    if before == 0 {
+        return 0;
     }
-    let eighth = moved.len() / 8;
-    let (_, &mut newest_dropped, _) = moved.select_nth_unstable(eighth);
-    open.retain(|_, progress| progress.since > newest_dropped);
+    let (_, &mut last_dropped, _) = ranks.select_nth_unstable(before / 8);
+    open.retain(|entity, progress| rank(entity, progress) > last_dropped);
+    give_back(open);
+    before.saturating_sub(open.len()) as u64
+}
+
+/// A map keeps its buckets when entries leave, so the limits on entries would not limit the memory.
+fn give_back(open: &mut HashMap<Entity, Progress>) {
+    open.shrink_to(open.len().saturating_mul(2));
 }
 
 fn step_of(chain: &KillChain, stage: usize, event: &ChainEvent<'_>) -> ChainStep {

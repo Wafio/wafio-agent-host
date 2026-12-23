@@ -196,24 +196,140 @@ fn stale_progress_is_swept() {
     assert_eq!(tracker.progress[0].len(), 0);
 }
 
+/// An `openat` by `pid`, `pid` milliseconds in.
+fn start_by(pid: u32) -> TraceEvent {
+    TraceEvent {
+        pid,
+        timestamp: Timestamp::from_unix_nanos(BASE_NANOS + i64::from(pid) * 1_000_000),
+        ..at("openat", 0)
+    }
+}
+
+fn process(pid: u32) -> Entity {
+    Entity::Process {
+        pid,
+        start_ns: 123_450_000_000,
+    }
+}
+
 #[test]
-fn the_newest_entities_stay_when_a_chain_is_full() {
+fn a_flood_of_first_steps_leaves_a_chain_that_is_further_along() {
+    let mut tracker =
+        ChainTracker::new(vec![chain("k", "process", &["openat", "chmod", "execve"])]);
+    tracker.limits.per_chain = 64;
+    observe(&mut tracker, &at("openat", 0));
+    observe(&mut tracker, &at("chmod", 1));
+    for pid in 10..1000 {
+        observe(&mut tracker, &start_by(pid));
+        assert!(tracker.progress[0].len() <= 64);
+        assert!(tracker.progress[0].contains_key(&process(pid)));
+    }
+    assert!(tracker.evicted() > 0);
+    assert!(matches!(
+        observe(&mut tracker, &at("execve", 2))[..],
+        [ChainStep::Complete(_)]
+    ));
+}
+
+#[test]
+fn a_flood_does_not_choose_which_first_step_is_forgotten() {
+    // The victim is the oldest each time. One round drops an eighth, so it survives most of them.
+    let survived = (0..32).filter(|_| {
+        let mut tracker = ChainTracker::new(vec![chain("k", "process", &["openat", "chmod"])]);
+        tracker.limits.per_chain = 64;
+        for pid in 0..65 {
+            observe(&mut tracker, &start_by(pid));
+        }
+        assert_eq!(tracker.evicted(), 9);
+        tracker.progress[0].contains_key(&process(0))
+    });
+    assert!(survived.count() > 0);
+}
+
+#[test]
+fn a_full_table_of_one_instant_stays_within_its_limit() {
     let mut tracker = ChainTracker::new(vec![chain("k", "process", &["openat", "chmod"])]);
     tracker.limits.per_chain = 64;
-    for pid in 0..4096 {
+    for pid in 0..1000 {
         let event = TraceEvent {
             pid,
-            timestamp: Timestamp::from_unix_nanos(BASE_NANOS + i64::from(pid)),
             ..at("openat", 0)
         };
         observe(&mut tracker, &event);
         assert!(tracker.progress[0].len() <= 64);
     }
-    let last = Entity::Process {
-        pid: 4095,
-        start_ns: 123_450_000_000,
+}
+
+#[test]
+fn a_tracked_entity_starts_over_in_a_full_table_without_an_eviction() {
+    let mut tracker = ChainTracker::new(vec![chain("k", "process", &["openat", "chmod"])]);
+    tracker.limits.per_chain = 8;
+    for pid in 0..8 {
+        observe(&mut tracker, &start_by(pid));
+    }
+    observe(&mut tracker, &start_by(3));
+    assert_eq!((tracker.progress[0].len(), tracker.evicted()), (8, 0));
+}
+
+#[test]
+fn the_total_limit_spares_what_the_event_moved() {
+    let mut tracker = ChainTracker::new(vec![
+        chain("a", "process", &["openat", "chmod"]),
+        chain("b", "process", &["openat", "execve"]),
+    ]);
+    tracker.limits.total = 16;
+    for pid in 0..500 {
+        observe(&mut tracker, &start_by(pid));
+        let tracked: usize = tracker.progress.iter().map(HashMap::len).sum();
+        assert!(tracked <= 16, "{tracked}");
+        assert!(
+            tracker
+                .progress
+                .iter()
+                .all(|open| open.contains_key(&process(pid)))
+        );
+    }
+}
+
+const NAMES: [&str; 8] = [
+    "openat", "chmod", "execve", "connect", "unlink", "rename", "chown", "socket",
+];
+
+fn capacity(tracker: &ChainTracker) -> usize {
+    tracker.progress.iter().map(HashMap::capacity).sum()
+}
+
+/// One chain for each of [`NAMES`], each flooded in turn, `apart` seconds after the one before.
+fn floods(apart: i64) -> ChainTracker {
+    let chains = NAMES.map(|name| chain(name, "process", &[name, "exit"]));
+    let mut tracker = ChainTracker::new(chains.into());
+    tracker.limits = Limits {
+        per_chain: 4096,
+        total: 4096,
     };
-    assert!(tracker.progress[0].contains_key(&last));
+    for (round, name) in (0..).zip(NAMES) {
+        for pid in 0..4096 {
+            let event = TraceEvent {
+                pid,
+                ..at(name, round * apart)
+            };
+            observe(&mut tracker, &event);
+        }
+    }
+    tracker
+}
+
+#[test]
+fn the_memory_of_a_flood_is_given_back() {
+    // All at once, so the total limit moves the room from chain to chain.
+    let mut tracker = floods(0);
+    let tracked: usize = tracker.progress.iter().map(HashMap::len).sum();
+    assert!(capacity(&tracker) <= 4 * tracked, "{}", capacity(&tracker));
+    observe(&mut tracker, &at("openat", 3600));
+    assert!(capacity(&tracker) <= 8, "{}", capacity(&tracker));
+    // Far enough apart that a sweep empties each chain before the next flood.
+    let tracker = floods(3600);
+    assert!(capacity(&tracker) <= 2 * 4096, "{}", capacity(&tracker));
 }
 
 proptest! {

@@ -217,6 +217,11 @@ fn only_a_step_the_kernel_can_judge_is_armed() {
             false,
         ),
         ("process", json!([event_name("clone")]), false),
+        (
+            "process",
+            json!([event_name("execve"), event_name("openat")]),
+            false,
+        ),
     ] {
         assert_eq!(
             chain(entity, last.clone()).can_arm(),
@@ -224,6 +229,21 @@ fn only_a_step_the_kernel_can_judge_is_armed() {
             "{entity} {last}"
         );
     }
+}
+
+#[test]
+fn only_the_names_every_condition_allows_are_armed() {
+    let named = |op, value| condition("event_name", op, value);
+    let chain = chain(
+        "process",
+        json!([
+            named("in", json!(["openat", "execve", "chmod"])),
+            named("in", json!(["execve", "openat"])),
+            named("eq", json!("execve")),
+        ]),
+    );
+    let plan = chain.arm_plan().expect("a plan");
+    assert_eq!(plan.event_names, ["execve"]);
 }
 
 #[test]
