@@ -21,7 +21,7 @@ const DEFAULT_CONTROL_PLANE_PORT: u16 = 9090;
 pub struct HostFacts {
     /// Ports sshd listens on.
     pub ssh_ports: Vec<u16>,
-    /// `false`: no listener was found and port 22 is assumed.
+    /// Must equal `!ssh_ports.is_empty()`. The check reads `ssh_ports` only: with none, port 22 is assumed.
     pub ssh_ports_known: bool,
     pub features: FeatureSet,
     /// 0 is the default port, 9090.
@@ -155,7 +155,9 @@ pub fn check_lockout(
 }
 
 /// As [`check_lockout`] for the state on the host after one local change. `state` is the state before it, with the
-/// `config` the host runs now.
+/// `config` the host runs now and the lists as read back from the maps, one entry per prefix: a removal takes an entry
+/// only when it names all of its prefixes. Every rule of `UpsertPortPolicies` is checked, so the caller keeps only the
+/// last rule of each slot.
 pub fn check_local_change(
     change: &ListChange,
     state: &DesiredState,
