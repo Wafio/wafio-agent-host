@@ -158,7 +158,7 @@ struct trace_priority_ctl {
  * every open event leaving at entry, without a result and, when its path was
  * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
-    __u32 defer;
+    __u32 defer; /* with TRACE_OPEN_FILE, trace_opened_file adds the file */
     __u32 late; /* the exit probes of trace_late_pending are attached too */
 };
 
@@ -178,6 +178,10 @@ struct trace_open_ctl {
 #define TRACE_OPEN_KIND_OPENAT2 2
 #define TRACE_OPEN_KIND_OPEN    3
 #define TRACE_OPEN_KIND_CREAT   4
+/* In aux beside the kind: a kill candidate, which waits only for its file
+ * (TRACE_OPEN_FILE in trace_open_ctl.defer). */
+#define TRACE_OPEN_PRIORITY     0x100
+#define TRACE_OPEN_FILE         2
 
 /* Return values the sys_exit probe sees when a signal ended the syscall and the
  * kernel runs it again (ERESTARTSYS .. ERESTART_RESTARTBLOCK): not a result. */
@@ -326,6 +330,10 @@ struct wafio_event {
 #define TRACE_DIR_RENAME 8
 /* rename events: the new path did not fit args. */
 #define TRACE_EVT_ARGS_CUT        (1u << 14)
+/* open events: args holds the path of the file the open reached (trace_opened_file),
+ * at TRACE_FILE_OFF behind a directory (TRACE_EVT_DIR), at 0 without one. */
+#define TRACE_EVT_FILE            (1u << 15)
+#define TRACE_FILE_OFF 768 /* args slots 12-15 */
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy
  * with full coverage matches it. */
@@ -352,6 +360,7 @@ struct wafio_event {
 #define TRACE_CALL_SYMLINK      20  /* rename event: old = the text of the link */
 #define TRACE_CALL_FASTOPEN     21  /* connect event of a send with MSG_FASTOPEN */
 #define TRACE_CALL_ABI32        22  /* prctl event: first 32-bit or x32 call, flags = its number */
+#define TRACE_CALL_OPENED       23  /* open event of trace_opened_file; filename = the file it reached */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

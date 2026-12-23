@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -62,13 +63,63 @@ func TestKernelTraceSyscallCost(t *testing.T) {
 		after := medianCall(c.call)
 		t.Logf("COST %-22s untraced %6d ns  traced %6d ns  added %6d ns", c.name, before[i].Nanoseconds(), after.Nanoseconds(), (after - before[i]).Nanoseconds())
 	}
+
+	// What the file of an open adds, for a policy with full coverage: with nothing else
+	// set, beside the names of a Kill policy, and with a trace that keeps no open. Then
+	// after the last such policy, where the kernel cannot attach the program again.
+	without := map[string]time.Duration{}
+	for _, attached := range []bool{false, true} {
+		if attached {
+			attachOpenedFile(t, coll)
+		}
+		for _, mode := range []struct {
+			name                 string
+			names, floor, defers uint32
+		}{{"alert", 0, SevInfo, 1 | traceOpenFile}, {"kill", 1, SevInfo, 1 | traceOpenFile}, {"opens not recorded", 0, SevLow, 1 | traceOpenFile}, {"policy gone", 0, SevInfo, 1}} {
+			if err := errors.Join(
+				coll.Maps["trace_config_map"].Put(uint32(0), [8]uint32{1, 0xFFFFFFFF, mode.floor}),
+				coll.Maps["trace_priority_names"].Put(traceNameHash("no-such-name"), traceNameAny),
+				coll.Maps["trace_priority_ctl"].Put(uint32(0), [2]uint32{mode.names, mode.names})); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range cases {
+				if !strings.HasPrefix(c.name, "open ") {
+					continue
+				}
+				key := mode.name + ", " + c.name
+				if !attached {
+					setOpenDefer(t, coll, 1)
+					without[key] = medianCall(c.call)
+					continue
+				}
+				setOpenDefer(t, coll, mode.defers)
+				with := medianCall(c.call)
+				t.Logf("COST file: %-42s without %6d ns  with %6d ns  added %6d ns", key, without[key].Nanoseconds(), with.Nanoseconds(), (with - without[key]).Nanoseconds())
+			}
+		}
+	}
+}
+
+// attachOpenedFile attaches the probe for the file an open reached and turns it on.
+func attachOpenedFile(t *testing.T, coll *cebpf.Collection) {
+	t.Helper()
+	i := slices.IndexFunc(traceProbes, func(p traceProbe) bool { return p.name == "security_file_open" })
+	l, err := attachProbe(traceProbes[i], coll.Programs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	setOpenDefer(t, coll, 1|traceOpenFile)
 }
 
 // attachTraceProbes attaches every probe of the table that the kernel has, as the
-// manager does, until the test ends.
+// manager does, until the test ends: all but the one of attachOpenedFile.
 func attachTraceProbes(t *testing.T, coll *cebpf.Collection) {
 	t.Helper()
 	for _, p := range traceProbes {
+		if p.group == "fentry" {
+			continue
+		}
 		var l link.Link
 		var err error
 		if p.kprobeTwin && tracepointCopiesUser(p.group, p.name) {
@@ -180,7 +231,10 @@ func costCases(t *testing.T) []costCase {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(fd) })
-	abs, rel, missing := cstr(file), cstr("f"), cstr(filepath.Join(dir, "missing"))
+	if err := os.Symlink(file, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	abs, rel, linked, missing := cstr(file), cstr("f"), cstr(filepath.Join(dir, "link")), cstr(filepath.Join(dir, "missing"))
 	cwd := unix.AT_FDCWD
 	open := func(path uintptr) func() {
 		return func() {
@@ -207,6 +261,7 @@ func costCases(t *testing.T) []costCase {
 		{"accept4 (EAGAIN)", func() { _, _, _ = unix.Syscall6(unix.SYS_ACCEPT4, uintptr(listener), 0, 0, 0, 0, 0) }},
 		{"open absolute + close", open(abs)},
 		{"open relative + close", open(rel)},
+		{"open by link + close", open(linked)},
 		{"unlinkat missing", func() { _, _, _ = unix.Syscall(unix.SYS_UNLINKAT, uintptr(cwd), missing, 0) }},
 		{"fchmod", func() { _ = unix.Fchmod(fd, 0o600) }},
 		{"dup2 high fd", func() { _, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(fd), 200, 0) }},

@@ -328,6 +328,9 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	// severity before the event reaches policy matching, rule evaluation and
 	// persistence.
 	normalizeEventPaths(r, &te)
+	if file := openedFile(r.ProcFlags, r.Args[:]); file != "" && file != te.Filename {
+		te.Description += " [reached " + file + "]"
+	}
 
 	return te
 }

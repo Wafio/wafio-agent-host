@@ -41,12 +41,13 @@ struct trace_held {
     __u64 args; /* of args */
 };
 
-/* Event preparation must not depend on userspace export capacity. */
+/* Event preparation must not depend on userspace export capacity. Entry 1 belongs to
+ * trace_opened_file: another task can take the CPU from an fentry program. */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __type(key, __u32);
     __type(value, struct trace_held);
-    __uint(max_entries, 1);
+    __uint(max_entries, 2);
 } trace_scratch SEC(".maps");
 
 /* Trace configuration (single-entry array, key=0) */
@@ -662,17 +663,9 @@ static __always_inline int should_trace(__u32 event_type, __u32 severity)
     return 1;
 }
 
-/* Reserve a trace_event from the ringbuf, zero it, and fill process context. */
-static __always_inline struct wafio_event *
-new_event(__u32 event_type, __u32 severity)
+/* Clear an event and fill its process context. */
+static __always_inline void init_event(struct wafio_event *evt, __u32 event_type, __u32 severity)
 {
-    struct wafio_event *evt;
-
-    __u32 key = 0;
-    evt = bpf_map_lookup_elem(&trace_scratch, &key);
-    if (!evt)
-        return 0;
-
     /* Zero ONLY the fields not unconditionally written below. A whole-struct
      * memset (1432B) inside this __always_inline helper makes clang emit an
      * unsupported memset() library call in high-register-pressure callers;
@@ -734,7 +727,16 @@ new_event(__u32 event_type, __u32 severity)
     BPF_CORE_READ_STR_INTO(&evt->parent_comm, parent, comm);
     struct task_struct *gp = BPF_CORE_READ(parent, real_parent);
     BPF_CORE_READ_STR_INTO(&evt->grandparent_comm, gp, comm);
+}
 
+/* The scratch event of this CPU, initialised. */
+static __always_inline struct wafio_event *
+new_event(__u32 event_type, __u32 severity)
+{
+    __u32 key = 0;
+    struct wafio_event *evt = bpf_map_lookup_elem(&trace_scratch, &key);
+    if (evt)
+        init_event(evt, event_type, severity);
     return evt;
 }
 
@@ -942,19 +944,17 @@ static __always_inline int trace_open_keep(const struct wafio_event *evt)
     return 0;
 }
 
-/* The two scans of the scratch event as functions of their own: the verifier walks
+/* The two scans of a scratch event as functions of their own: the verifier walks
  * each loop once per program, not once per state of the caller. */
-__noinline int trace_open_scan_candidate(void)
+__noinline int trace_open_scan_candidate(__u32 entry)
 {
-    __u32 zero = 0;
-    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &entry);
     return held && trace_open_name_candidate(&held->evt);
 }
 
-__noinline int trace_open_scan_keep(void)
+__noinline int trace_open_scan_keep(__u32 entry)
 {
-    __u32 zero = 0;
-    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &entry);
     return !held || trace_open_keep(&held->evt);
 }
 
@@ -1045,19 +1045,18 @@ static __always_inline int trace_config_drops(struct wafio_event *evt)
  * full (trace_export) or its user has used its share of it; any other event may
  * be shed when the shared ring is nearly full (trace_shed_wanted), unless
  * trace_open_keep keeps it, or its user has used its share. open_name:
- * the event is an open in the scratch buffer (only trace_open_submit and
- * trace_open_late_path pass 1): check the final-component route and the openat
- * shed exemptions. */
+ * the event is an open, its path in entry open_name - 1 of trace_scratch: check the
+ * final-component route and the openat shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
     if (trace_config_drops(evt))
         return TRACE_ROUTE_DROP;
     int candidate = trace_is_kill_candidate(evt) ||
-                    (open_name && trace_open_scan_candidate());
+                    (open_name && trace_open_scan_candidate(open_name - 1));
     if (candidate && (evt->action == TRACE_ACTION_KILL ||
                       !trace_ring_crowded(&trace_priority_events)))
         return TRACE_ROUTE_PRIORITY;
-    if (!candidate && trace_shed_wanted(evt) && !(open_name && trace_open_scan_keep())) {
+    if (!candidate && trace_shed_wanted(evt) && !(open_name && trace_open_scan_keep(open_name - 1))) {
         trace_shed_count(evt->event_type);
         return TRACE_ROUTE_DROP;
     }
@@ -1383,8 +1382,9 @@ static __always_inline void trace_mark_call(struct wafio_event *evt, __u32 call)
  * TRACE_EVT_OPEN_RESULT. It leaves at entry, or without a result, when
  *  - the agent did not arm it (trace_open_ctl.defer);
  *  - something may act on it before the open returns: a kill candidate (a
- *    userspace Kill must reach a slow open) or a kernel Kill (the process dies
- *    as the syscall ends);
+ *    userspace Kill must reach a slow open; it waits when a policy asks for the
+ *    file it reaches, TRACE_OPEN_FILE) or a kernel Kill (the process dies as the
+ *    syscall ends);
  *  - its exit probe will not run (kind 0: an x32 task through a kprobe twin);
  *  - the map is full: TRACE_OPEN_NO_FULL;
  *  - the kernel restarts the open, or a signal handler turns the restart into
@@ -1425,7 +1425,7 @@ static __always_inline void trace_open_release(__u32 counter)
     int path_held = pend->ret_val != 0;
     pend->ret_val = 0; /* a path still waiting leaves without it, not as a result */
     if (!path_held || !trace_config_drops(pend))
-        trace_open_leave(pend, counter, 0);
+        trace_open_leave(pend, counter, pend->aux & TRACE_OPEN_PRIORITY);
     bpf_map_delete_elem(&trace_open_pending, &key);
 }
 
@@ -1443,7 +1443,7 @@ static __always_inline int trace_open_hold(struct wafio_event *evt, __u32 kind)
 {
     __u32 zero = 0;
     struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
-    if (!ctl || !ctl->defer)
+    if (!ctl || !ctl->defer || ((kind & TRACE_OPEN_PRIORITY) && !(ctl->defer & TRACE_OPEN_FILE)))
         return 0;
     __u64 key = bpf_get_current_pid_tgid();
     evt->aux = kind;
@@ -1460,8 +1460,8 @@ static __always_inline void trace_open_submit(struct wafio_event *evt, __u32 kin
     int route = trace_route(evt, 1);
     if (route == TRACE_ROUTE_DROP)
         return;
-    if (kind && route == TRACE_ROUTE_SHARED && evt->action != TRACE_ACTION_KILL) {
-        int held = trace_open_hold(evt, kind);
+    if (kind && evt->action != TRACE_ACTION_KILL) {
+        int held = trace_open_hold(evt, route == TRACE_ROUTE_PRIORITY ? kind | TRACE_OPEN_PRIORITY : kind);
         if (held > 0)
             return;
         if (held < 0)
@@ -1584,7 +1584,7 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
     struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
     if (!pend)
         return 0;
-    if (pend->aux != kind) {
+    if ((pend->aux & ~TRACE_OPEN_PRIORITY) != kind) {
         /* Not the open this exit belongs to: the older one lost its exit. */
         trace_open_release(TRACE_OPEN_NO_NEXT);
         return 0;
@@ -1595,17 +1595,17 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
         trace_open_release(TRACE_OPEN_NO_RESTART);
         return 0;
     }
-    int priority = 0;
+    int priority = pend->aux & TRACE_OPEN_PRIORITY;
     pend->ret_val = restart ? 0 : ret;
     if (!restart)
         pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
     if (later) {
         int route = trace_open_late_path(pend, later);
-        if (route == TRACE_ROUTE_DROP) {
+        if (route == TRACE_ROUTE_DROP && !priority) {
             bpf_map_delete_elem(&trace_open_pending, &key);
             return 0;
         }
-        priority = route == TRACE_ROUTE_PRIORITY;
+        priority |= route == TRACE_ROUTE_PRIORITY;
     }
     trace_open_leave(pend, restart ? TRACE_OPEN_NO_RESTART : TRACE_OPEN_RESULT, priority);
     bpf_map_delete_elem(&trace_open_pending, &key);
@@ -1616,6 +1616,110 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
 static __always_inline void trace_open_flush(void)
 {
     trace_open_release(TRACE_OPEN_NO_EXIT);
+}
+
+/* ── The file an open reached ───────────────────────────────────────────────
+ * Behind a symbolic link it has another path than the call. A policy with full
+ * coverage is matched on both; the agent attaches this program for the first one
+ * (traceProbe.onDemand) and sets TRACE_OPEN_FILE while there is one. The function runs in
+ * the thread that opens, before the open of the file system, which may wait. */
+#define TRACE_FMODE_EXEC      0x20       /* in f_flags: an exec opens the file */
+#define TRACE_FMODE_NOACCOUNT 0x20000000 /* overlayfs opens the file behind its own */
+#define TRACE_PF_KTHREAD      0x00200000
+
+static __always_inline int trace_same_path(const char *a, const char *b)
+{
+#pragma clang loop unroll(disable)
+    for (__u32 i = 0; i < TRACE_FILENAME_LEN; i++) {
+        if (a[i] != b[i])
+            return 0;
+        if (!a[i])
+            return 1;
+    }
+    return 0;
+}
+
+/* The waiting open of this thread takes the path of its file from the scratch event
+ * and leaves when it is a kill candidate: the open itself may not return. The first
+ * file is the one of the call: a file system may open others below it. */
+static __always_inline void trace_open_take_file(struct wafio_event *pend, struct wafio_event *evt)
+{
+    if (pend->proc_flags & TRACE_EVT_FILE)
+        return;
+    char *to = pend->args;
+    if (pend->proc_flags & TRACE_EVT_DIR)
+        to = pend->args + TRACE_FILE_OFF;
+    if (trace_same_path(pend->filename, evt->filename)) {
+        pend->proc_flags |= TRACE_EVT_FILE;
+    } else if (!*to) { /* shortcut: a relative path from below 12 directories keeps those only */
+        bpf_probe_read_kernel_str(to, TRACE_FILENAME_LEN, evt->filename);
+        pend->proc_flags |= TRACE_EVT_FILE;
+        evt->flags = pend->flags;
+        evt->proc_flags = 0;
+        if (trace_open_scan_candidate(1) &&
+            (!trace_ring_crowded(&trace_priority_events) || !trace_share_used(pend)))
+            pend->aux |= TRACE_OPEN_PRIORITY;
+    }
+    if (!(pend->aux & TRACE_OPEN_PRIORITY) || pend->ret_val /* trace_open_hold_path */)
+        return;
+    __u64 key = bpf_get_current_pid_tgid();
+    pend->aux = 0;
+    trace_export(pend, 1);
+    bpf_map_delete_elem(&trace_open_pending, &key);
+}
+
+/* An open that no event waits for leaves one of its own, named after its file: that of
+ * a 32-bit program, through io_uring, by a file handle, or while trace_open_pending is
+ * full. A kernel thread opens for others, a mount outside every namespace holds the
+ * layers of an overlay. */
+SEC("fentry/security_file_open")
+int trace_opened_file(__u64 *ctx)
+{
+    struct file *file = (struct file *)ctx[0];
+    __u32 zero = 0, entry = 1;
+    struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
+    if (!ctl || !(ctl->defer & TRACE_OPEN_FILE) ||
+        (file->f_flags & TRACE_FMODE_EXEC) || (file->f_mode & TRACE_FMODE_NOACCOUNT))
+        return 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &entry);
+    if (!held)
+        return 0;
+    struct wafio_event *evt = &held->evt;
+    __u64 key = bpf_get_current_pid_tgid();
+    struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
+    if (!pend) {
+        struct task_struct *task = (void *)bpf_get_current_task();
+        struct vfsmount *at = BPF_CORE_READ(file, f_path.mnt);
+        struct mount *mnt = (struct mount *)((char *)at - bpf_core_field_offset(struct mount, mnt));
+        if ((BPF_CORE_READ(task, flags) & TRACE_PF_KTHREAD) ||
+            (__u64)BPF_CORE_READ(mnt, mnt_ns) >= (__u64)-4095 /* IS_ERR: MNT_NS_INTERNAL */ ||
+            !should_trace(TRACE_EVENT_OPEN, SEV_INFO))
+            return 0;
+    }
+    /* Of a path that does not fit filename the start is enough for a directory. */
+    if (bpf_d_path(&file->f_path, evt->args, sizeof(evt->args)) < 0 || evt->args[0] != '/')
+        return 0; /* a pipe or a socket */
+    bpf_probe_read_kernel_str(evt->filename, sizeof(evt->filename), evt->args);
+    if (pend) {
+        trace_open_take_file(pend, evt);
+        return 0;
+    }
+    evt->event_type = TRACE_EVENT_OPEN;
+    evt->severity = SEV_INFO;
+    evt->action = TRACE_ACTION_MONITOR;
+    evt->flags = file->f_flags;
+    trace_open_severity(evt);
+    /* Before the context is read: with a raised minimum severity most opens end here. */
+    if (trace_config_drops(evt))
+        return 0;
+    init_event(evt, TRACE_EVENT_OPEN, evt->severity);
+    evt->filename[0] = '/'; /* init_event empties the path, in this byte */
+    evt->flags = file->f_flags;
+    evt->detail = TRACE_AT_FDCWD;
+    trace_mark_call(evt, TRACE_CALL_OPENED);
+    bump_stat(TRACE_EVENT_OPEN);
+    submit_event_routed(evt, 2);
+    return 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════

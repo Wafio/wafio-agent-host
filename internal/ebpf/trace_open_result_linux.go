@@ -27,9 +27,11 @@ const (
 
 // traceOpenCtl mirrors struct trace_open_ctl (wafio_trace.h).
 type traceOpenCtl struct {
-	Defer uint32
+	Defer uint32 // with traceOpenFile, trace_opened_file adds the file
 	Late  uint32
 }
+
+const traceOpenFile uint32 = 2 // TRACE_OPEN_FILE
 
 // openResultSyscalls are the open syscalls whose entry probe records the open
 // and whose exit probe adds the result.

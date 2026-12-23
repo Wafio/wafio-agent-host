@@ -18,19 +18,24 @@ import (
 //     its arguments before that slot. With an empty Filename (fchmod, fchown) it is
 //     the path of the file itself.
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
+//   - traceEvtFile (TRACE_EVT_FILE): Args holds the path of the file an open reached,
+//     from traceFileOff on behind a directory; empty when it is the path in Filename.
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
 	traceEvtPathCut   uint32 = 1 << 12
 	traceEvtDir       uint32 = 1 << 13
 	traceEvtArgsCut   uint32 = 1 << 14
+	traceEvtFile      uint32 = 1 << 15
 	traceEvtCallShift        = 24
 
-	traceFilenameOff = 96 // struct wafio_event.filename
+	traceFilenameOff = 96  // struct wafio_event.filename
+	traceArgsOff     = 352 // struct wafio_event.args
 
 	traceTailOff   = 640
 	traceDirName   = 64
 	traceDirRename = 8
+	traceFileOff   = 768
 )
 
 // TRACE_CALL_* values the agent treats in a way of their own.
@@ -52,7 +57,7 @@ var traceCallNames = map[uint32]string{
 	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
 	13: "tgkill", traceCallTkill: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
-	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call",
+	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call", 23: "seen when the kernel opened the file",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }
@@ -66,6 +71,8 @@ func (r *RawTraceEvent) recordedDir() string {
 	slots := r.Args[:]
 	if r.EventType == TraceRename || isExecEventType(r.EventType) {
 		slots = slots[traceDirRename*traceDirName:]
+	} else if r.ProcFlags&traceEvtFile != 0 {
+		slots = slots[:traceFileOff]
 	}
 	var names []string
 	for slot := range slices.Chunk(slots, traceDirName) {
@@ -75,6 +82,18 @@ func (r *RawTraceEvent) recordedDir() string {
 	}
 	slices.Reverse(names)
 	return "/" + strings.Join(names, "/")
+}
+
+// openedFile is the path of the file an open reached, "" when it is not known or the
+// one in Filename. args are those of the record, flags its marks.
+func openedFile(flags uint32, args []byte) string {
+	switch {
+	case flags&traceEvtFile == 0:
+		return ""
+	case flags&traceEvtDir != 0:
+		args = args[traceFileOff:]
+	}
+	return cString(args[:traceArgsOff-traceFilenameOff])
 }
 
 // longPath is a path that did not fit Filename. Up to twice that length it is
@@ -211,12 +230,19 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 	}
 }
 
-// eventMarks is proc_flags of a ring record, 0 in one of an older object.
-func eventMarks(sample []byte) uint32 {
+// recordMarks is what a ring record says of its event that a TraceEvent does not.
+type recordMarks struct {
+	flags uint32 // proc_flags
+	file  string // openedFile
+}
+
+// eventMarks reads the marks of a ring record; one of an older object has none.
+func eventMarks(sample []byte) recordMarks {
 	if len(sample) < TraceEventSizeWithIdentity {
-		return 0
+		return recordMarks{}
 	}
-	return binary.LittleEndian.Uint32(sample[TraceEventSize:])
+	flags := binary.LittleEndian.Uint32(sample[TraceEventSize:])
+	return recordMarks{flags: flags, file: openedFile(flags, sample[traceArgsOff:])}
 }
 
 // policyView is the event of a ring record as stored policies and kill chains see
@@ -224,7 +250,7 @@ func eventMarks(sample []byte) uint32 {
 // written: not a call its event type did not stand for then, and a path as it read
 // then. A policy with full coverage gets the event itself (PolicyEngine.evaluate).
 func policyView(sample []byte, evt *TraceEvent) *TraceEvent {
-	flags := eventMarks(sample)
+	flags := eventMarks(sample).flags
 	if flags>>traceEvtCallShift != 0 {
 		return nil
 	}

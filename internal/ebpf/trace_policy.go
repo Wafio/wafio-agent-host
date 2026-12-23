@@ -333,13 +333,12 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 // simulate) and among equal actions the lowest policy ID; an action the kernel
 // already applied stands unless a policy is stronger.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
-	return pe.evaluate(&evt, &evt, 0)
+	return pe.evaluate(&evt, &evt, recordMarks{})
 }
 
 // evaluate is Evaluate for an event that a policy without full coverage sees as
-// standard, nil when it does not see it (policyView). marks are the proc_flags of
-// the ring record.
-func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (action uint32, policyID uint32) {
+// standard, nil when it does not see it (policyView). marks are those of the ring record.
+func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 

@@ -10,12 +10,12 @@ import (
 )
 
 // What a policy with full coverage matches besides. A Kill policy kills on a call
-// that is certain and on another name of the same file: a rename destination, a
-// path through the process's own /proc root, a relative exec path below the directory
-// the kernel recorded. It records an alert for the calls in alertOnlyCalls and for
-// what is not certain: a path whose directory is not known or that steps back with
-// "..", the text of a symlink, a relative exec path without a recorded directory,
-// and a path or address the kernel could not read.
+// that is certain and on another name of the same file: the file an open reached, a
+// rename destination, a path through the process's own /proc root, a relative exec path
+// below the directory the kernel recorded. It records an alert for the calls in
+// alertOnlyCalls and for what is not certain: a path whose directory is not known or that
+// steps back with "..", the text of a symlink, a relative exec path without a recorded
+// directory, and a path or address the kernel could not read.
 
 // alertOnlyCalls are the calls that no Kill policy kills for: ordinary programs make
 // them (JVM, PHP, inetd), and tkill names a thread that can be the caller's own.
@@ -35,10 +35,13 @@ type fullReading struct {
 	ran     string   // the joined path of a relative exec, "" when not known
 }
 
-func readFully(evt, standard *TraceEvent, marks uint32) *fullReading {
-	call := marks >> traceEvtCallShift
-	exec, recorded := isExecEventType(evt.EventType), marks&traceEvtDir != 0
+func readFully(evt, standard *TraceEvent, marks recordMarks) *fullReading {
+	call := marks.flags >> traceEvtCallShift
+	exec, recorded := isExecEventType(evt.EventType), marks.flags&traceEvtDir != 0
 	f := &fullReading{evt: evt, tried: evt == standard}
+	if evt.EventType == TraceOpen && marks.file != "" {
+		f.names = append(f.names, marks.file)
+	}
 	if exec && recorded {
 		f.ran = filepath.Join(evt.Cwd, evt.Filename)
 	} else if exec {
@@ -52,7 +55,7 @@ func readFully(evt, standard *TraceEvent, marks uint32) *fullReading {
 	switch {
 	case call == traceCallSymlink:
 		names[0], names[1] = "", evt.Args
-	case evt.EventType == TraceRename && marks&traceEvtArgsCut == 0:
+	case evt.EventType == TraceRename && marks.flags&traceEvtArgsCut == 0:
 		names[1] = evt.Args
 	case exec && recorded:
 		names[1] = f.ran

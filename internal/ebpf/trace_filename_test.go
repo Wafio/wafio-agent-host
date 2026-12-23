@@ -57,7 +57,7 @@ func TestEventCarriesFilenameMatchesBPF(t *testing.T) {
 			t.Errorf("event type %d: hook writes filename=%v, eventCarriesFilename=%v", id, writes[id], eventCarriesFilename(id))
 		}
 	}
-	newEvent := regexp.MustCompile(`(?s)new_event\(__u32 event_type, __u32 severity\)\n\{.*?\n\}`).FindString(src)
+	newEvent := regexp.MustCompile(`(?s)init_event\(struct wafio_event \*evt, __u32 event_type, __u32 severity\)\n\{.*?\n\}`).FindString(src)
 	if !strings.Contains(newEvent, "evt->filename[0] = 0;") {
 		t.Error("new_event does not clear the per-CPU filename")
 	}

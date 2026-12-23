@@ -1,0 +1,384 @@
+//go:build linux && amd64
+
+package ebpf
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
+)
+
+// A policy with full coverage on a directory matches every open of a file in it: behind a
+// link, of a 32-bit program, through io_uring, by a file handle and while no open can
+// wait. The log entry names the path the program used, where an event has it, and the
+// file. A policy without full coverage matches as before, and without a policy nothing
+// is added.
+func TestKernelOpenedFile(t *testing.T) {
+	tm, dir := openedFileLab(t, TraceManagerConfig{})
+	file := filepath.Join(dir, "watched", "f")
+	reached, seen := " [reached "+file+"]", "Opened "+file+" (read) [seen when the kernel opened the file]"
+	// An overlay with the watched path in a layer, as a container has it: what the overlay
+	// opens below its own file is no open of the program.
+	layer, over := filepath.Join(dir, "layer"), filepath.Join(dir, "watched", "over")
+	writeFile(t, filepath.Join(layer, file), "", 0o644)
+	writeFile(t, filepath.Join(layer, dir, "watched", "sub", "f"), "", 0o644)
+	if err := errors.Join(os.Mkdir(over, 0o755), unix.Mount("overlay", over, "overlay", unix.MS_RDONLY, "lowerdir="+layer+":"+dir+"/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(over, unix.MNT_DETACH) })
+	opens := map[string]string{ // how: what the entry says
+		"link":     "Opened " + dir + "/link/f (read)" + reached,
+		"relative": "Opened link/f (read)" + reached,
+		"32-bit":   seen,
+		"overlay":  strings.Replace(seen, file, over+file, 1),
+		"layers":   strings.Replace(seen, file, over+filepath.Dir(file)+"/sub", 1),
+		"uring":    seen,
+		"worker":   seen,
+		"handle":   seen,
+		"exec":     "",
+		"late":     "Opened /dev/null (read) [path read at exit] [reached " + filepath.Join(dir, "watched", "fifo") + "]",
+	}
+	policy := EnforcementPolicy{ID: 7, Name: "watched", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: filepath.Dir(file) + "/"}
+	full := policy
+	full.EnforcementCoverage = "full"
+	entries := func(how string) []string {
+		t.Helper()
+		pid := openedFileHelper(t, tm, dir, how)
+		var got []string
+		for _, e := range tm.GetEnforcementLog(100) {
+			if e.Event.PID == pid {
+				got = append(got, e.Event.Description)
+			}
+		}
+		return got
+	}
+	for _, step := range []struct {
+		name     string
+		policies []EnforcementPolicy
+	}{
+		{"no policy", nil}, {"as stored", []EnforcementPolicy{policy}}, {"full coverage", []EnforcementPolicy{full}},
+		{"no policy again", nil}, {"full coverage again", []EnforcementPolicy{full}},
+	} {
+		if err := tm.ReplacePolicies(step.policies); err != nil {
+			t.Fatal(err)
+		}
+		if st := tm.Status(); st.Probes != st.ExpectedProbes {
+			t.Errorf("%s: %d of %d probes, missing %v", step.name, st.Probes, st.ExpectedProbes, st.MissingProbes)
+		}
+		since := time.Now().UnixNano()
+		for how, want := range opens {
+			if !strings.HasPrefix(step.name, "full") {
+				want = ""
+			}
+			if got := entries(how); len(got) > 1 || strings.Join(got, "") != want {
+				t.Errorf("%s, %s: %q, want %q", step.name, how, got, want)
+			}
+		}
+		named := slices.ContainsFunc(tm.FilterRecentEvents("file", 0, 2000), func(e TraceEvent) bool {
+			return e.TimestampNs >= since && (strings.Contains(e.Description, "[reached ") || strings.Contains(e.Description, "[seen when "))
+		})
+		if named != strings.HasPrefix(step.name, "full") {
+			t.Errorf("%s: an event with the path of the file: %t", step.name, named)
+		}
+	}
+
+	// Every place of the waiting opens is taken.
+	value := make([]byte, tm.openPendingMap.ValueSize())
+	var taken []uint64
+	for key := ^uint64(0); ; key-- {
+		if err := tm.openPendingMap.Update(key, value, cebpf.UpdateNoExist); err != nil {
+			break
+		}
+		taken = append(taken, key)
+	}
+	got := entries("link")
+	for _, key := range taken {
+		_ = tm.openPendingMap.Delete(key)
+	}
+	if !slices.Equal(got, []string{seen}) {
+		t.Errorf("no place to wait (%d taken): %q, want %q", len(taken), got, seen)
+	}
+}
+
+// A Kill policy with full coverage kills for a file behind a link, also while the open of
+// a FIFO still waits, and not a protected process.
+func TestKernelOpenedFileKills(t *testing.T) {
+	const guarded = "/wafio-guarded" // a protected program has to be where only root can write
+	tm, dir := openedFileLab(t, TraceManagerConfig{ProtectedExePaths: []string{guarded}})
+	image, err := os.ReadFile(testBinary(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Chown("/", 0, 0), os.Chmod("/", 0o755)); err != nil { // the lab's belongs to who built it
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(guarded) })
+	writeFile(t, guarded, string(image), 0o755)
+	for _, severity := range []string{"info", "high"} {
+		watched := filepath.Join(dir, "watched") + "/"
+		if severity == "high" {
+			watched = "" // the severity of /etc/shadow alone
+		}
+		if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "watched", Enabled: true, Action: "kill", KillAcknowledged: true,
+			EventTypes: []string{"openat"}, MatchFilename: watched, MinSeverity: severity, EnforcementCoverage: "full"}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			program, how string
+			killed       bool
+		}{{testBinary(t), "link", true}, {testBinary(t), "fifo", true}, {guarded, "link", false}} {
+			if severity == "high" {
+				if tc.how == "fifo" {
+					continue
+				}
+				tc.how = "shadow"
+			}
+			cmd := openedFileCommand(tc.program, dir, tc.how+",wait")
+			stdin, err := cmd.StdinPipe() // the helper waits for its end
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := uint32(cmd.Process.Pid)
+			entry := func() *EnforcementLogEntry {
+				for _, e := range tm.GetEnforcementLog(100) {
+					if e.Event.PID == pid && (e.Success || e.FailureReason != "") {
+						return &e
+					}
+				}
+				return nil
+			}
+			for deadline := time.Now().Add(10 * time.Second); entry() == nil && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			_ = stdin.Close()
+			if !tc.killed {
+				if err := cmd.Wait(); err != nil {
+					t.Errorf("%s, %s: the protected process: %v", severity, tc.how, err)
+				}
+			} else {
+				ended := make(chan error, 1)
+				go func() { ended <- cmd.Wait() }()
+				select {
+				case <-ended:
+				case <-time.After(10 * time.Second):
+					_ = cmd.Process.Kill()
+					<-ended
+					t.Errorf("%s, %s: the process still waits in its open", severity, tc.how)
+				}
+				if status, _ := cmd.ProcessState.Sys().(syscall.WaitStatus); status.Signal() != syscall.SIGKILL {
+					t.Errorf("%s, %s: the process ended with %v", severity, tc.how, cmd.ProcessState)
+				}
+			}
+			if e := entry(); e == nil || e.Success != tc.killed || !strings.Contains(e.Event.Description, " [reached ") ||
+				!tc.killed && !strings.Contains(e.FailureReason, "protected process") {
+				t.Errorf("%s, %s: log entry %+v", severity, tc.how, e)
+			}
+		}
+	}
+}
+
+// openedFileLab starts a trace manager and makes a directory with watched/f, watched/fifo,
+// a link to watched and one to /etc/shadow.
+func openedFileLab(t *testing.T, cfg TraceManagerConfig) (*TraceManager, string) {
+	t.Helper()
+	objects := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if objects == "" || os.Geteuid() != 0 || os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
+		t.Skip("a test for the kernel lab")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	watched := filepath.Join(dir, "watched")
+	if _, err := os.Stat("/etc/shadow"); err != nil {
+		writeFile(t, "/etc/shadow", "root:*::0:::::\n", 0o600)
+	}
+	writeFile(t, filepath.Join(watched, "f"), "no program", 0o755)
+	if err := errors.Join(unix.Mkfifo(filepath.Join(watched, "fifo"), 0o600), os.Symlink(watched, filepath.Join(dir, "link")),
+		os.Symlink("/etc/shadow", filepath.Join(dir, "shadow"))); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ObjectPath = filepath.Join(objects, "wafio_trace.o")
+	tm := NewTraceManager(cfg, log.New(io.Discard, "", 0))
+	if err := tm.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tm.Stop() })
+	return tm, dir
+}
+
+func openedFileCommand(program, dir, how string) *exec.Cmd {
+	cmd := exec.Command(program, "-test.run=^TestOpenedFileHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), execHelperEnv+"="+how+" "+dir)
+	return cmd
+}
+
+// openedFileHelper runs a process that opens the file in this way, waits until its events
+// are read and returns its PID.
+func openedFileHelper(t *testing.T, tm *TraceManager, dir, how string) uint32 {
+	t.Helper()
+	cmd := openedFileCommand(testBinary(t), dir, how)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v %s", how, err, out)
+	}
+	pid, end := uint32(cmd.Process.Pid), filepath.Join(dir, "end")
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if slices.ContainsFunc(tm.FilterRecentEvents("file", 0, 2000), func(e TraceEvent) bool { return e.PID == pid && e.Filename == end }) {
+			return pid
+		}
+	}
+	t.Fatalf("%s: the last open of the helper left no event", how)
+	return 0
+}
+
+// TestOpenedFileHelper is the process of the tests above.
+func TestOpenedFileHelper(t *testing.T) {
+	how, dir, _ := strings.Cut(os.Getenv(execHelperEnv), " ")
+	if dir == "" {
+		t.Skip("runs as the child of the tests above")
+	}
+	runtime.LockOSThread()
+	how, wait := strings.CutSuffix(how, ",wait")
+	file, cwd := filepath.Join(dir, "link", "f"), unix.AT_FDCWD
+	open := func(path string) error {
+		fd, err := unix.Open(path, unix.O_RDONLY, 0)
+		return errors.Join(err, unix.Close(fd))
+	}
+	path, err := unix.BytePtrFromString(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch over := filepath.Join(dir, "watched", "over", dir, "watched"); how {
+	case "overlay":
+		file = filepath.Join(over, "f")
+	case "layers": // a directory: the overlay opens it in every layer
+		file = filepath.Join(over, "sub")
+	}
+	switch how {
+	case "link":
+		err = open(file)
+	case "fifo":
+		err = open(filepath.Join(dir, "link", "fifo"))
+	case "shadow":
+		err = open(filepath.Join(dir, "shadow"))
+	case "relative":
+		err = errors.Join(unix.Chdir(dir), open("link/f"))
+	case "exec":
+		if err = unix.Exec(file, []string{file}, nil); err == unix.ENOEXEC {
+			err = nil
+		}
+	case "32-bit", "overlay", "layers":
+		const at = 256 // the path, behind the code
+		machineCode(t, func(page uint32) []byte {
+			code := make([]byte, at, at+len(file)+1)
+			copy(code, aroundInt80(int80(5, page+at)))
+			return append(append(code, file...), 0)
+		})()
+	case "handle":
+		handle, _, nameErr := unix.NameToHandleAt(cwd, file, 0)
+		mount, mountErr := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err = errors.Join(nameErr, mountErr); err == nil {
+			_, err = unix.OpenByHandleAt(mount, handle, unix.O_RDONLY)
+		}
+	case "uring", "worker":
+		err = uringOpen(path, how == "worker")
+	case "late":
+		err = lateOpen(t, dir)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", how, err)
+	}
+	if wait {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	_ = open(filepath.Join(dir, "end")) // not there: the event is what counts
+}
+
+// uringOpen opens path read-only through io_uring, in this thread or in a worker of the
+// kernel.
+func uringOpen(path *byte, worker bool) error {
+	const openat, async, getEvents, sqes = 18, 1 << 4, 1, 0x10000000
+	var params [120]byte
+	ring, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, uintptr(unsafe.Pointer(&params)), 0)
+	if errno != 0 {
+		return errno
+	}
+	u32 := func(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off:]) }
+	const sqTail, sqArray, cqCQEs = 44, 64, 100 // offsets in params
+	size := int(max(u32(params[:], sqArray)+4, u32(params[:], cqCQEs)+2*16))
+	queue, err := unix.Mmap(int(ring), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return err
+	}
+	entry, err := unix.Mmap(int(ring), sqes, 64, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return err
+	}
+	entry[0] = openat
+	if worker {
+		entry[1] = async
+	}
+	cwd := unix.AT_FDCWD
+	binary.LittleEndian.PutUint32(entry[4:], uint32(cwd))
+	binary.LittleEndian.PutUint64(entry[16:], uint64(uintptr(unsafe.Pointer(path))))
+	binary.LittleEndian.PutUint32(queue[u32(params[:], sqTail):], 1)
+	if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, ring, 1, 1, getEvents, 0, 0); errno != 0 {
+		return errno
+	}
+	if result := int32(u32(queue, int(u32(params[:], cqCQEs))+8)); result < 0 {
+		return unix.Errno(-result)
+	}
+	return nil
+}
+
+// lateOpen opens the FIFO by a path on a page the thread never touched and writes another
+// path there while the open waits for a writer.
+func lateOpen(t *testing.T, dir string) error {
+	page := make([]byte, unix.Getpagesize())
+	copy(page, filepath.Join(dir, "link", "fifo"))
+	f, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(page); err != nil {
+		return err
+	}
+	path, err := unix.Mmap(int(f.Fd()), 0, len(page), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		copy(path, "/dev/null\x00")
+		// The writer is a process of its own: its open is not one of this test.
+		_ = exec.Command("/bin/sh", "-c", ": > "+filepath.Join(dir, "watched", "fifo")).Run()
+	}()
+	cwd := unix.AT_FDCWD
+	_, _, errno := unix.Syscall6(unix.SYS_OPENAT, uintptr(cwd), uintptr(unsafe.Pointer(&path[0])), unix.O_RDONLY, 0, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}

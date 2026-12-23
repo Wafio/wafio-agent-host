@@ -4,6 +4,7 @@ package ebpf
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 )
 
@@ -22,6 +24,8 @@ func attachProbe(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, e
 		return link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: progs[probe.funcName]})
 	case probe.kprobe:
 		return attachFunction(probe, progs)
+	case probe.group == "fentry":
+		return link.AttachTracing(link.TracingOptions{Program: progs[probe.funcName]})
 	}
 	return link.Tracepoint(probe.group, probe.name, progs[probe.funcName], nil)
 }
@@ -85,34 +89,71 @@ func kernelFunctions(table io.Reader, names []string) (map[string]bool, error) {
 	return found, lines.Err()
 }
 
-// demandProbe is the probe that is attached only while a policy needs its events
+// demandProbe is a probe that is attached only while a policy needs its events
 // (traceProbe.onDemand). It has a lock of its own: policy changes reach it with the
 // engine's lock held, Start, Stop and Status with the manager's.
 type demandProbe struct {
 	mu    sync.Mutex
 	probe traceProbe
 	progs map[string]*ebpf.Program // nil while the manager does not run
-	link  link.Link
-	err   error // why it is not attached although it is needed
+	// openCtl: the map with the switch of the probe for the file of an open
+	// (traceOpenFile), nil for another probe.
+	openCtl *ebpf.Map
+	link    link.Link
+	err     error // why it is not attached although it is needed
 }
 
 // ready gives the probe the programs of a new run.
-func (d *demandProbe) ready(probe traceProbe, progs map[string]*ebpf.Program) {
+func (d *demandProbe) ready(probe traceProbe, progs map[string]*ebpf.Program, openCtl *ebpf.Map) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.probe, d.progs = probe, progs
+	d.probe, d.progs, d.openCtl = probe, progs, openCtl
 }
 
 // need attaches the probe, before it returns, or takes it off.
 func (d *demandProbe) need(needed bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !needed {
+	switch {
+	case !needed && d.link != nil && !attachesAgain(d.progs[d.probe.funcName]):
+		d.err = d.turn(0)
+	case !needed:
 		d.detachLocked()
-	} else if d.link == nil && d.progs != nil {
-		d.link, d.err = attachProbe(d.probe, d.progs)
+	case d.link != nil:
+		d.err = d.turn(traceOpenFile)
+	case d.progs != nil:
+		if d.link, d.err = attachProbe(d.probe, d.progs); d.err == nil {
+			if err := d.turn(traceOpenFile); err != nil {
+				d.detachLocked()
+				d.err = err
+			}
+		}
 	}
 	return d.err
+}
+
+// attachesAgain reports whether the kernel attaches the program a second time after its
+// link is closed: an fentry program only from Linux 5.13 on.
+func attachesAgain(prog *ebpf.Program) bool {
+	version, err := features.LinuxVersionCode()
+	return prog.Type() != ebpf.Tracing || err == nil && version >= 5<<16|13<<8
+}
+
+// turn sets the switch of the probe for the file of an open. Without open results no
+// event waits for its file.
+func (d *demandProbe) turn(bit uint32) error {
+	if d.openCtl == nil {
+		return nil
+	}
+	var ctl traceOpenCtl
+	if err := d.openCtl.Lookup(uint32(0), &ctl); err != nil {
+		return err
+	}
+	if ctl.Defer == 0 {
+		return errors.New("open results are off")
+	}
+	ctl.Defer = ctl.Defer&^traceOpenFile | bit
+	return d.openCtl.Put(uint32(0), ctl)
 }
 
 // stop takes the probe off until the next ready.
@@ -125,6 +166,7 @@ func (d *demandProbe) stop() {
 
 func (d *demandProbe) detachLocked() {
 	if d.link != nil {
+		_ = d.turn(0)      // else a kill candidate waits for the end of its open
 		_ = d.link.Close() // the kernel drops the link with its fd
 	}
 	d.link, d.err = nil, nil

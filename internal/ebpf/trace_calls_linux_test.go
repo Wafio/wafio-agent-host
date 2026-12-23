@@ -405,15 +405,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 			t.Errorf("%s has no 32-bit function", call)
 		}
 	}
-	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
-	int80 := func(number, first uint32) []byte {
-		code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
-		code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
-		return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
-	}
-	around := func(code []byte) func(uint32) []byte { // push rbx; code; pop rbx; ret
-		return func(uint32) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
-	}
+	around := func(code []byte) func(uint32) []byte { return func(uint32) []byte { return aroundInt80(code) } }
 	const brk, none = 45, ^uint32(0)
 	for _, tc := range []struct {
 		name, dispatcher string
@@ -441,14 +433,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 				t.Skipf("this kernel has no %s", tc.dispatcher)
 			}
 			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
-			code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pc := uintptr(unsafe.Pointer(&code[0]))
-			copy(code, tc.code(uint32(pc)))
-			fn := &pc
-			run := *(*func())(unsafe.Pointer(&fn))
+			run := machineCode(t, tc.code)
 			drainEvents(events)
 			run()
 			run()
@@ -507,6 +492,31 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 			t.Fatalf("a 32-bit program left %d events: %+v", len(got), got)
 		}
 	})
+}
+
+// int80 is the code of a 32-bit system call with one argument, the others 0.
+func int80(number, first uint32) []byte {
+	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
+	code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
+	code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
+	return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
+}
+
+// aroundInt80 is a function around such code: push rbx; code; pop rbx; ret.
+func aroundInt80(code []byte) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
+
+// machineCode is a function of the code that write gives for its address, on a page below
+// 4 GiB.
+func machineCode(t *testing.T, write func(at uint32) []byte) func() {
+	t.Helper()
+	code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := uintptr(unsafe.Pointer(&code[0]))
+	copy(code, write(uint32(pc)))
+	fn := &pc
+	return *(*func())(unsafe.Pointer(&fn))
 }
 
 // Root of a user namespace below the host's is an ordinary user of the host: what it

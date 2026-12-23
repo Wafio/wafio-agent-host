@@ -74,18 +74,20 @@ type killRoutes struct {
 	LSM lsmTables
 	// Accept: a policy can match the events of accept().
 	Accept bool
+	// OpenFiles: a policy is matched on the file an open reached.
+	OpenFiles bool
 }
 
 // traceRuleFull (TRACE_PRIO_RULE_FULL) is the enabled value of a type in FullTypes.
 const traceRuleFull uint32 = 2
 
-// acceptNeeded reports whether a policy can match the events of accept(): they are
-// INFO, and only a policy with full coverage sees them.
-func acceptNeeded(policies map[uint32]*EnforcementPolicy) bool {
+// fullPolicyMatches reports whether a policy with full coverage can match an event of
+// the type whose severity is maxSev at most.
+func fullPolicyMatches(policies map[uint32]*EnforcementPolicy, eventType, maxSev uint32) bool {
 	for _, p := range policies {
-		if fullCoverage(p) && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
+		if fullCoverage(p) && p.Enabled && ParseSeverityName(p.MinSeverity) <= maxSev &&
 			(len(p.EventTypes) == 0 || slices.ContainsFunc(p.EventTypes, func(n string) bool {
-				return strings.EqualFold(n, TraceEventTypes[TraceAccept].Name)
+				return strings.EqualFold(n, TraceEventTypes[eventType].Name)
 			})) {
 			return true
 		}
@@ -215,7 +217,8 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
-		Accept:    acceptNeeded(pe.policies),
+		Accept:    fullPolicyMatches(pe.policies, TraceAccept, SevInfo),
+		OpenFiles: fullPolicyMatches(pe.policies, TraceOpen, SevHigh),
 	})
 }
 

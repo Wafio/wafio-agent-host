@@ -275,6 +275,10 @@ not know, is `standard`. With `full` it matches the same action done another way
 well:
 
 - the calls in the second column of that table;
+- an open by the path of the file it reached. `/usr/lib/ssl/certs/x` is a link to
+  `/etc/ssl/certs/x` on Debian, so a policy on `/etc/ssl/` matches it, and the log entry
+  (alert, Simulate and Kill) names both: the path the program used, then
+  `[reached /etc/ssl/certs/x]`;
 - both names of a rename or a link, and the name of a symlink;
 - a path of 256 to 510 bytes to its end;
 - a path below `/proc/self/root`, read without that prefix;
@@ -297,6 +301,11 @@ follows it only records an alert, and the log entry says so:
   policy that names `/usr/bin/payload`;
 - the text of a symlink;
 - a path or address the kernel could not read from the process.
+
+An open is certain however its path was written when the kernel named the file. It does
+not when the open failed or used `O_PATH`, or when that path is longer than 1,023 bytes;
+the event keeps the first 255. The kernel names files only while a policy with full
+coverage can match an open, which then costs up to 1 microsecond more.
 
 A relative exec path stays as the process wrote it in the event, which also carries
 the directory. Correlation chains and what BPF-LSM denies are the same for both
@@ -581,6 +590,7 @@ for example `setuid(0) requested [setresuid]`:
 | `connect` | a send with `MSG_FASTOPEN` | always |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
+| `openat` | an open of a 32-bit program, through io_uring or by a file handle | a policy with full coverage can match it; the event has the path of the file only |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
@@ -598,7 +608,8 @@ A path is the one the call names, made absolute with the directory of that momen
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
 for a rename and for a program), else the agent asks `/proc` when it reads the event.
-Symbolic links in a path stay as they are. The event says how sure its values are:
+Symbolic links in a path stay as they are; an open can name the file behind them as well
+(see "Coverage of a policy"). The event says how sure its values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy
