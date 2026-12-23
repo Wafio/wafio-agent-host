@@ -48,7 +48,6 @@ pub struct FirewallMaps {
 
 impl FirewallMaps {
     /// The maps of the two loaded objects; a map both have is the XDP one, which TC was given.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
     pub(crate) fn take(xdp: &mut Ebpf, tc: &mut Ebpf) -> Result<Self, MapError> {
         let mut from = Objects(vec![xdp, tc]);
         Ok(Self {

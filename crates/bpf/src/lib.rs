@@ -25,7 +25,7 @@ mod trace_program;
 pub use error::{AttachError, DetachError, LoadError, MapError, ReadError, SizingError};
 pub use firewall_maps::FirewallMaps;
 pub use firewall_program::{
-    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, XdpMode,
+    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, UnfilteredFamily, XdpMode,
 };
 pub use lsm_maps::LsmMaps;
 pub use map::{BoxMap, Map, PerCpu};

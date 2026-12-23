@@ -26,7 +26,6 @@ pub struct LsmMaps {
 
 impl LsmMaps {
     /// `hooks` are those whose programs are attached.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
     pub(crate) fn take(
         lsm: &mut Ebpf,
         hooks: Vec<String>,
