@@ -11,6 +11,7 @@ use wafio_host_model::trace::ContainerInfo;
 
 use crate::{
     cgroup::Identity,
+    cgroupfs::WALK_BUDGET,
     kubernetes::{self, Pods},
 };
 
@@ -74,6 +75,8 @@ pub(crate) struct Index {
     pods: Pods,
     /// No runtime answered when the sockets were first tried, and none has since.
     no_runtime: bool,
+    /// The last walks did not reach every cgroup of a container.
+    cut: bool,
 }
 
 impl Index {
@@ -97,6 +100,21 @@ impl Index {
 
     pub(crate) fn set_no_runtime(&mut self) {
         self.no_runtime = true;
+    }
+
+    pub(crate) fn cut(&self) -> bool {
+        self.cut
+    }
+
+    /// Says so when walks start to be cut, not at each one.
+    pub(crate) fn set_cut(&mut self, cut: bool) {
+        if cut && !self.cut {
+            tracing::warn!(
+                "[container] a container has more than {WALK_BUDGET} cgroups: events of the others are attributed \
+                 through their process, and are not once it has exited"
+            );
+        }
+        self.cut = cut;
     }
 
     /// An unknown id may be a sub-cgroup made since the last walk.

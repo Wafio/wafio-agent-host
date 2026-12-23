@@ -1,12 +1,12 @@
 //! What ends with a stream, and what a stop still sends.
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use tokio::time::{Instant, timeout};
 use wafio_host_trace_rules::FilterState;
 
 use super::{
-    downstream::command,
+    downstream::{command, welcome},
     fakes::{Sink, lock},
     stream::{Answer, Peer, Run, confirming, events_in, next_with, sleep},
 };
@@ -39,6 +39,22 @@ async fn batches_expire_while_the_control_plane_is_away() {
         .map(|counts| counts.events)
         .sum();
     assert_eq!(lost, 3);
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_dialer_is_told_once_of_each_welcomed_stream() {
+    let mut run = Run::start(Vec::new());
+    for welcomed in 1..=2 {
+        let peer = run.peer().await;
+        peer.send(welcome());
+        while run.welcomes.load(Ordering::Relaxed) < welcomed {
+            tokio::task::yield_now().await;
+        }
+        sleep(1).await;
+        assert_eq!(run.welcomes.load(Ordering::Relaxed), welcomed);
+        drop(peer);
+    }
     run.finish().await;
 }
 

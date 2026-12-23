@@ -105,7 +105,7 @@ impl Bundles {
     fn save(&self, generation: i64, verified: &[SocketAddr], sent: &str) {
         let now = Timestamp::from(SystemTime::now());
         match Record::new(generation, now, verified, sent) {
-            Ok(record) => self.inner.last_good.save(&record, None),
+            Ok(record) => self.inner.last_good.save(&record),
             Err(error) => warn!("[ebpf-grpc] last good firewall policy not saved: {error}"),
         }
     }
@@ -141,8 +141,8 @@ impl Bundles {
         }
     }
 
-    /// Saves the endpoints that completed a handshake, for the next start. Returns those saved; empty input returns those
-    /// saved before.
+    /// Saves the control plane's addresses for the next start, the one it answered on first. Returns those saved; empty
+    /// input returns those saved before.
     pub fn save_control_plane(&self, verified: &[SocketAddr]) -> Vec<SocketAddr> {
         let mut state = self.lock();
         if !verified.is_empty() {

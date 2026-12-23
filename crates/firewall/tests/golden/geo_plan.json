@@ -381,7 +381,7 @@
     ],
     "status_code": "GEO_DATASET_MISSING",
     "status_state": "ranges_cleared",
-    "status_reason": "the block list needs the GeoIP country database on the host agent (security data geoip-country); none is loaded, so no country is blocked"
+    "status_reason": "no GeoIP country database is loaded on the host agent (security data geoip-country): the blocked countries are not blocked"
    }
   }
  },

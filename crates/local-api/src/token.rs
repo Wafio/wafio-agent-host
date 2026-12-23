@@ -18,6 +18,8 @@ use crate::TokenError;
 const TOKEN_BYTES: usize = 32;
 const OWNER_ONLY: u32 = 0o600;
 const WITH_GROUP: u32 = 0o640;
+/// The file of the jail-push token, beside the full one.
+const JAIL_TOKEN: &str = "host-agent-jail.token";
 
 /// 256 random bits as hex text. Compared in constant time.
 #[derive(Clone)]
@@ -44,6 +46,26 @@ impl LocalToken {
             (Ok(_), _) => Ok(()),
         };
         (Self(token), result)
+    }
+
+    /// Writes a second token, which authorizes the jail push alone, beside the one at `token_path`, for `jail_group` or
+    /// else the group of the full token. `None` without a group to read it, or when it could not be written.
+    pub fn publish_jail(
+        token_path: &Path,
+        jail_group: Option<&str>,
+        token_group: Option<&str>,
+    ) -> Option<Self> {
+        let groups = [jail_group, token_group].into_iter().flatten();
+        let group = groups.map(str::trim).find(|name| !name.is_empty())?;
+        let path = token_path.with_file_name(JAIL_TOKEN);
+        let (token, written) = Self::publish(&path, Some(group));
+        let path = path.display();
+        if let Err(error @ TokenError::Write { .. }) = written {
+            tracing::warn!("local API: jail-push token not written to {path}: {error}");
+            return None;
+        }
+        tracing::info!("local API: jail-push token written to {path}");
+        Some(token)
     }
 
     /// The token an API that could not make one holds, and tests.

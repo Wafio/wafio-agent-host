@@ -10,7 +10,7 @@ use std::{
 use crate::cgroup;
 
 /// The directories walked below one container, so that a container cannot make a walk endless.
-const WALK_BUDGET: usize = 4096;
+pub(crate) const WALK_BUDGET: usize = 4096;
 
 /// The mount of the hierarchy event ids refer to: `base`, or `base/unified` on a hybrid host.
 pub(crate) fn mount(base: &Path) -> PathBuf {
@@ -86,18 +86,20 @@ pub(crate) fn owners<V: Clone>(
     (owners, cut)
 }
 
-/// The cgroups at and below the root `from` that are its own, not those of a root nested in it.
+/// The cgroups at and below the root `from` that are its own, not those of a root nested in it, and whether the budget
+/// cut the walk.
 pub(crate) fn owned_below<V: PartialEq>(
     mount: &Path,
     from: &Path,
     roots: &HashMap<PathBuf, V>,
-) -> Vec<u64> {
-    walk(mount, from, WALK_BUDGET)
-        .0
+) -> (Vec<u64>, bool) {
+    let (found, cut) = walk(mount, from, WALK_BUDGET);
+    let own = found
         .into_iter()
         .filter(|(_, dir)| cgroup::owner(dir, roots) == roots.get(from))
         .map(|(id, _)| id)
-        .collect()
+        .collect();
+    (own, cut)
 }
 
 #[cfg(test)]

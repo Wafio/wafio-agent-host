@@ -101,9 +101,10 @@ fn loaded(dir: &Path) -> Value {
     let mut result = json!({
         "location": "", "generation": 0, "saved_at": "", "endpoints": null, "ebpf_state": "", "error": "",
     });
+    // The golden file names what stopped a restore, not what was skipped beside a usable record.
     match LastGood::new(paths(dir)).load() {
-        Ok(None) => {}
-        Ok(Some((record, path))) => {
+        (None, errors) if errors.is_empty() => {}
+        (Some((record, path)), _) => {
             let location = path.parent().unwrap().file_name().unwrap();
             result["location"] = json!(location.to_str());
             result["generation"] = json!(record.generation);
@@ -111,7 +112,7 @@ fn loaded(dir: &Path) -> Value {
             result["endpoints"] = json!(record.endpoints());
             result["ebpf_state"] = json!(record.state.get());
         }
-        Err(errors) => {
+        (None, errors) => {
             let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
             let text = errors.join("\n");
             result["error"] = json!(text.replace(dir.to_str().unwrap(), "$DIR"));
@@ -172,12 +173,12 @@ fn a_file_another_user_could_have_written_is_not_restored() {
     };
 
     put(&file, &good);
-    for mode in [0o620, 0o602] {
+    for mode in [0o640, 0o602] {
         chmod(&file, mode);
         refused("not trusted");
     }
     chmod(&file, 0o600);
-    chmod(file.parent().unwrap(), 0o770);
+    chmod(file.parent().unwrap(), 0o777);
     refused("not trusted");
     chmod(file.parent().unwrap(), 0o700);
     assert_eq!(loaded(dir.path())["generation"], 2);
@@ -243,8 +244,9 @@ fn without_a_fallback_only_the_state_path_is_used() {
     let paths = LastGoodPaths {
         state: dir.path().join("only.json"),
         fallback: None,
+        shared: None,
     };
     put(&paths.state, &record(3, "2025-01-02T03:04:05Z", "{}"));
-    let (found, path) = LastGood::new(paths.clone()).load().unwrap().unwrap();
+    let (found, path) = LastGood::new(paths.clone()).load().0.unwrap();
     assert_eq!((found.generation, path), (3, paths.state));
 }

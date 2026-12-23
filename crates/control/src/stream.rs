@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{Notify, mpsc},
+    sync::{Notify, mpsc, oneshot},
     time::{Instant, sleep, timeout},
 };
 use tokio_stream::Stream;
@@ -51,6 +51,8 @@ pub(crate) struct Connection {
 
 pub(crate) trait Dial: Send {
     fn dial(&mut self) -> impl Future<Output = Result<Connection, String>> + Send;
+    /// The control plane welcomed the stream of the last dial, which only it can have done.
+    fn welcomed(&mut self) -> impl Future<Output = ()> + Send;
 }
 
 /// What the stream works with, for every connection.
@@ -97,6 +99,8 @@ pub(crate) struct Session<'a> {
     pub kick: Notify,
     pub stopping: AtomicBool,
     pub filter: Mutex<(FilterState, String)>,
+    /// Taken by the first welcome.
+    pub welcome: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl<'a> Session<'a> {
@@ -108,6 +112,7 @@ impl<'a> Session<'a> {
             kick: Notify::new(),
             stopping: AtomicBool::new(false),
             filter: Mutex::default(),
+            welcome: Mutex::default(),
         }
     }
 
@@ -188,10 +193,12 @@ pub(crate) fn agent_name(settings: &StreamSettings) -> String {
 async fn session(
     agent: &Agent,
     connection: Connection,
+    welcome: oneshot::Sender<()>,
     stop: &CancellationToken,
 ) -> Result<(), String> {
     agent.link.state().compression = Compression::None;
-    let session = Session::new(agent, connection.outbound);
+    let mut session = Session::new(agent, connection.outbound);
+    session.welcome = Mutex::new(Some(welcome));
     let ended = session.run(connection.inbound, stop).await;
     // The stream's filter ends with it. A stop does not wait long for a busy sink.
     if stop.is_cancelled() {
@@ -215,7 +222,15 @@ pub(crate) async fn serve<D: Dial>(mut dialer: D, agent: Agent, stop: Cancellati
             () = stop.cancelled() => return,
         };
         let ended = match connection {
-            Ok(connection) => session(&agent, connection, &stop).await,
+            Ok(connection) => {
+                let (welcome, welcomed) = oneshot::channel();
+                let proof = async {
+                    if welcomed.await.is_ok() {
+                        dialer.welcomed().await;
+                    }
+                };
+                tokio::join!(session(&agent, connection, welcome, &stop), proof).0
+            }
             Err(error) => Err(error),
         };
         if stop.is_cancelled() {

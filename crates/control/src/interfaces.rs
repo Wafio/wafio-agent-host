@@ -35,8 +35,8 @@ pub trait BundleSink: Send + Sync {
     /// Returns the endpoints pinned; the stream dials only these. Empty input returns those pinned before; an empty result
     /// means no pass-through, and the stream dials what the name resolves to.
     fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr>;
-    /// Saves the endpoints that completed a handshake, for the next start. Returns those saved; empty input returns those
-    /// saved before.
+    /// Saves the control plane's addresses for the next start, the one it answered on first. Returns those saved; empty
+    /// input returns those saved before.
     fn save_control_plane(&self, verified: &[SocketAddr]) -> Vec<SocketAddr>;
 }
 

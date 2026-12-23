@@ -120,3 +120,28 @@ fn only_the_token_in_the_bearer_scheme_is_taken() {
         assert!(!none.authorizes(Some(header.as_bytes())), "{header:?}");
     }
 }
+
+#[test]
+fn the_jail_token_goes_beside_the_full_one_for_a_group() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let full = dir.path().join("host-agent.token");
+    let jail = dir.path().join("host-agent-jail.token");
+    let (name, _) = own_group(dir.path());
+    assert!(LocalToken::publish_jail(&full, None, Some("  ")).is_none());
+    assert!(!jail.exists(), "no group to read it");
+
+    let (name, other) = (Some(name.as_str()), Some("wafio-no-such-group"));
+    for (jail_group, token_group, expected) in [
+        (None, name, 0o640),
+        (name, other, 0o640),
+        (other, name, 0o600),
+    ] {
+        let (first, written) = LocalToken::publish(&full, None);
+        written.expect("a token file");
+        let token = LocalToken::publish_jail(&full, jail_group, token_group).expect("a token");
+        assert!(takes(&token, &published(&jail)));
+        assert!(!takes(&first, &published(&jail)));
+        assert_eq!(mode(&jail), expected);
+        assert_eq!(mode(&full), 0o600);
+    }
+}

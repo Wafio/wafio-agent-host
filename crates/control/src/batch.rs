@@ -39,6 +39,11 @@ pub struct SlowBatch {
     pub rule_stats: BTreeMap<&'static str, Box<RawValue>>,
 }
 
+/// A longer string keeps its start and its end, which rules match on: a process chooses it, and one byte of it can be
+/// six of JSON.
+const MAX_STRING: usize = 2048;
+const CUT: &str = "...[cut]...";
+
 /// What a batch that never arrives has lost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatchCounts {
@@ -89,16 +94,26 @@ impl FastBatch {
         })
     }
 
+    pub(crate) fn cut_long_strings(&mut self) {
+        for record in &mut self.trace_events {
+            // The event is shared with the trace store, which keeps it whole.
+            if texts(&record.event)
+                .iter()
+                .any(|text| text.len() > MAX_STRING)
+            {
+                cut_texts(Arc::make_mut(&mut record.event));
+            }
+        }
+        for entry in &mut self.enforcement {
+            cut_texts(&mut entry.event);
+        }
+    }
+
     /// The bytes of the long texts, which decide how long the batch is as JSON.
     pub(crate) fn text_bytes(&self) -> usize {
         let traced = self.trace_events.iter().map(|record| &*record.event);
         let enforced = self.enforcement.iter().map(|entry| &entry.event);
-        traced
-            .chain(enforced)
-            .map(|event| {
-                event.filename.len() + event.args.len() + event.cwd.len() + event.description.len()
-            })
-            .sum()
+        traced.chain(enforced).flat_map(texts).map(str::len).sum()
     }
 
     pub fn counts(&self) -> BatchCounts {
@@ -111,6 +126,31 @@ impl FastBatch {
             trace,
         }
     }
+}
+
+fn texts(event: &TraceEvent) -> [&str; 4] {
+    [&event.filename, &event.args, &event.cwd, &event.description]
+}
+
+fn cut_texts(event: &mut TraceEvent) {
+    for text in [&mut event.filename, &mut event.args, &mut event.cwd] {
+        if let Some(short) = cut(text) {
+            *text = short.into();
+        }
+    }
+    if let Some(short) = cut(&event.description) {
+        event.description = short.into();
+    }
+}
+
+fn cut(text: &str) -> Option<String> {
+    if text.len() <= MAX_STRING {
+        return None;
+    }
+    let kept_at_end = MAX_STRING / 4;
+    let head = &text[..text.floor_char_boundary(MAX_STRING - kept_at_end)];
+    let tail = &text[text.ceil_char_boundary(text.len() - kept_at_end)..];
+    Some([head, CUT, tail].concat())
 }
 
 /// Splits off what `list` holds beyond the `keep` entries still to stay, and counts down what did.
