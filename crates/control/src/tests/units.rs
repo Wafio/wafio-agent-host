@@ -7,9 +7,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
 use tokio::time::Instant;
 use wafio_host_golden::{assert_matches, load};
+use wafio_host_trace_rules::ForwardReport;
 
+use super::fakes::{event, record};
 use crate::{
-    BatchCounts, backoff, demand,
+    BatchCounts, FastBatch, backoff, demand,
     demand::Demand,
     dial,
     endpoint::{MAX_ENDPOINTS, Server},
@@ -433,6 +435,27 @@ async fn endpoints() {
             actual["endpoints"] = json!(endpoints);
         }
         assert_matches(name, &case["expected"], &actual);
+    }
+}
+
+#[test]
+fn a_split_batch_loses_and_repeats_nothing() {
+    let of = |events: usize| FastBatch {
+        trace_events: (0..events).map(|_| record(event("sh"))).collect(),
+        forward: Some(ForwardReport {
+            digest: "d".into(),
+            rule_hits: BTreeMap::from([("rule".into(), 1)]),
+        }),
+        ..FastBatch::default()
+    };
+    assert!(of(1).split().is_none());
+    for events in [2, 3, 500] {
+        let mut first = of(events);
+        let rest = first.split().expect("two or more events");
+        assert_eq!(first.trace_events.len(), events / 2);
+        assert_eq!(first.counts().events + rest.counts().events, events);
+        let rest = rest.forward.expect("the digest is on every batch");
+        assert_eq!((rest.digest.as_str(), rest.rule_hits.len()), ("d", 0));
     }
 }
 

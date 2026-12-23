@@ -67,6 +67,30 @@ impl FastBatch {
             || self.enforcement.len() >= limit
     }
 
+    /// Keeps the first half of the events here and returns the others; `None` when there are fewer than two.
+    /// Metrics and rule hits stay with the first half.
+    pub(crate) fn split(&mut self) -> Option<Self> {
+        let events = self.counts().events;
+        if events < 2 {
+            return None;
+        }
+        let mut keep = events / 2;
+        let firewall_events = take_after(&mut self.firewall_events, &mut keep);
+        let trace_events = take_after(&mut self.trace_events, &mut keep);
+        let enforcement = take_after(&mut self.enforcement, &mut keep);
+        let forward = self.forward.as_ref().map(|report| ForwardReport {
+            digest: report.digest.clone(),
+            rule_hits: BTreeMap::new(),
+        });
+        Some(Self {
+            firewall_events,
+            trace_events,
+            enforcement,
+            forward,
+            ..Self::default()
+        })
+    }
+
     pub fn counts(&self) -> BatchCounts {
         let mut trace = ClassCounts::default();
         for record in &self.trace_events {
@@ -77,4 +101,11 @@ impl FastBatch {
             trace,
         }
     }
+}
+
+/// Splits off what `list` holds beyond the `keep` entries still to stay, and counts down what did.
+fn take_after<T>(list: &mut Vec<T>, keep: &mut usize) -> Vec<T> {
+    let rest = list.split_off(list.len().min(*keep));
+    *keep -= list.len();
+    rest
 }

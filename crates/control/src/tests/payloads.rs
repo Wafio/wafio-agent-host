@@ -17,7 +17,6 @@ use super::{
 use crate::{
     FastBatch, HostInfo,
     stream::{Agent, Session},
-    wire::Payload,
 };
 
 fn fast_batch(input: &Value) -> FastBatch {
@@ -51,7 +50,7 @@ async fn send_queued(session: &Session<'_>) {
         .agent
         .source
         .fill_fast(&mut batch, usize::MAX, false);
-    session.retain(Payload::fast(&batch), batch.counts());
+    session.retain_fast(batch);
     session.flush().await;
 }
 
