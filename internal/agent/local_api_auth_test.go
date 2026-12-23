@@ -2,8 +2,13 @@ package agent
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -299,6 +304,41 @@ func TestLocalJailTokenFor(t *testing.T) {
 	}
 }
 
+// Only the holder of the full token is read past a few KiB.
+func TestLocalAPIBodyLimit(t *testing.T) {
+	addr := freeLoopbackAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop, err := startLocalAPI(ctx, HostConfig{ListenAddr: addr}, testAgentToken, "", nil, nil, make(chan error, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	post := func(token string, size int) int {
+		req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/nope", strings.NewReader(strings.Repeat("a", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode
+	}
+	if code := post(testAgentToken, 1<<20); code != http.StatusNotFound {
+		t.Fatalf("1 MiB with the token = %d, want the handler's 404", code)
+	}
+	if code := post("wrong", 100); code != http.StatusUnauthorized {
+		t.Fatalf("small body without the token = %d, want 401", code)
+	}
+	if code := post("wrong", 64<<10); code == http.StatusUnauthorized || code == http.StatusNotFound {
+		t.Fatalf("64 KiB without the token was read in full (status %d)", code)
+	}
+}
+
 // The handler reads a jail push as it was checked, not as it was sent.
 func TestJailPushBodyIsRewritten(t *testing.T) {
 	const jail = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -312,5 +352,97 @@ func TestJailPushBodyIsRewritten(t *testing.T) {
 	h(&ctx)
 	if want := `{"entries":[{"ip":"203.0.113.7","ttl_ms":60000}],"origin":"jail"}`; got != want {
 		t.Fatalf("handler read %q, want %q", got, want)
+	}
+}
+
+// Idle connections past the limit make way: the operator, /healthz and the jail
+// push still get an answer, and a connection that showed the token stays open.
+func TestLocalAPIAnswersPastTheConnectionLimit(t *testing.T) {
+	const jail = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	addr := freeLoopbackAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop, err := startLocalAPI(ctx, HostConfig{ListenAddr: addr}, testAgentToken, jail, nil, nil, make(chan error, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// call reports the status and whether an open connection served it.
+	call := func(client *http.Client, method, path, token, body string) (int, bool) {
+		var reused bool
+		trace := &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, "http://"+addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, reused
+	}
+	kept := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+	fresh := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	defer kept.CloseIdleConnections()
+	if code, _ := call(kept, http.MethodGet, "/nope", testAgentToken, ""); code != http.StatusNotFound {
+		t.Fatalf("operator before = %d", code)
+	}
+
+	idle := make([]net.Conn, 1100)
+	for i := range idle {
+		if idle[i], err = net.Dial("tcp", addr); err != nil {
+			t.Fatal(err)
+		}
+		defer func(c net.Conn) { _ = c.Close() }(idle[i])
+		if i%2 == 0 { // half a request: the headers never end
+			if _, err := idle[i].Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if code, _ := call(fresh, http.MethodGet, "/nope", testAgentToken, ""); code != http.StatusNotFound {
+		t.Fatalf("operator = %d, want the handler's 404", code)
+	}
+	if code, _ := call(fresh, http.MethodGet, "/healthz", "", ""); code != http.StatusOK {
+		t.Fatalf("/healthz = %d", code)
+	}
+	// No dataplane here: past the gate the jail push finds no route.
+	const push = `{"entries":[{"ip":"203.0.113.7","ttl_ms":60000}],"origin":"jail"}`
+	if code, _ := call(fresh, http.MethodPost, "/api/ebpf/blocklist", jail, push); code != http.StatusNotFound {
+		t.Fatalf("jail push = %d, want the handler's 404", code)
+	}
+	if code, reused := call(kept, http.MethodGet, "/nope", testAgentToken, ""); code != http.StatusNotFound || !reused {
+		t.Fatalf("kept connection: status %d, reused %t", code, reused)
+	}
+
+	closed := func(c net.Conn) bool {
+		if err := c.SetReadDeadline(time.Now().Add(time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Read(make([]byte, 1))
+		var timeout net.Error
+		return !errors.As(err, &timeout) || !timeout.Timeout()
+	}
+	n := 0
+	for _, c := range idle {
+		if closed(c) {
+			n++
+		}
+	}
+	if !closed(idle[0]) || closed(idle[len(idle)-1]) || n < len(idle)-localAPIMaxConnections {
+		t.Fatalf("%d of %d idle connections closed, want the oldest ones", n, len(idle))
+	}
+	if strings.Contains(logs.String(), "error when serving") {
+		t.Fatalf("closed connections are logged:\n%.400s", logs.String())
 	}
 }

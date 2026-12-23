@@ -118,6 +118,7 @@ func withLocalAPIAuth(token, jailToken string, next fasthttp.RequestHandler) fas
 		mutation := isLocalMutation(ctx)
 		switch {
 		case wafebpf.LocalAuthorized(ctx, token):
+			trustConn(ctx.Conn())
 		case token != "" && wafebpf.LocalAuthorized(ctx, jailToken) && jailPush(ctx):
 			// The handlers check the full token; only the jail push gets here.
 			ctx.Request.Header.Set(fasthttp.HeaderAuthorization, "Bearer "+token)

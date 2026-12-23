@@ -350,9 +350,12 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 	server := &fasthttp.Server{
 		Name:                         "wafio-agent",
 		Handler:                      withLocalAPIAuth(token, jailToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		HeaderReceived:               localAPIBodyLimit(token),
+		MaxRequestBodySize:           localAPIMaxOtherBody,
 		DisablePreParseMultipartForm: true,
 		NoDefaultContentType:         true,
 		ReduceMemoryUsage:            true,
+		Logger:                       log.Default(),
 		ReadTimeout:                  30 * time.Second,
 		WriteTimeout:                 0, // disabled for SSE streaming
 		IdleTimeout:                  120 * time.Second,
@@ -362,7 +365,7 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 		return nil, err
 	}
 	for _, entry := range listeners {
-		ln := entry.ln
+		ln := &connLimit{Listener: entry.ln, max: localAPIMaxConnections}
 		endpoint := entry.endpoint
 		go func() {
 			log.Printf("agent http listening on %s", endpoint)
