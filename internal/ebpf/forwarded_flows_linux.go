@@ -137,19 +137,20 @@ func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry 
 // the one it got between the attach and the policy. A push may land meanwhile.
 func (m *Manager) TakeOverForwarded(ctx context.Context) {
 	err := errors.Join(m.dropRefused(), m.copyForwarded(ctx))
-	if err != nil && !errors.Is(err, errNotRunning) {
+	if err != nil && !errors.Is(err, ErrNotRunning) {
 		m.log.Printf("WARN: take over forwarded connections: %v; some may have to reconnect", err)
 	}
 }
 
-var errNotRunning = errors.New("the firewall is not running")
+// ErrNotRunning: the firewall did not start or has stopped.
+var ErrNotRunning = errors.New("the firewall is not running")
 
 // lockPolicy keeps the policy as it is until the returned function runs.
 func (m *Manager) lockPolicy() (*flowPolicy, func(), error) {
 	unlock := LockFirewallWrites() // before m.mu, as every writer takes them
 	m.mu.RLock()
 	release := func() { m.mu.RUnlock(); unlock() }
-	err := errNotRunning
+	err := ErrNotRunning
 	if m.conntrackMap != nil {
 		var policy *flowPolicy
 		if policy, err = m.newFlowPolicy(); err == nil {

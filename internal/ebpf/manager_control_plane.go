@@ -42,6 +42,9 @@ func (m *Manager) SetControlPlaneEndpoints(endpoints []netip.AddrPort) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cpEndpointsMap == nil {
+		if !m.running {
+			return ErrNotRunning
+		}
 		return ErrNoControlPlaneMap
 	}
 	if len(endpoints) == 0 || len(endpoints) > maxCPEndpoints {

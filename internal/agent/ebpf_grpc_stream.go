@@ -15,6 +15,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
@@ -156,27 +157,12 @@ func EnableEBPFGRPCStream(serverAddr, serverName, certPath, keyPath, caPath, age
 }
 
 // StartEBPFGRPCStreamIfConfigured launches the reconnect loop if
-// EnableEBPFGRPCStream was called. Returns with the saved policy and the
-// forwarded connections back; the stream lives in a background goroutine that
-// reconnects with exponential backoff on disconnect.
+// EnableEBPFGRPCStream was called. The stream lives in a background goroutine
+// that reconnects with exponential backoff on disconnect.
 func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
-	ebpfGRPCMu.Lock()
-	cfg := ebpfGRPCCfg
-	ebpfGRPCMu.Unlock()
+	cfg := streamConfig()
 	if cfg == nil {
 		return
-	}
-	ebpfGRPCMu.Lock()
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
-	if mgr != nil {
-		mgr.ExpectControlPlane()
-	}
-	// The host keeps its last good firewall policy across restarts: re-apply
-	// it before the stream exists, control plane pinned first.
-	restoreLastGoodFirewall(ctx, cfg.serverAddr)
-	if mgr != nil {
-		mgr.TakeOverForwarded(ctx)
 	}
 	done := make(chan struct{})
 	ebpfGRPCMu.Lock()
@@ -202,6 +188,74 @@ func WaitEBPFGRPCStream(d time.Duration) {
 	case <-done:
 	case <-time.After(d):
 	}
+}
+
+// streamConfig is the gRPC stream set up by EnableEBPFGRPCStream, nil without.
+func streamConfig() *ebpfGRPCStreamConfig {
+	ebpfGRPCMu.Lock()
+	defer ebpfGRPCMu.Unlock()
+	return ebpfGRPCCfg
+}
+
+// runningFirewall is the firewall manager while it runs, nil otherwise.
+func runningFirewall() *wafebpf.Manager {
+	ebpfGRPCMu.Lock()
+	mgr := ebpfGRPCEBPFMgr
+	ebpfGRPCMu.Unlock()
+	if mgr == nil || !mgr.IsRunning() {
+		return nil
+	}
+	return mgr
+}
+
+// RestoreHostFirewall gives a firewall that has just started what it held
+// before: the saved policy, with the control plane pinned first, and the
+// connections the host forwards. It runs once a start, before the stream to the
+// control plane and whether or not one can be set up. serverAddr is the gRPC
+// address of the control plane, "" without one; mgr is nil when the firewall is
+// off and not running when it did not start. SetEBPFManagers comes first.
+func RestoreHostFirewall(ctx context.Context, serverAddr string, mgr *wafebpf.Manager) {
+	if serverAddr != "" {
+		if mgr != nil {
+			mgr.ExpectControlPlane()
+		}
+		if mgr == nil || mgr.IsRunning() {
+			restoreLastGoodFirewall(ctx, serverAddr)
+		}
+	}
+	if mgr != nil {
+		mgr.TakeOverForwarded(ctx)
+	}
+}
+
+// ebpfGRPCResync ends the stream so that it connects again: the control plane
+// sends the current policy and trace set on every connect.
+var ebpfGRPCResync = make(chan struct{}, 1)
+
+func resyncEBPFGRPCStream() {
+	select {
+	case ebpfGRPCResync <- struct{}{}:
+	default:
+	}
+}
+
+// stopOnResync ends a stream when a resync is asked for. A stream that opens
+// now is already the one a request from before asks for.
+func stopOnResync(streamCtx context.Context, stop context.CancelFunc) (asked func() bool) {
+	select {
+	case <-ebpfGRPCResync:
+	default:
+	}
+	var resync atomic.Bool
+	go func() {
+		select {
+		case <-ebpfGRPCResync:
+			resync.Store(true)
+			stop()
+		case <-streamCtx.Done():
+		}
+	}()
+	return resync.Load
 }
 
 func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
@@ -256,6 +310,7 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	defer stopStream()
 	stopEarly := context.AfterFunc(ctx, stopStream)
 	defer stopEarly()
+	resynced := stopOnResync(streamCtx, stopStream)
 
 	client := agentv1.NewAgentControlClient(conn)
 	stream, err := client.Stream(streamCtx)
@@ -326,7 +381,11 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 		}()
 	}
 
-	return receiveEBPFStream(stream, demand, forward, send)
+	if err := receiveEBPFStream(stream, demand, forward, send); !resynced() {
+		return err
+	}
+	log.Printf("[ebpf-grpc] connecting again for the current policy")
+	return nil
 }
 
 // ebpfStreamCredentials builds the mTLS client credentials of the stream.
@@ -608,9 +667,7 @@ func collectHostInfo(kind string) agentcore.HostInfo {
 }
 
 func reportedSSHPorts() []uint16 {
-	ebpfGRPCMu.Lock()
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
+	mgr := runningFirewall()
 	if mgr == nil {
 		return wafebpf.DetectSSHDPorts()
 	}

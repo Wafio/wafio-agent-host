@@ -61,10 +61,8 @@ var (
 )
 
 func currentFirewallEnv() firewallEnv {
-	ebpfGRPCMu.Lock()
-	cfg := ebpfGRPCCfg
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
+	cfg := streamConfig()
+	mgr := runningFirewall()
 	forgetSSHPorts()
 	env := firewallEnv{sshPorts: detectSSHPorts()}
 	if cfg != nil {
@@ -297,7 +295,7 @@ func applyEBPFState(s *ebpfDesiredState) error {
 		return err
 	}
 
-	mgr := ebpfGRPCEBPFMgr
+	mgr := runningFirewall()
 	if mgr == nil {
 		if s.Config != nil || s.Blocklist != nil || s.Allowlist != nil || s.GeoBlocked != nil || s.PortPolicies != nil || s.PortPolicyConfig != nil || s.EgressBlocklist != nil {
 			return fmt.Errorf("firewall unavailable")

@@ -16,6 +16,9 @@ var rearmXDP = (*wafebpf.Manager).RearmXDP
 // received by the eBPF/host agent. It routes to the appropriate handler
 // based on which top-level keys are present.
 func applyEBPFBundle(bundleJSON []byte, generation int64) error {
+	// A firewall that is starting late gets its saved policy first.
+	firewallStartMu.Lock()
+	defer firewallStartMu.Unlock()
 	return applyEBPFBundleWith(bundleJSON, generation, true)
 }
 
@@ -162,7 +165,7 @@ func captureHostRollback(state *ebpfDesiredState, hasPolicies bool) (func() erro
 	var previousConfig *wafebpf.TraceConfigAPI
 	var previousPolicies []wafebpf.EnforcementPolicy
 	var err error
-	if state != nil && ebpfGRPCEBPFMgr != nil {
+	if state != nil && runningFirewall() != nil {
 		if firewall, err = ebpfGRPCEBPFMgr.CaptureFirewallState(); err != nil {
 			return nil, err
 		}

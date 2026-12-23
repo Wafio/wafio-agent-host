@@ -16,6 +16,15 @@ type Manager struct{}
 
 var ErrNotSupported = fmt.Errorf("eBPF is only supported on Linux")
 
+// ErrNotRunning: the firewall did not start or has stopped.
+var ErrNotRunning = fmt.Errorf("the firewall is not running")
+
+// ErrInterfaceReplaced is what Repair returns on Linux.
+var ErrInterfaceReplaced = fmt.Errorf("the interface is gone or was made again")
+
+// LastingStartError sorts Start failures on Linux.
+func LastingStartError(error) bool { return false }
+
 func NewManager(_ ManagerConfig, _ *log.Logger) *Manager { return &Manager{} }
 
 func (m *Manager) Start(_ context.Context) error                  { return ErrNotSupported }
@@ -34,6 +43,9 @@ func (m *Manager) GetFullConfig() (*FullConfigAPI, error)         { return nil, 
 func (m *Manager) UpdateFullConfig(_ FullConfigAPI) error         { return ErrNotSupported }
 func (m *Manager) RearmXDP()                                      {}
 func (m *Manager) TakeOverForwarded(_ context.Context)            {}
+func (m *Manager) Preflight() error                               { return ErrNotSupported }
+func (m *Manager) Repair() ([]string, error)                      { return nil, ErrNotSupported }
+func (m *Manager) SetDown(_ string, _ time.Time)                  {}
 func (m *Manager) AddToBlocklist(_ string, _ time.Duration) error { return ErrNotSupported }
 func (m *Manager) RemoveFromBlocklist(_ string) error             { return ErrNotSupported }
 func (m *Manager) ListBlocklist(_ int) ([]BlocklistEntry, error)  { return nil, ErrNotSupported }

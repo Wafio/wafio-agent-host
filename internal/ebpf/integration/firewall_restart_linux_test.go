@@ -155,10 +155,11 @@ func (a *labAgent) start(state map[string]any, between func(m *ebpf.Manager)) {
 	}
 	t.Setenv("WAFIO_FIREWALL_STATE_FILE", saved)
 	agent.SetEBPFManagers(m, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	agent.RestoreHostFirewall(ctx, "192.0.2.1:9090", m)
 	if err := agent.EnableEBPFGRPCStream("192.0.2.1:9090", "", cert, cert, cert, "lab", ""); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	agent.StartEBPFGRPCStreamIfConfigured(ctx)
 	a.stop = func() {
 		cancel()
