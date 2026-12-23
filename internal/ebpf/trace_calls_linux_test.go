@@ -593,20 +593,24 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 	t.Cleanup(func() { _ = tm.Stop() })
 	// accepts counts the events of accept() that a process with one accept() and then
 	// one accept4() leaves.
-	accepts := func() (n int) {
+	accepts := func() int {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
 		cmd.Env = append(os.Environ(), execHelperEnv+"=accept")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("helper: %v %s", err, out)
 		}
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			seen := 0
+			n, last := 0, false
 			for _, e := range tm.FilterRecentEvents("network", 0, 1000) {
-				if int(e.PID) == cmd.Process.Pid && e.EventType == TraceAccept {
-					seen++
+				switch {
+				case int(e.PID) != cmd.Process.Pid || e.EventType != TraceAccept:
+				case strings.HasSuffix(e.Description, "[accept]"):
+					n++
+				default:
+					last = true // accept4, the second call
 				}
 			}
-			if n = seen - 1; n >= 0 {
+			if last {
 				return n
 			}
 		}
