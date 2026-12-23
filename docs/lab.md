@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), then the connection scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; about three minutes for all five with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path) and `TestKernelTrace*` (the event of every recorded call, 32-bit and x32 calls, the calls of root in a user namespace, an exec from untouched pages); then the connection scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; a test without a result fails the kernel; about eight minutes for all six with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -225,6 +225,21 @@ processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns a
 | 6.17 | 225893 | 205508 | 295889 |
 
 The same tests also pass on kernel 6.17 (the build host, as root).
+
+The verifier counts these processed instructions for the open, openat, openat2 and creat
+programs of `wafio_trace.o`, the highest of each kind (the test allows 500,000). No other
+program of that file takes more than 3,900.
+
+| Kernel | Exit | Tracepoint entry | Kprobe entry |
+|---|---|---|---|
+| 5.10.0-30, 5.15.0-160, 5.15.0-204 | 109808 | 111222 | 113484 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89063 | 90412 | 92519 |
+| 5.15.0-25 | 110045 | 111492 | 113658 |
+| 5.15.0-72 | 110045 | 111762 | 114057 |
+| 6.8.0-151 | 99542 | 101277 | 102840 |
+| 6.12.118 | 97875 | 99610 | 101173 |
+| 6.17 | 97940 | 99836 | 101181 |
+| 7.0.0-56 | 97940 | 99836 | 101190 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused

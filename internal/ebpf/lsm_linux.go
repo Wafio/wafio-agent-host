@@ -579,6 +579,9 @@ func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {
 	return err
 }
 
+// lsmStatUnsure is LSM_STAT_UNSURE, an index of wafio_lsm_stats.
+const lsmStatUnsure uint32 = 3
+
 // lsmStatus is the LSM part of the trace status: the Kill policies that deny,
 // operations they denied, and operations denied for a pending SIGKILL (a kernel
 // rule's, or any other sender's: the process was dying anyway).

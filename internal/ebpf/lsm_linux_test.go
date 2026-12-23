@@ -4,12 +4,15 @@ package ebpf
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,13 +172,21 @@ func TestKernelLSMDenies(t *testing.T) {
 		}
 	}
 	var ports []string
-	for range 2 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+	for _, addr := range []string{"127.0.0.1:0", "127.0.0.1:0", "[::1]:0", "[::1]:0"} {
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = ln.Close() })
 		ports = append(ports, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	}
+	for range 2 {
+		ln, err := net.ListenUDP("udp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		ports = append(ports, strconv.Itoa(ln.LocalAddr().(*net.UDPAddr).Port))
 	}
 
 	tm.writeLSM(compileLSMTables(map[uint32]*EnforcementPolicy{
@@ -185,9 +196,11 @@ func TestKernelLSMDenies(t *testing.T) {
 		4: lsmKill(4, EnforcementPolicy{EventTypes: []string{"bpf"}, MatchComm: "lsm-bpf-deny"}),
 		5: lsmKill(5, EnforcementPolicy{EventTypes: []string{"unlink", "rename", "chmod", "chown"}, MatchFilename: denyDir + "/"}),
 		6: lsmKill(6, EnforcementPolicy{EventTypes: []string{"socket"}, MatchComm: "lsm-sock-deny"}),
+		7: lsmKill(7, EnforcementPolicy{EventTypes: []string{"connect"}, MatchDestPort: ports[2]}),
+		8: lsmKill(8, EnforcementPolicy{EventTypes: []string{"sendto"}, MatchDestPort: ports[4]}),
 	}))
 	wantActive := 0
-	for _, names := range [][]string{{"wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate"}, {"wafio_lsm_connect"}, {"wafio_lsm_exec"}, {"wafio_lsm_bpf"},
+	for _, names := range [][]string{{"wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate"}, {"wafio_lsm_connect"}, {"wafio_lsm_connect"}, {"wafio_lsm_send"}, {"wafio_lsm_exec"}, {"wafio_lsm_bpf"},
 		{"wafio_lsm_unlink", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown"}, {"wafio_lsm_socket"}} {
 		if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(l.attached, n) }) {
 			wantActive++
@@ -199,6 +212,9 @@ func TestKernelLSMDenies(t *testing.T) {
 	ops := []string{
 		"open " + deny, "open " + allow,
 		"connect 127.0.0.1:" + ports[0], "connect 127.0.0.1:" + ports[1],
+		"connect [::1]:" + ports[2], "connect [::1]:" + ports[3],
+		"send 127.0.0.1:" + ports[4], "send 127.0.0.1:" + ports[5],
+		"send [::1]:" + ports[4], "send [::1]:" + ports[5],
 		"exec " + denyExe, "exec " + allowExe,
 		"bpf lsm-bpf-deny", "bpf lsm-bpf-allow",
 		"create " + filepath.Join(denyDir, "new"), "create " + filepath.Join(allowDir, "new"),
@@ -236,6 +252,37 @@ func TestKernelLSMDenies(t *testing.T) {
 	if _, n, _, _ := tm.lsmStatus(); n != uint64(want) {
 		t.Errorf("lsm_denied = %d, want %d", n, want)
 	}
+	// A path that does not fit a key denies nothing and is counted. bpf_d_path
+	// and the walk have the same limit.
+	deep := denyDir
+	for range 5 {
+		deep = filepath.Join(deep, strings.Repeat("d", 60))
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	long := filepath.Join(deep, "f")
+	if err := os.WriteFile(long, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := sumPerCPU(l.stats, lsmStatUnsure)
+	longOps := []string{"unlink " + long, "unlink " + filepath.Join(allowDir, "nothing")}
+	if got := runLSMHelper(t, longOps, nil); got[0] != "ok" {
+		t.Errorf("unlink of a path over 255 bytes: %s, want ok", got[0])
+	}
+	if n := sumPerCPU(l.stats, lsmStatUnsure) - before; hooked("unlink") && n == 0 {
+		t.Error("an unchecked path condition is not counted")
+	}
+	// Every hook gave its scratch back, on every CPU.
+	for key := range uint32(4) {
+		perCPU, err := lsmScratchBusy(l, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(perCPU, func(n uint64) bool { return n != 0 }) {
+			t.Errorf("scratch %d still claimed: %v", key, perCPU)
+		}
+	}
 	// An event the trace configuration drops is never killed: not denied either.
 	for name, cfg := range map[string]TraceConfigBPF{
 		"tracing off":     {EventMaskLo: ^uint32(0)},
@@ -258,9 +305,86 @@ func TestKernelLSMDenies(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = protected.Delete(pid) })
 	}
-	check("protected", runLSMHelper(t, ops, protect), func(i int) bool { return i == 4 && hooked(ops[i]) })
+	check("protected", runLSMHelper(t, ops, protect), func(i int) bool { return ops[i] == "exec "+denyExe && hooked(ops[i]) })
 	tm.writeLSM(compileLSMTables(nil))
 	check("no policies", runLSMHelper(t, ops, nil), func(int) bool { return false })
+}
+
+// A hook works in a scratch no other hook of its CPU holds, and gives up, without a
+// denial, when all are held.
+func TestKernelLSMScratchClaims(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	data, err := os.ReadFile(kernelLSMListPath)
+	if err != nil || !slices.Contains(parseKernelLSMList(string(data)), "bpf") {
+		t.Skipf("bpf is not in the kernel's LSM list (%q, %v): boot with lsm=...,bpf", data, err)
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := loadLSM(filepath.Join(dir, lsmObjectName), newLSMProtectedMap(t), newLSMTraceConfig(t, lsmTraceAll), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
+	tm.lsm.Store(l)
+	t.Cleanup(tm.stopLSM)
+	tmp := t.TempDir()
+	tm.writeLSM(compileLSMTables(map[uint32]*EnforcementPolicy{
+		1: lsmKill(1, EnforcementPolicy{EventTypes: []string{"unlink"}, MatchFilename: tmp + "/"}),
+	}))
+	scratch := l.coll.Maps["wafio_lsm_scratch"]
+	// held is a scratch another hook claimed: it must stay as it is.
+	held := bytes.Repeat([]byte{0xa5}, int(scratch.ValueSize()))
+	copy(held, []byte{1, 0, 0, 0, 0, 0, 0, 0})
+	cpus := cebpf.MustPossibleCPU()
+	for claimed := range scratch.MaxEntries() + 1 {
+		if claimed > 0 {
+			if err := scratch.Put(claimed-1, slices.Repeat([][]byte{held}, cpus)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file, want := filepath.Join(tmp, "f"), "EPERM"
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if claimed == scratch.MaxEntries() {
+			want = "ok"
+		}
+		before := sumPerCPU(l.stats, lsmStatUnsure)
+		if got := runLSMHelper(t, []string{"unlink " + file}, nil)[0]; got != want {
+			t.Errorf("%d scratches held: unlink = %s, want %s", claimed, got, want)
+		}
+		if unsure := sumPerCPU(l.stats, lsmStatUnsure) > before; unsure != (want == "ok") {
+			t.Errorf("%d scratches held: counted as unchecked: %v", claimed, unsure)
+		}
+		for key := range claimed {
+			var values [][]byte
+			if err := scratch.Lookup(key, &values); err != nil {
+				t.Fatal(err)
+			}
+			for cpu, v := range values {
+				if !bytes.Equal(v, held) {
+					t.Errorf("%d scratches held: a hook wrote to number %d on CPU %d", claimed, key, cpu)
+				}
+			}
+		}
+	}
+}
+
+// lsmScratchBusy reads the claim count of scratch key on each CPU.
+func lsmScratchBusy(l *lsmMaps, key uint32) ([]uint64, error) {
+	var values [][]byte
+	if err := l.coll.Maps["wafio_lsm_scratch"].Lookup(key, &values); err != nil {
+		return nil, err
+	}
+	var out []uint64
+	for _, v := range values {
+		out = append(out, binary.LittleEndian.Uint64(v))
+	}
+	return out, nil
 }
 
 // runLSMHelper runs ops in a child (TestLSMHelper) and returns one result per
@@ -336,6 +460,12 @@ func TestLSMHelper(t *testing.T) {
 			// otherwise wait out the kernel's SYN retries (about two minutes).
 			var c net.Conn
 			if c, err = net.DialTimeout("tcp", arg, 2*time.Second); err == nil {
+				_ = c.Close()
+			}
+		case "send":
+			var c net.PacketConn
+			if c, err = net.ListenPacket("udp", ":0"); err == nil {
+				_, err = c.WriteTo([]byte{1}, net.UDPAddrFromAddrPort(netip.MustParseAddrPort(arg)))
 				_ = c.Close()
 			}
 		case "exec":

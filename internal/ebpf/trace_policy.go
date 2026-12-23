@@ -28,7 +28,7 @@ type PolicyEngine struct {
 	mu       sync.RWMutex
 	policies map[uint32]*EnforcementPolicy
 	// fullCoverage names the policies that chose full coverage: only they match
-	// what matchUncertain finds. Nothing sets it yet.
+	// what policyView leaves out and what matchUncertain finds. Nothing sets it yet.
 	// shortcut: a set by ID because the shared policy type has no field for the
 	// choice; read that field once it exists.
 	fullCoverage   map[uint32]bool
@@ -331,6 +331,12 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 // simulate) and among equal actions the lowest policy ID; an action the kernel
 // already applied stands unless a policy is stronger.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
+	return pe.evaluate(evt, &evt)
+}
+
+// evaluate is Evaluate for an event that a policy without full coverage sees as
+// standard, nil when it does not see it (policyView).
+func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 
@@ -348,9 +354,16 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			continue
 		}
 
+		seen := standard
+		if pe.fullCoverage[p.ID] {
+			seen = &evt
+		}
+		if seen == nil {
+			continue
+		}
 		pAction := ParseActionName(p.Action)
 		held := false
-		if !pe.matchPolicy(p, evt) {
+		if !pe.matchPolicy(p, *seen) {
 			// The other readings of an event count for full coverage only.
 			if !pe.fullCoverage[p.ID] || !pe.matchUncertain(p, evt, ran) {
 				continue

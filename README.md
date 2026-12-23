@@ -154,8 +154,8 @@ in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
 exec, an open (including the creation of an `O_CREAT` open and a truncation),
 an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
-address, a `socket()` call, a module load or a `bpf()` call. The kill still
-follows. A policy goes into the kernel only when
+address or, over IPv4 and IPv6, to a port, a `socket()` call, a module load or a
+`bpf()` call. The kill still follows. A policy goes into the kernel only when
 the kernel can match it exactly: process names as whole names, absolute path
 prefixes, a user, one IPv4 address, up to 8 ports, and a minimum severity no
 higher than the lowest severity of the event. A policy on event types and
@@ -204,8 +204,10 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could
   but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
-  policies that deny in the kernel), `lsm_denied` (operations they denied) and
-  `lsm_denied_killed` (operations denied because SIGKILL was already pending).
+  policies that deny in the kernel), `lsm_denied` (operations they denied),
+  `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a
+  very long path: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
@@ -493,6 +495,59 @@ The tgid map is the `hash` with `key 4B value 8B`: each key is a process ID and
 each value the start time of that process in clock ticks (field 22 of
 `/proc/<pid>/stat`). The image map is the `hash` with `key 16B` and the budget map
 is the `array`.
+
+### What the trace records
+
+The trace object records system calls at their entry, by event type. A type also
+covers the calls that do the same thing, and the event names the one that was used,
+for example `setuid(0) requested [setresuid]`:
+
+| Event | Also recorded for | Only when |
+|---|---|---|
+| `kill` | `tgkill`, `tkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | the target is another process and the signal is not 0 |
+| `rename` | `link`, `linkat`, `symlink`, `symlinkat` | always; the file is the old name, the arguments hold the new one |
+| `chmod` | `fchmod` | the file gains a set-ID, execute or world-write bit |
+| `chown` | `chown`, `lchown`, `fchown` | `fchown`: the owner changes |
+| `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that holds ID 0 nowhere takes it with its capability |
+| `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
+| `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
+| `connect` | a send with `MSG_FASTOPEN` | always |
+| `mount` | `move_mount` | always |
+| `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
+
+A container can have a user namespace of its own (LXC, rootless Podman, Docker with
+`userns-remap`). Its root is an ordinary user of the host, so what the calls of the
+second column do there to an owner, a mode or an ID has severity low.
+
+Enforcement policies, whatever their action, and kill chains match the calls in the
+first column. The events of the second column are recorded and go to the detection
+rules. BPF-LSM denial works on the operation itself, whichever call asks for it (see
+"Kill with BPF-LSM").
+
+A path is the one the call names, made absolute with the directory of that moment:
+the working directory or the directory descriptor. The kernel records that directory
+with the event when its names are up to 63 bytes long and at most 16 levels deep (8
+for a rename), else the agent asks `/proc` when it reads the event. Symbolic links
+in a path stay as they are. The event says how sure its values are:
+
+- `[path read at exit]`: the page of the path was not in memory when the call
+  started, so it was read when the call returned. An `exec` has the kernel's own copy
+  and needs no mark.
+- `[path unreadable]`, `[arguments unreadable]`, `[address unreadable]`: the value could
+  not be read. `args_unreadable` is set.
+- `[path of N bytes, the middle is missing]`: the event holds 255 bytes from each end
+  of a path. Up to 510 bytes it is whole.
+- `path_unresolved`: the directory of the path, or the file behind a descriptor, had
+  no name any more when the agent looked.
+
+The marks do not change what a policy matches.
+
+While one of the two trace rings is 6/8 full, one user in one cgroup gets 1,024
+events a second of what would otherwise always be kept, so one busy or hostile
+process does not take the room of the others. Events of a kernel Kill are not
+counted. The trace reports what it left out for this in the ring headroom alert, as
+events of any severity, with severity high.
 
 ### Trace events on their way to the control plane
 

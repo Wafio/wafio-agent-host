@@ -140,17 +140,9 @@ func TestStandardPolicyBesideAFullOne(t *testing.T) {
 	}
 }
 
-func TestRelativeChownIsUnresolved(t *testing.T) {
-	fakeProcCWD(t, 4242, nil)
-	te := rawEvent(4242, TraceChown, "shadow", "").ToTraceEvent(0)
-	if !te.PathUnresolved || te.Filename != filepath.Join(fakeCWD, "shadow") {
-		t.Fatalf("chown: unresolved=%t filename=%q", te.PathUnresolved, te.Filename)
-	}
-}
-
 func TestUnreadArgumentAlertsOnly(t *testing.T) {
 	te := (&RawTraceEvent{PID: 7, EventType: TraceUnlink, ProcFlags: traceEvtArgsUnreadable}).ToTraceEvent(0)
-	if !te.ArgsUnreadable || !strings.Contains(te.Description, "[argument unreadable]") {
+	if !te.ArgsUnreadable || !strings.Contains(te.Description, "[arguments unreadable]") {
 		t.Fatalf("unreadable=%t description=%q", te.ArgsUnreadable, te.Description)
 	}
 	kill := EnforcementPolicy{Name: "p", Action: "kill", EventTypes: []string{te.EventName}, MatchFilename: "/etc/shadow"}

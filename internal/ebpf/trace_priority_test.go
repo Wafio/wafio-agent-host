@@ -144,6 +144,28 @@ func TestKillCandidateRoutingFollowsPolicies(t *testing.T) {
 	}
 }
 
+// The accept probe is needed by an enabled policy with full coverage that matches INFO
+// events of that type, and by no other.
+func TestAcceptNeeded(t *testing.T) {
+	accept := TraceEventTypes[TraceAccept].Name
+	for name, tc := range map[string]struct {
+		policy EnforcementPolicy
+		full   bool
+		want   bool
+	}{
+		"by type":         {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat", strings.ToUpper(accept)}}, true, true},
+		"every type":      {EnforcementPolicy{Enabled: true}, true, true},
+		"another type":    {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat"}}, true, false},
+		"higher severity": {EnforcementPolicy{Enabled: true, MinSeverity: "low"}, true, false},
+		"disabled":        {EnforcementPolicy{}, true, false},
+		"as stored":       {EnforcementPolicy{Enabled: true}, false, false},
+	} {
+		if got := acceptNeeded(map[uint32]*EnforcementPolicy{1: &tc.policy}, map[uint32]bool{1: tc.full}); got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 // A rise in the kernel drop counters becomes one alert event per check,
 // so an operator learns that kill-relevant events may have been missed.
 func TestTraceLossAlert(t *testing.T) {

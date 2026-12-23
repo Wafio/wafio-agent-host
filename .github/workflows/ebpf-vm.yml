@@ -239,7 +239,7 @@ jobs:
         env:
           ALL: ${{ inputs.all_kernels }}
         run: |
-          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all five with all_kernels.
+          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
           if [ "$ALL" = true ]; then scripts/kernel-lab/run.sh; else scripts/kernel-lab/run.sh debian11 debian13; fi
       - name: Console logs
         if: failure()

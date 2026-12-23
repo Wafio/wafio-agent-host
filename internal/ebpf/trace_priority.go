@@ -70,6 +70,22 @@ type killRoutes struct {
 	KeepNames map[string]uint8
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
 	LSM lsmTables
+	// Accept: a policy can match the events of accept().
+	Accept bool
+}
+
+// acceptNeeded reports whether a policy can match the events of accept(): they are
+// INFO, and only a policy with full coverage sees them.
+func acceptNeeded(policies map[uint32]*EnforcementPolicy, fullCoverage map[uint32]bool) bool {
+	for id, p := range policies {
+		if fullCoverage[id] && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
+			(len(p.EventTypes) == 0 || slices.ContainsFunc(p.EventTypes, func(n string) bool {
+				return strings.EqualFold(n, TraceEventTypes[TraceAccept].Name)
+			})) {
+			return true
+		}
+	}
+	return false
 }
 
 // killCandidateOpenNames returns the path component names that make an
@@ -191,6 +207,7 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
+		Accept:    acceptNeeded(pe.policies, pe.fullCoverage),
 	})
 }
 
@@ -261,6 +278,11 @@ const (
 	// It is a rate threshold, not a share of the ring: the size of the ring
 	// follows the memory of the host (ComputeMapSizes).
 	traceShedHighCount = 100_000
+
+	// traceShedShare (TRACE_SHED_SHARE) is the index of trace_shed_stats, beside
+	// the event types, for events of any severity over the share of one user in
+	// one cgroup (TRACE_SHARE_PER_SEC) while a ring is nearly full.
+	traceShedShare uint32 = 0
 )
 
 // traceShedAlert builds the security event for events the kernel shed for
@@ -287,16 +309,22 @@ func traceShedAlert(prev, cur map[uint32]uint64, streak int, now time.Time) (Tra
 			continue
 		}
 		total += d
-		parts = append(parts, fmt.Sprintf("%s=%d", TraceEventTypes[et].Name, d))
+		if et != traceShedShare {
+			parts = append(parts, fmt.Sprintf("%s=%d", TraceEventTypes[et].Name, d))
+		}
 	}
+	over := traceLossDelta(prev[traceShedShare], cur[traceShedShare])
 	if total == 0 {
 		return TraceEvent{}, false
 	}
 	sev := SevMedium
-	if streak >= traceShedHighStreak || total >= traceShedHighCount {
+	if streak >= traceShedHighStreak || total >= traceShedHighCount || over > 0 {
 		sev = SevHigh
 	}
-	desc := fmt.Sprintf("trace ring headroom: %d low-severity events shed since the last check (%s)", total, strings.Join(parts, " "))
+	desc := fmt.Sprintf("trace ring headroom: %d low-severity events shed since the last check (%s)", total-over, strings.Join(parts, " "))
+	if over > 0 {
+		desc += fmt.Sprintf(", and %d events of any severity from users who sent more than their share", over)
+	}
 	if streak > 1 {
 		desc += fmt.Sprintf(", shedding for %d consecutive checks", streak)
 	}
