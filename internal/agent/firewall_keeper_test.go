@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -19,13 +21,14 @@ import (
 // step runs before one try and sets what it finds; after the last step the run
 // ends.
 type keeperRun struct {
-	k      firewallKeeper
-	clock  time.Time
-	steps  []func()
-	pauses []time.Duration
-	downs  []string
-	starts int
-	stops  int
+	k       firewallKeeper
+	clock   time.Time
+	steps   []func()
+	pauses  []time.Duration
+	downs   []string
+	starts  int
+	stops   int
+	repairs int
 
 	refused  error // preflight
 	startErr error
@@ -44,8 +47,17 @@ func newKeeperRun(t *testing.T) *keeperRun {
 		preflight: func() error { return r.refused },
 		start:     func(context.Context) error { r.starts++; return r.startErr },
 		files:     func() string { return r.stamp },
-		repair:    func(context.Context) ([]string, error) { return r.restored, r.repair },
-		stop:      func() { r.stops++ },
+		lost: func() ([]string, error) {
+			switch {
+			case errors.Is(r.repair, wafebpf.ErrInterfaceReplaced):
+				return nil, r.repair
+			case r.repair != nil || len(r.restored) > 0:
+				return []string{wafebpf.HookXDP}, nil
+			}
+			return nil, nil
+		},
+		repair: func(context.Context) ([]string, error) { r.repairs++; return r.restored, r.repair },
+		stop:   func() { r.stops++ },
 		down: func(reason string, next time.Time) {
 			if reason != "" && !next.After(r.clock) {
 				t.Fatalf("next try %v is not after %v", next, r.clock)
@@ -193,5 +205,97 @@ func TestFirewallKeeperSlowsDownForAHookThatDoesNotHold(t *testing.T) {
 	r.run(nil, steps...)
 	if want := seconds(5, 5, 5, 10, 5, 20, 5, 40); !slices.Equal(r.pauses, want) {
 		t.Fatalf("pauses %v, want %v", r.pauses, want)
+	}
+}
+
+// Something that takes a hook off again each time it is back does not get a
+// repair at every check, and the status says what goes on.
+func TestFirewallKeeperSlowsDownForAHookThatIsTakenOffAgain(t *testing.T) {
+	r := newKeeperRun(t)
+	r.restored = []string{wafebpf.HookXDP} // gone at every look
+	steps := repeat(800, func() {})
+	steps = append(steps, func() { r.restored = nil })
+	steps = append(steps, repeat(30, func() {})...)
+	var before int
+	steps = append(steps, func() { before, r.restored = r.repairs, []string{wafebpf.HookXDP} })
+	start := r.clock
+	r.run(nil, steps...)
+
+	// A check every 5 s: without the back-off this is 720 repairs an hour.
+	if perHour := float64(before) / r.clock.Sub(start).Hours(); perHour < 40 || perHour > 75 {
+		t.Fatalf("%.0f repairs an hour", perHour)
+	}
+	if !slices.ContainsFunc(r.downs, func(d string) bool { return strings.Contains(d, "keeps being detached") }) {
+		t.Fatalf("status reasons %q", r.downs)
+	}
+	if n := strings.Count(r.logs.String(), "keeps being detached"); n > 2 {
+		t.Fatalf("logged %d times", n)
+	}
+	// One that held is put back at once when it is lost again.
+	if r.repairs != before+1 {
+		t.Fatalf("%d repairs after a quiet time, want 1", r.repairs-before)
+	}
+}
+
+// A firewall that stops takes its pins with it.
+func TestTakingTheFirewallDownForgetsThePins(t *testing.T) {
+	pins := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.9:9090")}
+	pinnedCPEndpoints.Store(&pins)
+	answeredCPEndpoints.Store(&pins)
+	t.Cleanup(func() { pinnedCPEndpoints.Store(nil); answeredCPEndpoints.Store(nil) })
+	takeDownFirewall(wafebpf.NewManager(wafebpf.ManagerConfig{}, nil))
+	if pinnedCPEndpoints.Load() != nil || answeredCPEndpoints.Load() != nil {
+		t.Fatal("pins of the map that is gone still count")
+	}
+}
+
+func TestAPushWaitsForAFirewallThatStarts(t *testing.T) {
+	applied := make(chan error, 1)
+	firewallStartMu.Lock()
+	// Refused as soon as it is read: nothing but the lock can hold it back.
+	go func() { applied <- applyEBPFBundle([]byte(`not a bundle`), 7) }()
+	select {
+	case <-applied:
+		firewallStartMu.Unlock()
+		t.Fatal("applied while the firewall starts")
+	case <-time.After(time.Second):
+	}
+	firewallStartMu.Unlock()
+	if err := <-applied; err == nil {
+		t.Fatal("applied what is no bundle")
+	}
+}
+
+// A stream ends when the current policy is asked for, not for a request from
+// before it was there.
+func TestAStreamEndsForAResyncOfItsOwnTime(t *testing.T) {
+	resyncEBPFGRPCStream()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	asked := stopOnResync(ctx, stop)
+	select {
+	case <-ctx.Done():
+		t.Fatal("ended by a request from before the stream")
+	case <-time.After(200 * time.Millisecond):
+	}
+	resyncEBPFGRPCStream()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ended")
+	}
+	if !asked() {
+		t.Fatal("not told apart from another end")
+	}
+}
+
+// The warnings name the port the control plane is configured on, also before a
+// stream is set up.
+func TestTheFirstRestoreNamesTheConfiguredPort(t *testing.T) {
+	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
+	t.Cleanup(func() { hostControlPlane.Store(nil) })
+	RestoreHostFirewall(context.Background(), "192.0.2.1:7443", nil)
+	if port := currentFirewallEnv().controlPlanePort; port != 7443 {
+		t.Fatalf("port %d, want 7443", port)
 	}
 }

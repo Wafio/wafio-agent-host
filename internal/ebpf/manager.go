@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -231,9 +230,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("ebpf manager already running on %s", m.ifName)
 	}
 
-	iface, err := net.InterfaceByName(m.cfg.Interface)
+	iface, err := linkByName(m.cfg.Interface)
 	if err != nil {
-		return fmt.Errorf("interface %q: %w", m.cfg.Interface, err)
+		return err
 	}
 	m.ifIndex = iface.Index
 	m.ifName = iface.Name

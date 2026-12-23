@@ -8,7 +8,6 @@ package ebpf
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,21 +31,31 @@ func (e objectError) Unwrap() error { return e.error }
 // repeat: the objects do not load here, or the kernel or driver cannot do what
 // was asked. Short memory, a taken hook or a pin of another layout pass.
 func LastingStartError(err error) bool {
-	for _, passing := range []error{unix.ENOMEM, unix.ENOSPC, unix.EAGAIN, unix.EBUSY, unix.EEXIST, ebpf.ErrMapIncompatible} {
-		if errors.Is(err, passing) {
-			return false
-		}
+	is := func(target error) bool { return errors.Is(err, target) }
+	if slices.ContainsFunc([]error{unix.ENOMEM, unix.ENOSPC, unix.EAGAIN, unix.EBUSY, unix.EEXIST, ebpf.ErrMapIncompatible}, is) {
+		return false
 	}
 	var object objectError
 	const kernelNotSupported = unix.Errno(524) // ENOTSUPP
-	return errors.As(err, &object) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOENT) || errors.Is(err, kernelNotSupported)
+	// ERANGE and EINVAL: a driver refuses the MTU or the mode that was asked for.
+	return errors.As(err, &object) ||
+		slices.ContainsFunc([]error{unix.EOPNOTSUPP, unix.ENOENT, unix.ERANGE, unix.EINVAL, kernelNotSupported}, is)
+}
+
+// linkByName asks for one interface; net.InterfaceByName reads them all.
+func linkByName(name string) (*netlink.LinkAttrs, error) {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		return nil, fmt.Errorf("interface %q: %w", name, err)
+	}
+	return l.Attrs(), nil
 }
 
 // Preflight is what can be checked about a Start without loading anything.
 func (m *Manager) Preflight() error {
-	iface, err := net.InterfaceByName(m.cfg.Interface)
+	iface, err := linkByName(m.cfg.Interface)
 	if err != nil {
-		return fmt.Errorf("interface %q: %w", m.cfg.Interface, err)
+		return err
 	}
 	for _, path := range []string{m.cfg.XDPObjectPath, m.cfg.TCObjectPath} {
 		if info, err := os.Stat(path); err != nil {
@@ -141,7 +150,6 @@ func linkDetached(l link.Link) bool {
 }
 
 const (
-	hookXDP       = "XDP"
 	hookTCIngress = "TC ingress"
 	hookTCEgress  = "TC egress"
 )
@@ -149,7 +157,7 @@ const (
 // missingHooksLocked lists the hooks without a program of this firewall.
 func (m *Manager) missingHooksLocked() (missing []string) {
 	if m.xdpLink == nil {
-		missing = append(missing, hookXDP)
+		missing = append(missing, HookXDP)
 	}
 	for _, hook := range m.tcHooks() {
 		if *hook.link == nil && (m.legacyTC == nil || !m.legacyTC.holds(hook.parent)) {
@@ -159,9 +167,9 @@ func (m *Manager) missingHooksLocked() (missing []string) {
 	return missing
 }
 
-// findMissingHooks drops what is left of the hooks that were detached and lists
-// them.
-func (m *Manager) findMissingHooks() ([]string, error) {
+// LostHooks drops what is left of the hooks that were detached from the running
+// firewall and lists them.
+func (m *Manager) LostHooks() ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.running {
@@ -173,7 +181,7 @@ func (m *Manager) findMissingHooks() ([]string, error) {
 	}
 	// A renamed interface keeps its hooks; another one under its name does not
 	// have them.
-	if iface, err := net.InterfaceByName(m.cfg.Interface); err == nil && iface.Index != m.ifIndex {
+	if iface, err := linkByName(m.cfg.Interface); err == nil && iface.Index != m.ifIndex {
 		return nil, ErrInterfaceReplaced
 	}
 	if linkDetached(m.xdpLink) {
@@ -198,12 +206,12 @@ func (m *Manager) findMissingHooks() ([]string, error) {
 // SSH lockout check that a saved policy passes at start. restored names the
 // hooks it put back.
 func (m *Manager) Repair() (restored []string, err error) {
-	missing, err := m.findMissingHooks()
+	missing, err := m.LostHooks()
 	if err != nil || len(missing) == 0 {
 		return nil, err
 	}
 	var refusal error
-	if slices.Contains(missing, hookXDP) {
+	if slices.Contains(missing, HookXDP) {
 		if err := m.checkPolicyInForce(); err != nil {
 			refusal = fmt.Errorf("XDP not put back on %s: %w", m.InterfaceName(), err)
 		}

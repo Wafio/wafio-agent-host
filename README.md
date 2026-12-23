@@ -130,23 +130,24 @@ daemons to protect them; without it only PID 1 and the agent are protected.
 
 A failed start of the firewall does not stop the agent. Tracing, the control
 connection and the local API go on. The agent tries the firewall again after 5
-seconds, then twice as long each time up to a minute, for as long as it runs. The
-log names a reason once, and again after an hour if it is still the same. The
-status sent to the control plane says that the firewall is not running, why, and
-when the next try is (`down_reason`, `next_retry_at` and a coverage note). While
-a load would fail the same way (a kernel without the feature, a damaged object
-file), the objects are loaded once in ten minutes, and at once when the files
-change.
+seconds, then twice as long each time up to a minute, for as long as it runs.
+The log names a reason once, and again after an hour if it is still the same.
+The status sent to the control plane says that the firewall is not running, why,
+and when the next try is (`down_reason`, `next_retry_at` and a coverage note).
+While a load would fail the same way (a kernel without the feature, a damaged
+object file, a driver that refuses the MTU), the objects are loaded once in ten
+minutes, and at once when the files or the MTU of the interface change.
 
 With `--xdp-mode auto`, a driver that refuses the program in native mode gets it
 in generic mode, and the status reports `skb`. A mode set by hand is kept.
 
 While the firewall runs, the agent checks every 5 seconds that its hooks are
 still attached. A detached hook is attached again and the others stay as they
-are. When the interface was removed or made again, the firewall starts again on
-the new one. A program that is not the agent's is left on its hook, and the
-status names it. XDP is not attached again over a policy in force that would
-close SSH.
+are. While something keeps detaching a hook, the agent waits longer each time,
+up to a minute, and the status says so. When the interface was removed or made
+again, the firewall starts again on the new one. A program that is not the
+agent's is left on its hook, and the status names it. XDP is not attached again
+over a policy in force that would close SSH.
 
 A firewall that starts late does what a start of the agent does: it restores the
 saved policy with the same SSH check, takes over the connections the host

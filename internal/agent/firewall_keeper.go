@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -41,7 +42,9 @@ type firewallKeeper struct {
 	preflight func() error
 	start     func(context.Context) error
 	files     func() string
-	// repair puts back the hooks of the running firewall that were detached.
+	// lost lists the detached hooks of the running firewall; repair puts them
+	// back.
+	lost   func() ([]string, error)
 	repair func(context.Context) ([]string, error)
 	stop   func()
 	down   func(reason string, nextTry time.Time)
@@ -52,6 +55,22 @@ type firewallKeeper struct {
 	loadAt  time.Time // of the last load
 	loadOf  string    // files then
 	lasting error     // what it said, while another load would say the same
+
+	// Against something that keeps taking hooks off: when they were last put
+	// back, since when they are gone again, and how long to leave them.
+	repairedAt, lostAt time.Time
+	hold               time.Duration
+}
+
+// heldError: hooks were taken off again soon after they were put back, and the
+// keeper waits before it does that once more.
+type heldError struct {
+	hooks []string
+	until time.Time
+}
+
+func (e *heldError) Error() string {
+	return strings.Join(e.hooks, " and ") + " keeps being detached: something on this host removes it"
 }
 
 // keepHostFirewall runs the keeper of mgr until the returned function, which
@@ -60,7 +79,8 @@ func keepHostFirewall(ctx context.Context, cfg HostConfig, mgr *wafebpf.Manager,
 	k := &firewallKeeper{
 		preflight: mgr.Preflight,
 		start:     func(ctx context.Context) error { return bringUpFirewall(ctx, cfg.GRPCServer, mgr) },
-		files:     func() string { return fileStamp(cfg.EBPFXDPObject, cfg.EBPFTCObject) },
+		files:     func() string { return loadStamp(cfg.EBPFInterface, cfg.EBPFXDPObject, cfg.EBPFTCObject) },
+		lost:      mgr.LostHooks,
 		repair:    func(ctx context.Context) ([]string, error) { return repairFirewall(ctx, mgr) },
 		stop:      func() { takeDownFirewall(mgr) },
 		down:      mgr.SetDown,
@@ -98,7 +118,13 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 	var wholeSince time.Time // zero: since the agent started
 	for {
 		pause := firewallCheckEvery
-		if err != nil {
+		var held *heldError
+		switch {
+		case errors.As(err, &held):
+			pause = min(pause, held.until.Sub(k.now()))
+			k.down(err.Error(), held.until)
+			k.once(err.Error(), fmt.Sprintf("eBPF firewall: %v (next try at %s)", err, held.until.UTC().Format(time.RFC3339)))
+		case err != nil:
 			pause, delay = delay, min(2*delay, firewallRetryMax)
 			k.down(err.Error(), k.now().Add(pause))
 			what := "kernel firewall incomplete"
@@ -118,7 +144,7 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 			}
 		} else {
 			var restored []string
-			restored, err = k.repair(ctx)
+			restored, err = k.putBack(ctx)
 			if len(restored) > 0 {
 				line := strings.Join(restored, " and ") + " had been detached and is attached again"
 				k.once(line, "eBPF firewall: "+line)
@@ -137,6 +163,30 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 			delay = firewallRetryFirst
 		}
 	}
+}
+
+// putBack repairs a running firewall, at once the first time and ever more
+// slowly while something keeps detaching its hooks.
+func (k *firewallKeeper) putBack(ctx context.Context) ([]string, error) {
+	lost, err := k.lost()
+	if err != nil || len(lost) == 0 {
+		k.lostAt = time.Time{}
+		return nil, err
+	}
+	now := k.now()
+	if k.lostAt.IsZero() {
+		k.lostAt = now
+		if now.Sub(k.repairedAt) >= firewallRetryMax {
+			k.hold = 0 // they held: a new fault
+		}
+	}
+	if until := k.repairedAt.Add(k.hold); now.Before(until) {
+		return nil, &heldError{lost, until}
+	}
+	restored, err := k.repair(ctx)
+	k.repairedAt, k.lostAt = now, time.Time{}
+	k.hold = min(max(2*k.hold, firewallRetryFirst), firewallRetryMax)
+	return restored, err
 }
 
 // once logs line unless the same key was logged in the last firewallLogEvery.
@@ -176,13 +226,17 @@ func (k *firewallKeeper) loaded(err error) {
 	}
 }
 
-// fileStamp changes when one of the files does.
-func fileStamp(paths ...string) string {
+// loadStamp changes when a load could end differently: an object file or the
+// MTU of the interface.
+func loadStamp(iface string, paths ...string) string {
 	stamps := slices.Clone(paths)
 	for i, path := range paths {
 		if info, err := os.Stat(path); err == nil {
 			stamps[i] = fmt.Sprintf("%d/%d", info.ModTime().UnixNano(), info.Size())
 		}
+	}
+	if found, err := net.InterfaceByName(iface); err == nil {
+		stamps = append(stamps, fmt.Sprintf("mtu %d", found.MTU))
 	}
 	return strings.Join(stamps, ";")
 }
@@ -204,12 +258,13 @@ func bringUpFirewall(ctx context.Context, serverAddr string, mgr *wafebpf.Manage
 	return nil
 }
 
-// repairFirewall puts back the detached hooks of mgr. The maps kept the policy;
-// the connections opened meanwhile are taken over, and the control plane sends
-// its policy again in case it was refused while XDP was off.
+// repairFirewall puts back the detached hooks of mgr. The maps kept the policy.
+// Only while XDP was off could connections open unseen and a push of the policy
+// be refused: then the forwarded connections are taken over and the control
+// plane is asked for its policy again.
 func repairFirewall(ctx context.Context, mgr *wafebpf.Manager) ([]string, error) {
 	restored, err := mgr.Repair()
-	if len(restored) > 0 {
+	if slices.Contains(restored, wafebpf.HookXDP) {
 		mgr.TakeOverForwarded(ctx)
 		resyncEBPFGRPCStream()
 	}
@@ -224,4 +279,8 @@ func takeDownFirewall(mgr *wafebpf.Manager) {
 	if err := mgr.Stop(); err != nil {
 		log.Printf("eBPF stop error: %v", err)
 	}
+	// The map that held the pins is gone: the next start pins again, also when
+	// the control plane cannot be looked up then.
+	pinnedCPEndpoints.Store(nil)
+	answeredCPEndpoints.Store(nil)
 }

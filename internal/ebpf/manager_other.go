@@ -46,6 +46,7 @@ func (m *Manager) TakeOverForwarded(_ context.Context)            {}
 func (m *Manager) Preflight() error                               { return ErrNotSupported }
 func (m *Manager) Repair() ([]string, error)                      { return nil, ErrNotSupported }
 func (m *Manager) SetDown(_ string, _ time.Time)                  {}
+func (m *Manager) LostHooks() ([]string, error)                   { return nil, ErrNotSupported }
 func (m *Manager) AddToBlocklist(_ string, _ time.Duration) error { return ErrNotSupported }
 func (m *Manager) RemoveFromBlocklist(_ string) error             { return ErrNotSupported }
 func (m *Manager) ListBlocklist(_ int) ([]BlocklistEntry, error)  { return nil, ErrNotSupported }

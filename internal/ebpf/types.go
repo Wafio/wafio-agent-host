@@ -20,6 +20,9 @@ import (
 
 // BPF map key and value types. They must match the C structs in wafio_common.h.
 
+// HookXDP is how Repair and LostHooks name the XDP hook.
+const HookXDP = "XDP"
+
 // IPKey mirrors struct ip_key (20 bytes, packed).
 type IPKey struct {
 	Family uint8    // AF_INET=2, AF_INET6=10
