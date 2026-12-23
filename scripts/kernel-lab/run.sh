@@ -3,11 +3,12 @@
 # run the kernel tests of internal/ebpf inside: the verifier, the LSM object and
 # the denial tests, which skip on a kernel without bpf in its LSM list (every
 # little-vm-helper image of ebpf-vm.yml), and the open path test of the trace
-# object.
+# object. Then the firewall scenarios of internal/ebpf/integration that need
+# real connections on a veth pair.
 #
 #   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
-#   LAB_TESTS='^TestKernelLSMDenies$' scripts/kernel-lab/run.sh
+#   LAB_TESTS='^TestKernelLSMDenies$' LAB_SCENARIOS='^$' scripts/kernel-lab/run.sh
 #
 # Needs Linux, Docker, Go and /dev/kvm (without it QEMU runs in TCG, many times
 # slower). The kernels come from the distribution archives once and are kept in
@@ -21,11 +22,13 @@ lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
 tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer)$'}
 image=wafio-kernel-lab:1
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
 
-# fetch <name>: the newest generic kernel image of a release, from its own archive.
+# fetch <name>: the newest generic kernel image of a release, from its own
+# archive, with the modules the scenarios need (veth, and TC before 6.6).
 fetch() {
   local name=$1 base
   case $name in
@@ -36,7 +39,7 @@ fetch() {
     debian13) base=debian:13-slim ;;
     *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && return 0
+  [ -s "$cache/$name/vmlinuz" ] && [ -s "$cache/$name/modules/veth.ko" ] && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
   docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
@@ -55,15 +58,29 @@ fetch() {
     [ -n "$pkg" ] || { echo "no kernel package behind $meta" >&2; exit 1; }
     mkdir -p /tmp/dl && cd /tmp/dl && apt-get download "$pkg" >/dev/null 2>&1
     dpkg-deb -f ./*.deb Package Version > /out/package.txt
-    dpkg-deb -x ./*.deb /tmp/x
+    # Ubuntu keeps the modules in a package of their own.
+    case $NAME in ubuntu*) apt-get download "${pkg/image/modules}" >/dev/null 2>&1 ;; esac
+    for deb in ./*.deb; do dpkg-deb -x "$deb" /tmp/x; done
     cp /tmp/x/boot/vmlinuz-* /out/vmlinuz
+    apt-get install -y -q --no-install-recommends xz-utils zstd >/dev/null 2>&1
+    mkdir -p /out/modules
+    for m in veth sch_ingress cls_bpf; do
+      f=$(find /tmp/x -name "$m.ko*" | head -1)
+      case $f in
+        *.ko) cp "$f" "/out/modules/$m.ko" ;;
+        *.xz) xz -dc "$f" > "/out/modules/$m.ko" ;;
+        *.zst) zstd -dcq "$f" > "/out/modules/$m.ko" ;;
+        *) echo "no module $m in $pkg" >&2; exit 1 ;;
+      esac
+    done
     chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
 }
 
 cd "$root"
-echo "kernel-lab: building the objects and the test binary" >&2
+echo "kernel-lab: building the objects and the test binaries" >&2
 scripts/build-ebpf.sh >/dev/null
 CGO_ENABLED=0 go test -c -o build/ebpf-kernel.test ./internal/ebpf/
+CGO_ENABLED=0 go test -c -o build/ebpf-vm-scenarios.test ./internal/ebpf/integration/
 for k in "${kernels[@]}"; do fetch "$k"; done
 docker build -q -t "$image" "$lab" >/dev/null
 
@@ -72,15 +89,20 @@ work=$(mktemp -d "$out/initramfs.XXXXXX")
 trap 'rm -rf "$work" || true' EXIT
 mkdir -p "$work/root/objs"
 cp -r build/ebpf "$work/root/objs/ebpf"
-cp build/ebpf-kernel.test "$work/root/objs/"
+cp build/ebpf-kernel.test build/ebpf-vm-scenarios.test "$work/root/objs/"
+for k in "${kernels[@]}"; do
+  mkdir -p "$work/root/modules/$k"
+  cp "$cache/$k"/modules/*.ko "$work/root/modules/$k/"
+done
 cp "$lab/init" "$work/root/init"
 printf '%s' "$tests" > "$work/root/lab-tests"
+printf '%s' "$scenarios" > "$work/root/lab-scenarios"
 docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   set -e
   r=/w/root
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
-  for a in sh mount uname ls cat echo poweroff mkdir grep ip true; do ln -s busybox $r/bin/$a; done
+  for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true; do ln -s busybox $r/bin/$a; done
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -95,7 +117,7 @@ for k in "${kernels[@]}"; do
     timeout 1200 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
       -display none -monitor none -serial stdio -no-reboot \
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
-      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf" > "$log" 2>&1 || true
+      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
   grep -E '^(LAB-BEGIN|--- )' "$log" || true
   if ! grep -q '^LAB-END' "$log" || grep -q '^--- FAIL' "$log"; then

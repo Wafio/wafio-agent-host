@@ -308,32 +308,16 @@ func TestKernelEgressHandshakeAndEstablishedTTL(t *testing.T) {
 	}
 }
 
-// Under SYN pressure a SYN allocates no state, the handshake-completing
-// ACK does.
-func TestKernelPressureAllocatesForCompletedHandshake(t *testing.T) {
+// Under SYN pressure a SYN allocates no state, except an allowlisted
+// source's. TestKernelEntryNeedsConnection has the other segments.
+func TestKernelPressureAllocatesForTrustedSyn(t *testing.T) {
 	xdp, _ := packetPair(t)
 	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
-	putPacketMap(t, xdp, mapRateConfig, uint32(0), RateConfig{WindowNs: 1_000_000_000, SynPressurePPS: 1})
-	cpus, err := cebpf.PossibleCPU()
-	if err != nil {
-		t.Fatal(err)
-	}
-	type pressure struct{ WindowStartNs, Count uint64 }
-	vals := make([]pressure, cpus)
-	for i := range vals {
-		vals[i] = pressure{WindowStartNs: monoNow(t), Count: 1000}
-	}
-	if err := xdp.Maps["wafio_syn_pressure"].Update(uint32(0), vals, cebpf.UpdateAny); err != nil {
-		t.Fatal(err)
-	}
+	setSynPressure(t, xdp)
 	_ = runPacket(t, xdp, tcp4(remote, local, 50000, 22, 0x02))
 	var cv ConnVal
 	if err := xdp.Maps[mapConntrack].Lookup(connKey4(remote, local, 50000, 22), &cv); !errors.Is(err, cebpf.ErrKeyNotExist) {
 		t.Fatalf("SYN allocated under pressure: %+v %v", cv, err)
-	}
-	_ = runPacket(t, xdp, tcp4(remote, local, 50000, 22, 0x10))
-	if err := xdp.Maps[mapConntrack].Lookup(connKey4(remote, local, 50000, 22), &cv); err != nil {
-		t.Fatalf("handshake-completing ACK allocated nothing: %v", err)
 	}
 	// An allowlisted source's SYN allocates even under pressure (its
 	// SYN-ACK then passes egress Deny All as a reply).
