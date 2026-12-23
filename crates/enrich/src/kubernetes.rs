@@ -23,8 +23,10 @@ use crate::{
 const LIST_INTERVAL: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
-/// A service account that may list the whole cluster gets a few thousand pods into this.
-const MAX_LIST: usize = 32 << 20;
+/// The list comes in pages, so that a large cluster does not outgrow the cap on one answer.
+const FIRST_PAGE: &str = "/api/v1/pods?limit=500";
+/// Far above 500 pods.
+const MAX_PAGE: usize = 32 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Pod {
@@ -45,7 +47,17 @@ pub(crate) fn find<'a>(pods: &'a Pods, id: &str) -> Option<&'a Pod> {
 #[serde(default)]
 struct PodList {
     #[serde(deserialize_with = "null_as_default")]
+    metadata: ListMetadata,
+    #[serde(deserialize_with = "null_as_default")]
     items: Vec<Item>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ListMetadata {
+    /// The token of the next page, empty on the last one.
+    #[serde(rename = "continue", deserialize_with = "null_as_default")]
+    next: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -87,7 +99,8 @@ struct ContainerStatus {
     container_id: String,
 }
 
-fn parse(body: &[u8]) -> Result<Pods, serde_json::Error> {
+/// The pods of one page, and the token of the next.
+fn parse(body: &[u8]) -> Result<(Pods, String), serde_json::Error> {
     let list: PodList = serde_json::from_slice(body)?;
     let mut pods = Pods::new();
     for item in list.items {
@@ -105,7 +118,16 @@ fn parse(body: &[u8]) -> Result<Pods, serde_json::Error> {
             }
         }
     }
-    Ok(pods)
+    Ok((pods, list.metadata.next))
+}
+
+fn query_value(text: &str) -> String {
+    let encoded = |byte: u8| match byte {
+        b'-' | b'.' | b'_' | b'~' => char::from(byte).to_string(),
+        _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    };
+    text.bytes().map(encoded).collect()
 }
 
 /// Read for every request: the kubelet replaces the token before it expires.
@@ -133,16 +155,26 @@ async fn list(api: &KubernetesApi) -> Result<Pods, Error> {
     } else {
         format!("{host}:{port}")
     };
-    let request = Request::get("/api/v1/pods")
-        .header(HOST, &authority)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .body(Empty::<Bytes>::new())?;
-    let answer = async {
-        let stream = http::tls(&authority, host, roots).await?;
-        let response = http::send(stream, request).await?;
-        response.body("k8s api", MAX_LIST).await
+    let pages = async {
+        let mut pods = Pods::new();
+        let mut path = FIRST_PAGE.to_owned();
+        loop {
+            let request = Request::get(path)
+                .header(HOST, &authority)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Empty::<Bytes>::new())?;
+            // shortcut: a connection for each page; reuse one if the handshakes show on the API server.
+            let stream = http::tls(&authority, host, roots.clone()).await?;
+            let response = http::send(stream, request).await?;
+            let (page, next) = parse(&response.body("k8s api", MAX_PAGE).await?)?;
+            pods.extend(page);
+            if next.is_empty() {
+                return Ok(pods);
+            }
+            path = format!("{FIRST_PAGE}&continue={}", query_value(&next));
+        }
     };
-    Ok(parse(&timeout(LIST_TIMEOUT, answer).await??)?)
+    timeout(LIST_TIMEOUT, pages).await?
 }
 
 /// Returns at once when the pod has no service account files.
@@ -154,7 +186,7 @@ pub(crate) async fn watch(shared: &Shared, api: &KubernetesApi) {
     loop {
         let wait = match list(api).await {
             Ok(pods) => {
-                shared.write().set_pods(pods);
+                let _before = shared.write().set_pods(pods);
                 LIST_INTERVAL
             }
             Err(error) => {

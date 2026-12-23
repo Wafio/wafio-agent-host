@@ -68,13 +68,22 @@ fn walk(mount: &Path, from: &Path, budget: usize) -> (Vec<(u64, PathBuf)>, bool)
     (found, cut)
 }
 
-/// Every cgroup at and below the roots, with the value of the deepest root above it.
-pub(crate) fn owners<V: Clone>(mount: &Path, roots: &HashMap<PathBuf, V>) -> HashMap<u64, V> {
-    roots
-        .keys()
-        .flat_map(|root| walk(mount, root, WALK_BUDGET).0)
-        .filter_map(|(id, dir)| Some((id, cgroup::owner(&dir, roots)?.clone())))
-        .collect()
+/// Every cgroup at and below the roots, with the value of the deepest root above it, and whether the budget cut a walk.
+pub(crate) fn owners<V: Clone>(
+    mount: &Path,
+    roots: &HashMap<PathBuf, V>,
+) -> (HashMap<u64, V>, bool) {
+    let mut owners = HashMap::new();
+    let mut cut = false;
+    for root in roots.keys() {
+        let (found, truncated) = walk(mount, root, WALK_BUDGET);
+        cut |= truncated;
+        let owned = found
+            .into_iter()
+            .filter_map(|(id, dir)| Some((id, cgroup::owner(&dir, roots)?.clone())));
+        owners.extend(owned);
+    }
+    (owners, cut)
 }
 
 /// The cgroups at and below the root `from` that are its own, not those of a root nested in it.
