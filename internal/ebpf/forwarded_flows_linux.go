@@ -3,8 +3,10 @@
 package ebpf
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 
@@ -22,9 +24,15 @@ const (
 	// TCP states of the table (enum tcp_conntrack) in which data can still come.
 	ctTCPEstablished = 3
 	ctTCPCloseWait   = 5
-	// takeoverLimit bounds the start on a host with a very large table: the host
-	// has no policy until it ends.
-	takeoverLimit = time.Second
+)
+
+var (
+	// takeoverLimit bounds how long a very large table keeps the agent from its
+	// control plane. The policy is in force meanwhile. A full table of the default
+	// size (262144) takes about 15 s with half a CPU.
+	takeoverLimit = 30 * time.Second
+	// ctCountPath exists while the kernel keeps the table.
+	ctCountPath = "/proc/sys/net/netfilter/nf_conntrack_count"
 )
 
 // ctFlow is a TCP connection of the kernel's table: the addresses and ports of
@@ -102,38 +110,130 @@ func reverseKey(k ConnKey) ConnKey {
 	return k
 }
 
-// entries returns what the programs on interface link would hold for f: an
-// outbound entry when the answers come in there, an inbound one when the
-// opener's packets do. A socket on this host needs none: the programs prove it.
-func (f ctFlow) entries(link int, route func(IPKey) ctRoute) []ctEntry {
+// entries returns what the programs on an interface would hold for f, with over
+// the links whose packets pass it: an outbound entry when the answers come in
+// there, an inbound one when the opener's packets do. A socket on this host needs
+// none: the programs prove it.
+func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry {
 	opener, server := route(f.orig.Src), route(f.reply.Src)
 	out := reverseKey(f.reply)
 	if out == f.orig && (opener.local || server.local) {
 		return nil
 	}
 	var es []ctEntry
-	if server.link == link {
+	if over[server.link] {
 		es = append(es, ctEntry{out, ConnOutbound})
 	}
-	if opener.link == link && (out != f.orig || es == nil) {
+	if over[opener.link] && (out != f.orig || es == nil) {
 		es = append(es, ctEntry{f.orig, ConnVerified | ConnHostAcked})
 	}
 	return es
 }
 
-// takeOverForwarded writes the TCP connections this host forwards through the
-// interface into the empty table; a UDP flow recovers with its next packet.
-// shortcut: no route names a member of a bond or bridge, so nothing is taken
-// over on one; follow the master when an agent has to run there.
-func (m *Manager) takeOverForwarded() {
+// TakeOverForwarded lets the TCP connections this host already forwards through
+// the interface go on; a UDP flow recovers with its next packet. Call it once,
+// with the saved policy in the maps and before the control plane connects: a
+// connection that the policy in force would not let open gets no entry, and loses
+// the one it got between the attach and the policy. A push may land meanwhile.
+func (m *Manager) TakeOverForwarded(ctx context.Context) {
+	err := errors.Join(m.dropRefused(), m.copyForwarded(ctx))
+	if err != nil && !errors.Is(err, errNotRunning) {
+		m.log.Printf("WARN: take over forwarded connections: %v; some may have to reconnect", err)
+	}
+}
+
+var errNotRunning = errors.New("the firewall is not running")
+
+// lockPolicy keeps the policy as it is until the returned function runs.
+func (m *Manager) lockPolicy() (*flowPolicy, func(), error) {
+	unlock := LockFirewallWrites() // before m.mu, as every writer takes them
+	m.mu.RLock()
+	release := func() { m.mu.RUnlock(); unlock() }
+	err := errNotRunning
+	if m.conntrackMap != nil {
+		var policy *flowPolicy
+		if policy, err = m.newFlowPolicy(); err == nil {
+			return policy, release, nil
+		}
+	}
+	release()
+	return nil, nil, err
+}
+
+// dropRefused removes the entries that the policy would not have let the programs
+// make. An inbound one without a SYN was open before and has a socket here; an
+// outbound one comes back when it has.
+func (m *Manager) dropRefused() error {
+	policy, release, err := m.lockPolicy()
+	if err != nil {
+		return err
+	}
+	defer release()
+	var refused []ConnKey
+	var k ConnKey
+	var v ConnVal
+	iter := m.conntrackMap.Iterate()
+	for iter.Next(&k, &v) {
+		opened := k.Proto == unix.IPPROTO_UDP || k.Proto == unix.IPPROTO_TCP && v.FlagsSeen&(0x02|ConnOutbound) != 0
+		if opened && v.FlagsSeen&ConnReply == 0 && !policy.admits(k, v.FlagsSeen&ConnOutbound != 0) {
+			refused = append(refused, k)
+		}
+	}
+	err = iter.Err()
+	for _, k := range refused {
+		if e := m.conntrackMap.Delete(k); e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+// takeOver writes e if the policy in force admits it. taken is false when the
+// programs already had an entry.
+func (m *Manager) takeOver(e ctEntry, closing bool) (admitted, taken bool, err error) {
+	policy, release, err := m.lockPolicy()
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
+	outbound := e.mark&ConnOutbound != 0
+	answers := reverseKey(e.key)
+	if !outbound {
+		// TC takes the answers it sees before this entry exists for a connection
+		// the host opened, and asks for that entry first.
+		_ = m.conntrackMap.Delete(answers)
+	}
+	admitted = policy.admits(e.key, outbound)
+	// With answers that may leave, TC would take those of a refused connection so
+	// again: the entry marks them as answers and lets nothing in.
+	if !admitted && (outbound || !policy.admits(answers, true)) {
+		return false, false, nil
+	}
+	v := ConnVal{FirstSeenNs: policy.now, LastSeenNs: policy.now, TCPState: 1, FlagsSeen: e.mark}
+	if closing {
+		v.TCPState = 2
+	}
+	return admitted, m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil, nil
+}
+
+// copyForwarded writes the connections of the kernel's table that the policy admits.
+func (m *Manager) copyForwarded(ctx context.Context) error {
 	// Asking a kernel without the table would load it.
-	if _, err := os.Stat("/proc/sys/net/netfilter/nf_conntrack_count"); err != nil || m.conntrackMap == nil {
-		return
+	if _, err := os.Stat(ctCountPath); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, takeoverLimit)
+	defer cancel()
+	m.mu.RLock()
+	index := m.ifIndex
+	m.mu.RUnlock()
+	over, err := linksOver(index)
+	if err != nil {
+		return err
 	}
 	h, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
-		m.log.Printf("WARN: take over forwarded connections: %v", err)
-		return
+		return err
 	}
 	defer h.Close()
 	routes := map[IPKey]ctRoute{}
@@ -147,36 +247,55 @@ func (m *Manager) takeOverForwarded() {
 		}
 		return r
 	}
-	start, taken, cut := time.Now(), 0, false
-	now := m.ktimeNow()
+	// A socket of its own: closing it ends the dump, which would run to its end.
+	s, err := nl.Subscribe(unix.NETLINK_NETFILTER)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	wait := unix.NsecToTimeval(takeoverLimit.Nanoseconds())
+	if err := s.SetReceiveTimeout(&wait); err != nil {
+		return err
+	}
+	start, taken, refused := time.Now(), 0, 0
+	var failed error
 	req := nl.NewNetlinkRequest(int(netlink.ConntrackTable)<<8|nl.IPCTNL_MSG_CT_GET, unix.NLM_F_DUMP)
+	req.Sockets = map[int]*nl.SocketHandle{unix.NETLINK_NETFILTER: {Socket: s}}
 	req.AddData(&nl.Nfgenmsg{NfgenFamily: unix.AF_UNSPEC, Version: nl.NFNETLINK_V0})
 	err = req.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(msg []byte) bool {
-		if cut = time.Since(start) > takeoverLimit; cut {
+		if ctx.Err() != nil {
+			s.Close()
 			return false
 		}
 		f, ok := parseCTFlow(msg)
 		if !ok {
 			return true
 		}
-		for _, e := range f.entries(m.ifIndex, route) {
-			v := ConnVal{FirstSeenNs: now, LastSeenNs: now, TCPState: 1, FlagsSeen: e.mark}
-			if f.closing {
-				v.TCPState = 2
+		for _, e := range f.entries(over, route) {
+			admitted, written, err := m.takeOver(e, f.closing)
+			if err != nil {
+				failed = err
+				s.Close()
+				return false
 			}
-			if m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil {
+			if !admitted {
+				refused++
+			} else if written {
 				taken++
 			}
 		}
 		return true
 	})
-	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
-		m.log.Printf("WARN: read the kernel's connection table: %v; forwarded connections may have to reconnect", err)
+	if taken+refused > 0 {
+		m.log.Printf("took over %d forwarded connections in %v, %d refused by the policy", taken, time.Since(start).Round(time.Millisecond), refused)
 	}
-	if cut {
-		m.log.Printf("WARN: the kernel's connection table took longer than %v; some forwarded connections may have to reconnect", takeoverLimit)
+	switch {
+	case failed != nil:
+		return failed
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("the kernel's connection table took longer than %v", takeoverLimit)
+	case err != nil && ctx.Err() == nil && !errors.Is(err, nl.ErrDumpInterrupted):
+		return fmt.Errorf("read the kernel's connection table: %w", err)
 	}
-	if taken > 0 {
-		m.log.Printf("took over %d forwarded connections in %v", taken, time.Since(start).Round(time.Millisecond))
-	}
+	return nil
 }

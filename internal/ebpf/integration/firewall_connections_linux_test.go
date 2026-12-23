@@ -5,14 +5,11 @@ package integration
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -28,9 +25,8 @@ import (
 // kernels and an application see when a connection ends, is refused or is lost.
 
 const (
-	labWebPort       = 18443
-	labPublishedPort = 18080 // of the host, for labNAT
-	labTailBytes     = 200 << 10
+	labWebPort   = 18443
+	labTailBytes = 200 << 10
 )
 
 // denyFirewall starts the firewall on the pair with a default deny in one
@@ -59,7 +55,7 @@ func denyFirewall(t *testing.T, n *labNet, deny, tag string) *ebpf.Manager {
 func labContainer(t *testing.T, n *labNet) *labNet {
 	t.Helper()
 	c := newLabPair(t, "wc", 19)
-	for _, name := range []string{n.hostIf, c.hostIf} {
+	for _, name := range []string{n.upperIf, c.upperIf} {
 		if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+name+"/forwarding", []byte("1"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -274,118 +270,6 @@ func TestVMScenarioHalfClosedClientGetsAnswer(t *testing.T) {
 	}
 }
 
-// labNAT makes ct reachable the way a container runtime does: its first address
-// leaves through n under the host's, and labPublishedPort of the host leads to
-// its labWebPort. Its second address stays routed.
-func labNAT(t *testing.T, n, ct *labNet) {
-	t.Helper()
-	if _, err := exec.LookPath("nft"); err != nil {
-		t.Skip("needs nft")
-	}
-	nft := func(rules string) error {
-		cmd := exec.Command("nft", "-f", "-")
-		cmd.Stdin = strings.NewReader(rules)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("nft: %w: %s", err, out)
-		}
-		return nil
-	}
-	if err := nft(fmt.Sprintf(`table ip wafio_lab {
-	chain post {
-		type nat hook postrouting priority 100;
-		oifname %q ip saddr %s masquerade
-	}
-	chain pre {
-		type nat hook prerouting priority -100;
-		iifname %q tcp dport %d dnat to %s:%d
-	}
-}
-`, n.hostIf, ct.peerAddr, n.hostIf, labPublishedPort, ct.peerAddr, labWebPort)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := nft("delete table ip wafio_lab\n"); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
-// The connections of containers go on when the agent restarts under a default
-// deny in both directions: a quiet one, whose server speaks first afterwards,
-// and one in the middle of a transfer.
-func TestVMScenarioContainerFlowsSurviveRestart(t *testing.T) {
-	if !vmScenariosEnabled() {
-		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
-	}
-	n := newLabNet(t)
-	ct := labContainer(t, n)
-	labNAT(t, n, ct)
-	start := func(tag string) *ebpf.Manager {
-		m := denyFirewall(t, n, "both", tag)
-		for _, p := range []ebpf.PortPolicyAPI{
-			{Port: labWebPort, Proto: "tcp", Direction: "egress", Action: "allow"},
-			{Port: labPublishedPort, Proto: "tcp", Direction: "ingress", Action: "allow"},
-		} {
-			if err := m.AddPortPolicy(p); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return m
-	}
-	restart := func(m *ebpf.Manager, tag string) *ebpf.Manager {
-		if err := m.Stop(); err != nil {
-			t.Fatal(err)
-		}
-		return start(tag)
-	}
-	listen := func(p *labNet) string {
-		addr := net.JoinHostPort(p.peerAddr.String(), strconv.Itoa(labWebPort))
-		p.send("push %s", addr)
-		p.expect("push-listening", 5*time.Second)
-		return addr
-	}
-	web := listen(n)
-	listen(ct)
-	published := net.JoinHostPort(n.hostAddr.String(), strconv.Itoa(labPublishedPort))
-	m := start("containers")
-	for _, tc := range []struct {
-		name           string
-		client, server *labNet
-		dst            string
-		src            netip.Addr
-	}{
-		{"download", ct, n, web, ct.peerAddr},
-		{"published port", n, ct, published, n.peerAddr},
-		{"download without translation", ct, n, web, ct.peerAddr2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.client.send("hold %s %s", tc.dst, tc.src)
-			if got := tc.client.expect("hold ", 10*time.Second); got != "ok" {
-				t.Fatalf("connection: %s", got)
-			}
-			tc.server.expect("push-accepted", 5*time.Second)
-			transfer := func(when, command string, during func()) {
-				t.Helper()
-				tc.client.send("holdread %d", labTailBytes)
-				tc.server.send(command, labTailBytes)
-				during()
-				if got := tc.client.expect("holdread", 15*time.Second); got != "ok" {
-					t.Errorf("transfer %s: %s", when, got)
-				}
-			}
-			transfer("before a restart", "pushbytes %d", func() {})
-			m = restart(m, "quiet")
-			transfer("after a restart", "pushbytes %d", func() {})
-			transfer("through a restart", "stream %d 4000", func() {
-				time.Sleep(time.Second)
-				m = restart(m, "busy")
-			})
-			tc.server.send("forget")
-			tc.server.expect("forget", 5*time.Second)
-		})
-	}
-}
-
 // ── both sides ──────────────────────────────────────────────────────────
 
 func netResult(err error) string {
@@ -506,9 +390,9 @@ func (p *labPeer) hold(dst, src string) {
 	p.did("hold", err)
 }
 
-// holdRead waits for size bytes and sends nothing.
-func (p *labPeer) holdRead(c net.Conn, size int) {
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+// holdRead waits at most ms for size bytes and sends nothing.
+func (p *labPeer) holdRead(c net.Conn, size, ms int) {
+	_ = c.SetReadDeadline(time.Now().Add(time.Duration(ms) * time.Millisecond))
 	_, err := io.CopyN(io.Discard, c, int64(size))
 	p.did("holdread", err)
 }

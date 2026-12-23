@@ -42,6 +42,7 @@ const (
 type labNet struct {
 	t         *testing.T
 	hostIf    string
+	upperIf   string // the interface with the address: hostIf, or the one of labUpper
 	peerMAC   net.HardwareAddr
 	hostAddr  netip.Addr // the firewall's side
 	peerAddr  netip.Addr // the peer's interface address: the abuser
@@ -83,6 +84,7 @@ func newLabPair(t *testing.T, prefix string, block byte) *labNet {
 		peerAddr:  netip.AddrFrom4([4]byte{198, block, subnet, 2}),
 		peerAddr2: netip.AddrFrom4([4]byte{198, block, subnet, 3}),
 	}
+	n.upperIf = n.hostIf
 	n.cond = sync.NewCond(&n.mu)
 	peerIf := prefix + "p" + suffix
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLabPeer$", "-test.timeout=3h")
@@ -316,7 +318,7 @@ func (p *labPeer) run(t *testing.T) {
 		case "hold":
 			p.hold(f[1], strings.Join(f[2:], ""))
 		case "holdread":
-			go p.holdRead(p.held, atoi(f[1]))
+			go p.holdRead(p.held, atoi(f[1]), atoi(f[2]))
 		case "holdwrite":
 			p.say("holdwrite %s", writeResult(p.held))
 		case "forget":

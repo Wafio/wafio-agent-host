@@ -24,6 +24,7 @@ linters:
         ebpf-below-agent:
           files:
             - "**/internal/ebpf/**"
+            - "!**/internal/ebpf/integration/*_test.go" # scenarios start the firewall as the agent does
           deny:
             - pkg: "github.com/wafio/wafio-agent-host/internal/agent"
               desc: "internal/ebpf is the lower layer: the agent imports it, never the reverse"

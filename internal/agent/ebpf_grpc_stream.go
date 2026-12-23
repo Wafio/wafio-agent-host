@@ -174,6 +174,9 @@ func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
 	// The host keeps its last good firewall policy across restarts: re-apply
 	// it before the stream exists, control plane pinned first.
 	restoreLastGoodFirewall(ctx, cfg.serverAddr)
+	if mgr != nil {
+		mgr.TakeOverForwarded(ctx)
+	}
 	done := make(chan struct{})
 	ebpfGRPCMu.Lock()
 	ebpfGRPCDone = done

@@ -33,6 +33,7 @@ func (m *Manager) UpdateAnomalyConfig(_ AnomalyConfigAPI) error   { return ErrNo
 func (m *Manager) GetFullConfig() (*FullConfigAPI, error)         { return nil, ErrNotSupported }
 func (m *Manager) UpdateFullConfig(_ FullConfigAPI) error         { return ErrNotSupported }
 func (m *Manager) RearmXDP()                                      {}
+func (m *Manager) TakeOverForwarded(_ context.Context)            {}
 func (m *Manager) AddToBlocklist(_ string, _ time.Duration) error { return ErrNotSupported }
 func (m *Manager) RemoveFromBlocklist(_ string) error             { return ErrNotSupported }
 func (m *Manager) ListBlocklist(_ int) ([]BlocklistEntry, error)  { return nil, ErrNotSupported }
