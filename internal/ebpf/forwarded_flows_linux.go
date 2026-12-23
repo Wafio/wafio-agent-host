@@ -329,10 +329,12 @@ func (m *Manager) copyForwarded(ctx context.Context) error {
 	switch {
 	case failed != nil:
 		return failed
+	case err == nil || errors.Is(err, nl.ErrDumpInterrupted): // read to the end
+		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fmt.Errorf("the kernel's connection table took longer than %v", takeoverLimit)
-	case err != nil && ctx.Err() == nil && !errors.Is(err, nl.ErrDumpInterrupted):
-		return fmt.Errorf("read the kernel's connection table: %w", err)
+	case ctx.Err() != nil:
+		return nil
 	}
-	return nil
+	return fmt.Errorf("read the kernel's connection table: %w", err)
 }

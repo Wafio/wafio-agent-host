@@ -293,7 +293,8 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	}
 	ctCountPath = path
 
-	// A table that takes too long, and one that cannot be read, are reported.
+	// A table that takes too long, which ends the reading, and one that cannot be
+	// read are reported.
 	takeoverLimit = time.Nanosecond
 	m.TakeOverForwarded(t.Context())
 	if !strings.Contains(logs.String(), "took longer than 1ns") || flowEntry(t, xdp, wants[0].key) != nil {
@@ -305,6 +306,22 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	if !strings.Contains(logs.String(), "WARN: ") || !strings.Contains(logs.String(), "operation not permitted") {
 		t.Errorf("table not readable: %q", logs.String())
 	}
+
+	// Each step reports a policy it cannot read.
+	policy, err := m.portPolicyCfgMap.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.portPolicyCfgMap, policy = policy, m.portPolicyCfgMap
+	for step, err := range map[string]error{"clean-up": m.dropRefused(), "copy": m.copyForwarded(t.Context())} {
+		if err == nil || !strings.Contains(err.Error(), "read the port policy config") {
+			t.Errorf("%s without a readable policy: %v", step, err)
+		}
+	}
+	m.portPolicyCfgMap = policy
 
 	logs.Reset()
 	m.TakeOverForwarded(t.Context())

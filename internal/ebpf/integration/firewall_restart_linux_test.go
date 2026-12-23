@@ -3,10 +3,12 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -384,6 +386,88 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 				t.Errorf("transfer after the start: %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// Without a control plane the firewall starts open. A connection of a container
+// that is open then goes on when the local API sets a default deny.
+func TestVMScenarioRestartWithoutControlPlane(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	labServer(ct, labWebPort)
+	f := labFlow{"published port", n, ct, netip.AddrPortFrom(n.hostAddr, labPublishedPort).String(), n.peerAddr}
+	f.open(t)
+	defer f.close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := ln.Addr().String()
+	_ = ln.Close()
+	dir, objects := t.TempDir(), os.Getenv("WAFIO_TEST_BPF_DIR")
+	t.Setenv("WAFIO_FIREWALL_STATE_FILE", filepath.Join(dir, "saved.json"))
+	cfg := agent.HostConfig{ListenAddr: api, LocalAPITokenFile: filepath.Join(dir, "token"),
+		EBPFEnabled: true, EBPFInterface: n.hostIf, EBPFXDPMode: "skb", EBPFMapScale: "0.001",
+		EBPFXDPObject: filepath.Join(objects, "wafio_xdp.o"), EBPFTCObject: filepath.Join(objects, "wafio_tc.o"),
+		EBPFPinPath: fmt.Sprintf("/sys/fs/bpf/wafio-vmtest-%d-alone", os.Getpid())}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- agent.RunHost(ctx, cfg) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		_ = os.RemoveAll(cfg.EBPFPinPath)
+	}()
+
+	call := func(method, path string, body any) (int, error) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		req, err := http.NewRequest(method, "http://"+api+path, bytes.NewReader(raw))
+		if err != nil {
+			return 0, err
+		}
+		token, _ := os.ReadFile(cfg.LocalAPITokenFile)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		status, err := call(http.MethodGet, "/healthz", nil)
+		if status == http.StatusOK {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the agent does not answer: status %d, %v", status, err)
+		}
+	}
+	rules := labRules(nil)
+	for _, step := range []struct {
+		method, path, part string
+	}{
+		{http.MethodPut, "/api/ebpf/config", "config"},
+		{http.MethodPost, "/api/ebpf/port-policies", "port_policies"},
+		{http.MethodPut, "/api/ebpf/port-policies/config", "port_policy_config"},
+	} {
+		if status, err := call(step.method, step.path, rules[step.part]); status != http.StatusOK && status != http.StatusCreated {
+			t.Fatalf("%s: status %d, %v", step.path, status, err)
+		}
+	}
+	if got := f.transfer("pushbytes %d", labTailBytes, 10*time.Second, nil); got != "ok" {
+		t.Errorf("transfer after the start: %s", got)
 	}
 }
 

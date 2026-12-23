@@ -777,7 +777,9 @@ the policy was back. The log says how many were taken over and refused. 240000
 connections take about 6 seconds, or 14 with half a CPU; after 30 seconds the start
 goes on without the rest. Every packet still meets the port policy. Jail entries
 return when the WAF agent jails the address again. Geo allow mode starts its grace
-again; a forwarded connection must come from an allowed country. The last good restore
+again; a forwarded connection must come from an allowed country. The start takes the
+connections from the kernel's own table. As on any container host, set `rp_filter` to 1
+and drop `NET_RAW` for containers that do not need it. The last good restore
 cannot fail on size, because the egress capacity does not depend on the scale. TC
 takes size and flags of every shared map from the XDP map, so a size difference
 between two objects cannot switch the firewall off. On a kernel that attaches TC
