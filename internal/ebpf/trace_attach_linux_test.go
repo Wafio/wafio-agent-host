@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,4 +32,24 @@ func TestKernelRawSendInstead(t *testing.T) {
 	checkCall(t, events, tracedCall{name: "sendmsg on a raw socket", typ: TraceSendto, call: 17, do: func() {
 		_ = unix.Sendmsg(fd, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0)
 	}})
+}
+
+type countedLink struct {
+	link.Link
+	closed int
+}
+
+func (l *countedLink) Close() error {
+	l.closed++
+	return nil
+}
+
+func TestCloseLinksTakesTheDemandProbeOff(t *testing.T) {
+	started, demanded := &countedLink{}, &countedLink{}
+	tm := &TraceManager{links: []link.Link{started}}
+	tm.acceptProbe.link, tm.acceptProbe.progs = demanded, map[string]*cebpf.Program{}
+	tm.closeLinks()
+	if started.closed != 1 || demanded.closed != 1 || tm.acceptProbe.progs != nil {
+		t.Errorf("closed %d and %d times, programs %v", started.closed, demanded.closed, tm.acceptProbe.progs)
+	}
 }
