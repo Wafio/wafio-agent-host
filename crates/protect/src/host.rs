@@ -5,10 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use rustix::{
-    fs::{Mode, OFlags, open},
-    io::Errno,
-};
+use rustix::fs::{Mode, OFlags, open};
 
 use crate::{
     defaults::{EXE_DIRS, IMAGE_DIRS},
@@ -39,9 +36,7 @@ impl Host {
             exe_dirs: owned(&EXE_DIRS),
             image_dirs: owned(&IMAGE_DIRS),
             openat2: true,
-            // shortcut: no generation is read, so only files of read-only filesystems enter the kernel's image set;
-            // use FS_IOC_GETVERSION once the crate that holds the unsafe code offers it.
-            generation: Box::new(|_| Err(Errno::NOTTY)),
+            generation: Box::new(wafio_host_bpf::inode_generation),
         }
     }
 

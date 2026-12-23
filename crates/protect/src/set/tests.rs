@@ -129,6 +129,78 @@ fn a_replaced_binary_stays_protected_and_a_file_that_only_reads_as_one_does_not(
     assert_eq!(reason(&posing), None);
 }
 
+/// Replaces `program` as a package upgrade does, after giving the old file a second name.
+fn upgrade(tree: &Tree, program: &Path) {
+    fs::hard_link(program, tree.path("sys/backup")).unwrap();
+    let new = tree.path("sys/new");
+    fs::copy("/bin/sh", &new).unwrap();
+    mode(&new, 0o755);
+    fs::rename(new, program).unwrap();
+}
+
+#[test]
+fn a_replaced_binary_with_a_backup_name_stays_protected_once_a_refresh_saw_its_file() {
+    let tree = Tree::over_proc();
+    let program = tree.path("sys/agentd");
+    tree.dir("sys", 0o755);
+    fs::copy("/bin/sh", &program).unwrap();
+    mode(&program, 0o755);
+    let settings = settings(&[], &[&tree.text("sys/agentd")], true);
+    let tgids = FakeMap::new(16);
+    let set = ProtectedSet::new(tree.host(), &settings, maps(&tgids), AGENT);
+    // The refresh sees the file at the path; the process starts after it.
+    set.self_check();
+    let real = Running::start(&tree, &program);
+    upgrade(&tree, &program);
+
+    let pid = real.0.id();
+    assert!(set.protects(process(pid, "")).is_some());
+    set.self_check();
+    set.self_check();
+    assert_eq!(tgids.entries().len(), 1);
+    // A name left is no proof of a replaced image to a set that never saw the file.
+    let fresh = ProtectedSet::new(tree.host(), &settings, maps(&FakeMap::new(16)), AGENT);
+    assert_eq!(fresh.protects(process(pid, "")), None);
+}
+
+#[test]
+fn a_replaced_daemon_with_a_backup_name_stays_protected_once_a_refresh_saw_it_run() {
+    let tree = Tree::new();
+    let sshd = tree.file("sys/sshd", 0o755);
+    tree.process(200, &sshd);
+    let tgids = FakeMap::new(16);
+    let set = daemons(&tree, maps(&tgids));
+    set.self_check();
+    // In the fake tree the old file takes the name that the link of a replaced image shows.
+    let marked = tree.path("sys/sshd (deleted)");
+    fs::rename(&sshd, &marked).unwrap();
+    tree.file("sys/sshd", 0o755);
+    tree.link(&marked, "proc/200/exe");
+
+    assert!(set.protects(process(200, "sshd")).is_some());
+    set.self_check();
+    assert_eq!(tgids.entries(), [(200, start_of(200))]);
+    // Another root file under that name was never verified at the path.
+    fs::rename(tree.file("sys/other", 0o755), &marked).unwrap();
+    assert_eq!(set.protects(process(200, "sshd")), None);
+}
+
+#[test]
+fn a_file_change_rewrites_the_images_and_no_process_ids() {
+    let tree = Tree::new();
+    let sshd = tree.file("sys/sshd", 0o755);
+    tree.process(200, &sshd);
+    let (tgids, images) = (FakeMap::new(16), FakeMap::new(16));
+    let maps = ProtectMaps {
+        tgids: Some(tgids.boxed()),
+        images: Some(images.boxed()),
+        fork_budget: None,
+    };
+    daemons(&tree, maps).refresh_on_change(None);
+    assert_eq!(tgids.entries(), []);
+    assert_eq!(images.entries().len(), 1);
+}
+
 #[test]
 fn a_traced_process_is_protected_only_when_it_is_root() {
     let tree = Tree::new();

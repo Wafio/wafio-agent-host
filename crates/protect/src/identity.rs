@@ -63,7 +63,9 @@ pub(crate) fn read(host: &Host, roster: &Roster, leads: &Leads, pid: u32) -> Ide
         return identity;
     }
     identity.host_mnt_ns = mount_namespace();
-    let checked = host_exe::check(host, &dir, &link, leads.walk_of(roster, &exe.path));
+    let walk = leads.walk_of(roster, &exe.path);
+    let verified_before = |file: &FileInfo| leads.seen.holds(&exe.path, file);
+    let checked = host_exe::check(host, &dir, &link, walk, verified_before);
     identity.host_exe = checked.verdict;
     identity.untrusted = checked.untrusted;
     identity.image = checked.image;

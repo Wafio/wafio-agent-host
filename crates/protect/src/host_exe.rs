@@ -21,14 +21,22 @@ pub(crate) struct HostExe {
 /// `walk` is that of the configured path the process is matched by, `None` for a match by name. A configured path
 /// is judged by its walk alone: a directory above it that others can write could show the agent a view of the path
 /// that root never made.
-pub(crate) fn check(host: &Host, dir: &Path, link: &OsStr, walk: Option<&ExeWalk>) -> HostExe {
+pub(crate) fn check(
+    host: &Host,
+    dir: &Path,
+    link: &OsStr,
+    walk: Option<&ExeWalk>,
+    verified_before: impl Fn(&FileInfo) -> bool,
+) -> HostExe {
     let Some(running) = FileInfo::of_path(&dir.join("exe")) else {
         return HostExe::default();
     };
     let exe = ExeLink::parse(link);
+    // The mark in the link's text alone is no proof that the image was replaced.
+    let replaced = exe.deleted && (running.is_unlinked() || verified_before(&running));
     let compared = match walk {
-        Some(walk) => against_walk(host, &running, link, exe.deleted, walk),
-        None => against_path(host, &running, link, &exe),
+        Some(walk) => against_walk(host, &running, link, &exe, replaced, walk),
+        None => against_path(host, &running, link, &exe, replaced),
     };
     let (verdict, untrusted) = match compared {
         Ok(()) => (Check::Yes, None),
@@ -41,20 +49,21 @@ pub(crate) fn check(host: &Host, dir: &Path, link: &OsStr, walk: Option<&ExeWalk
     }
 }
 
-/// A replaced image has no file at its path to compare with, so it must have no name at all and be on the
-/// filesystem of the directory the path names.
+/// A replaced image has no file at its path to compare with: it must be on the filesystem of the directory the path
+/// names, and have no name left or be one a refresh verified there.
 fn against_path(
     host: &Host,
     running: &FileInfo,
     link: &OsStr,
     exe: &ExeLink,
+    replaced: bool,
 ) -> Result<(), Option<OsString>> {
     let relative = exe.path.as_bytes();
     let relative = OsStr::from_bytes(relative.strip_prefix(b"/").unwrap_or(relative));
     let path = host.init_root().join(relative);
     let parent = path.parent().and_then(FileInfo::of_path).ok_or(None)?;
     let same = if exe.deleted {
-        running.is_unlinked() && running.same_device(&parent)
+        replaced && running.same_device(&parent)
     } else {
         FileInfo::of_path(&path).is_some_and(|file| file.same_file(running))
     };
@@ -74,15 +83,16 @@ fn against_walk(
     host: &Host,
     running: &FileInfo,
     link: &OsStr,
-    deleted: bool,
+    exe: &ExeLink,
+    replaced: bool,
     walk: &ExeWalk,
 ) -> Result<(), Option<OsString>> {
-    if !deleted {
+    if !exe.deleted {
         let file = walk.file.ok_or_else(|| walk.untrusted.clone())?;
         return running.same_file(&file).then_some(()).ok_or(None);
     }
     let dir = walk.dir.ok_or_else(|| walk.dir_stop.clone())?;
-    if !running.is_unlinked() || !running.same_device(&dir) {
+    if !replaced || !running.same_device(&dir) {
         return Err(None);
     }
     host.trust

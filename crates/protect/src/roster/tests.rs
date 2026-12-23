@@ -420,3 +420,12 @@ fn shells_and_interpreters_are_risky_and_no_built_in_is() {
     let set = roster(&["haproxy"], &[], false);
     assert_eq!(risky_warning(&set.risky(&Leads::default())), None);
 }
+
+#[test]
+fn a_configured_path_without_a_unit_is_named_at_start() {
+    let unit_bound = UNIT_EXES[0].0;
+    let settings = settings(&[], &["/opt/tool", unit_bound], false);
+    let roster = Roster::new(&settings, &[]);
+    let unbound: Vec<&OsStr> = roster.unbound_paths().collect();
+    assert_eq!(unbound, [OsStr::new("/opt/tool")]);
+}
