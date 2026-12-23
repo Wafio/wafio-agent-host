@@ -33,6 +33,7 @@ func (m *Manager) UpdateAnomalyConfig(_ AnomalyConfigAPI) error   { return ErrNo
 func (m *Manager) GetFullConfig() (*FullConfigAPI, error)         { return nil, ErrNotSupported }
 func (m *Manager) UpdateFullConfig(_ FullConfigAPI) error         { return ErrNotSupported }
 func (m *Manager) RearmXDP()                                      {}
+func (m *Manager) TakeOverForwarded(_ context.Context)            {}
 func (m *Manager) AddToBlocklist(_ string, _ time.Duration) error { return ErrNotSupported }
 func (m *Manager) RemoveFromBlocklist(_ string) error             { return ErrNotSupported }
 func (m *Manager) ListBlocklist(_ int) ([]BlocklistEntry, error)  { return nil, ErrNotSupported }
@@ -96,4 +97,13 @@ func (m *Manager) LiveBlocks() ([]BlocklistEntry, []EgressBlocklistEntry, error)
 func (m *Manager) RecentEventsEnd() uint64 { return 0 }
 func (m *Manager) RecentEventsSince(cursor uint64, _ int) ([]Event, uint64, uint64) {
 	return nil, cursor, 0
+}
+
+// StackAddrs returns the addresses of an interface.
+func StackAddrs(name string) ([]net.Addr, error) {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return ifc.Addrs()
 }

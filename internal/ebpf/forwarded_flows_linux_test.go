@@ -1,0 +1,375 @@
+//go:build linux
+
+package ebpf
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
+	"golang.org/x/sys/unix"
+)
+
+// ctMessage is a connection as ctnetlink sends it.
+func ctMessage(orig, reply [2]string, proto, state byte, status uint32) []byte {
+	nested := func(typ int, children ...*nl.RtAttr) *nl.RtAttr {
+		a := nl.NewRtAttr(typ|int(nl.NLA_F_NESTED), nil)
+		for _, c := range children {
+			a.AddChild(c)
+		}
+		return a
+	}
+	tuple := func(typ int, ends [2]string) *nl.RtAttr {
+		src, dst := netip.MustParseAddrPort(ends[0]), netip.MustParseAddrPort(ends[1])
+		from, to := nl.CTA_IP_V4_SRC, nl.CTA_IP_V4_DST
+		if src.Addr().Is6() {
+			from, to = nl.CTA_IP_V6_SRC, nl.CTA_IP_V6_DST
+		}
+		return nested(typ,
+			nested(nl.CTA_TUPLE_IP, nl.NewRtAttr(from, src.Addr().AsSlice()), nl.NewRtAttr(to, dst.Addr().AsSlice())),
+			nested(nl.CTA_TUPLE_PROTO, nl.NewRtAttr(nl.CTA_PROTO_NUM, []byte{proto}),
+				nl.NewRtAttr(nl.CTA_PROTO_SRC_PORT, binary.BigEndian.AppendUint16(nil, src.Port())),
+				nl.NewRtAttr(nl.CTA_PROTO_DST_PORT, binary.BigEndian.AppendUint16(nil, dst.Port()))))
+	}
+	msg := []byte{unix.AF_INET, 0, 0, 0}
+	if netip.MustParseAddrPort(orig[0]).Addr().Is6() {
+		msg[0] = unix.AF_INET6
+	}
+	for _, a := range []*nl.RtAttr{
+		tuple(nl.CTA_TUPLE_ORIG, orig), tuple(nl.CTA_TUPLE_REPLY, reply),
+		nl.NewRtAttr(nl.CTA_STATUS, binary.BigEndian.AppendUint32(nil, status)),
+		nested(nl.CTA_PROTOINFO, nested(nl.CTA_PROTOINFO_TCP, nl.NewRtAttr(nl.CTA_PROTOINFO_TCP_STATE, []byte{state}))),
+	} {
+		msg = append(msg, a.Serialize()...)
+	}
+	return msg
+}
+
+// Only a TCP connection that both sides use counts: a packet nobody answered
+// makes no connection, whatever state the kernel gives it.
+func TestParseCTFlowTakesConfirmedTCP(t *testing.T) {
+	orig, reply := [2]string{"172.17.0.2:40000", "203.0.113.9:443"}, [2]string{"203.0.113.9:443", "198.51.100.1:50000"}
+	for _, tc := range []struct {
+		name         string
+		proto, state byte
+		status       uint32
+		ok, closing  bool
+	}{
+		{"established", 6, 3, 0x18e, true, false},
+		{"one side closed", 6, 4, 0x18e, true, true},
+		{"close wait", 6, 5, 0x18e, true, true},
+		{"never answered", 6, 3, 0x188, false, false},
+		{"answered once", 6, 3, 0x18a, false, false},
+		{"handshake", 6, 2, 0x18a, false, false},
+		{"time wait", 6, 7, 0x18e, false, false},
+		{"udp", 17, 3, 0x18e, false, false},
+	} {
+		f, ok := parseCTFlow(ctMessage(orig, reply, tc.proto, tc.state, tc.status))
+		if ok != tc.ok || f.closing != tc.closing && ok {
+			t.Errorf("%s: ok %v closing %v, want %v %v", tc.name, ok, f.closing, tc.ok, tc.closing)
+		}
+	}
+	msg := ctMessage(orig, reply, 6, 3, 0x18e)
+	for n := range msg {
+		if _, ok := parseCTFlow(msg[:n]); ok {
+			t.Errorf("message cut at byte %d of %d taken", n, len(msg))
+		}
+	}
+}
+
+// What the programs would hold for a forwarded connection depends on which of
+// its two sides is behind the interface with the firewall.
+func TestForwardedFlowEntries(t *testing.T) {
+	const wan, lan = 2, 5
+	route := func(ip IPKey) ctRoute {
+		switch a := ip.ToIP(); {
+		case a.Equal(net.ParseIP("198.51.100.1")) || a.Equal(net.ParseIP("2001:db8::1")):
+			return ctRoute{1, true}
+		case a.IsPrivate():
+			return ctRoute{lan, false}
+		}
+		return ctRoute{wan, false}
+	}
+	key := func(src, dst string) ConnKey {
+		s, d := netip.MustParseAddrPort(src), netip.MustParseAddrPort(dst)
+		return connKey4(s.Addr().String(), d.Addr().String(), s.Port(), d.Port())
+	}
+	const in = ConnVerified | ConnHostAcked
+	for _, tc := range []struct {
+		name        string
+		orig, reply [2]string
+		want        []ctEntry
+	}{
+		{"container behind the host address", [2]string{"172.17.0.2:40000", "203.0.113.9:443"}, [2]string{"203.0.113.9:443", "198.51.100.1:50000"},
+			[]ctEntry{{key("198.51.100.1:50000", "203.0.113.9:443"), ConnOutbound}}},
+		{"published port", [2]string{"203.0.113.9:40000", "198.51.100.1:8080"}, [2]string{"172.17.0.2:80", "203.0.113.9:40000"},
+			[]ctEntry{{key("203.0.113.9:40000", "198.51.100.1:8080"), in}}},
+		{"routed guest, out", [2]string{"[fd00::2]:40000", "[2001:db8::9]:443"}, [2]string{"[2001:db8::9]:443", "[fd00::2]:40000"},
+			[]ctEntry{{key("[fd00::2]:40000", "[2001:db8::9]:443"), ConnOutbound}}},
+		{"routed guest, in", [2]string{"[2001:db8::9]:40000", "[fd00::2]:80"}, [2]string{"[fd00::2]:80", "[2001:db8::9]:40000"},
+			[]ctEntry{{key("[2001:db8::9]:40000", "[fd00::2]:80"), in}}},
+		{"port redirected on this host", [2]string{"203.0.113.9:40000", "198.51.100.1:80"}, [2]string{"198.51.100.1:8080", "203.0.113.9:40000"},
+			[]ctEntry{{key("203.0.113.9:40000", "198.51.100.1:80"), in}}},
+		{"in and out through the interface", [2]string{"203.0.113.9:40000", "198.51.100.1:80"}, [2]string{"203.0.113.77:80", "198.51.100.1:50000"},
+			[]ctEntry{{key("198.51.100.1:50000", "203.0.113.77:80"), ConnOutbound}, {key("203.0.113.9:40000", "198.51.100.1:80"), in}}},
+		{"router on one interface", [2]string{"203.0.113.9:40000", "203.0.113.77:80"}, [2]string{"203.0.113.77:80", "203.0.113.9:40000"},
+			[]ctEntry{{key("203.0.113.9:40000", "203.0.113.77:80"), ConnOutbound}}},
+		{"accepted by this host", [2]string{"203.0.113.9:40000", "198.51.100.1:22"}, [2]string{"198.51.100.1:22", "203.0.113.9:40000"}, nil},
+		{"opened by this host", [2]string{"198.51.100.1:40000", "203.0.113.9:443"}, [2]string{"203.0.113.9:443", "198.51.100.1:40000"}, nil},
+		{"between two containers", [2]string{"172.17.0.3:40000", "198.51.100.1:8080"}, [2]string{"172.17.0.2:80", "172.17.0.1:40000"}, nil},
+	} {
+		f, ok := parseCTFlow(ctMessage(tc.orig, tc.reply, 6, 3, 0x18e))
+		if !ok {
+			t.Errorf("%s: not taken", tc.name)
+			continue
+		}
+		if got := f.entries(map[int]bool{wan: true}, route); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: entries %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// ctHost moves the test into a network namespace of its own: a bridge over the
+// interface wan with the host's addresses and default routes, and a container
+// network. It returns the index of wan and what adds a connection to the kernel's
+// table.
+func ctHost(t *testing.T) (wan int, add func(orig, reply [2]string, state byte)) {
+	t.Helper()
+	runtime.LockOSThread() // for good: the thread stays in the namespace
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(l netlink.Link, addrs ...string) int {
+		t.Helper()
+		must(netlink.LinkAdd(l))
+		for _, a := range addrs {
+			addr, err := netlink.ParseAddr(a)
+			must(err)
+			addr.Flags = unix.IFA_F_NODAD
+			must(netlink.AddrAdd(l, addr))
+		}
+		must(netlink.LinkSetUp(l))
+		return l.Attrs().Index
+	}
+	bridge := link(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: "br"}}, "198.51.100.1/24", "2001:db8::1/64")
+	wan = link(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wan", MasterIndex: bridge}})
+	link(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "lan"}}, "172.17.0.1/16", "fd00::1/64")
+	for _, gw := range []string{"198.51.100.254", "2001:db8::fe"} {
+		must(netlink.RouteAdd(&netlink.Route{LinkIndex: bridge, Gw: net.ParseIP(gw)}))
+	}
+	return wan, func(orig, reply [2]string, state byte) {
+		t.Helper()
+		req := nl.NewNetlinkRequest(int(netlink.ConntrackTable)<<8|nl.IPCTNL_MSG_CT_NEW, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
+		msg := ctMessage(orig, reply, 6, state, 0x0e)
+		req.AddRawData(append(msg, nl.NewRtAttr(nl.CTA_TIMEOUT, binary.BigEndian.AppendUint32(nil, 600)).Serialize()...))
+		_, err := req.Execute(unix.NETLINK_NETFILTER, 0)
+		must(err)
+	}
+}
+
+// After a restart the firewall holds the forwarded connections that its policy
+// would let open, and no other.
+func TestKernelTakeOverForwarded(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	var logs strings.Builder
+	m.log.SetOutput(&logs)
+	wan, add := ctHost(t)
+	m.ifIndex = wan
+
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1})
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 8080, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 443, Proto: protoTCP, Direction: PortDirEgress}, PortPolicyVal{})
+	putListEntry(t, xdp, false, "203.0.113.66")
+
+	key := func(src, dst string) ConnKey {
+		s, d := netip.MustParseAddrPort(src), netip.MustParseAddrPort(dst)
+		return connKey4(s.Addr().String(), d.Addr().String(), s.Port(), d.Port())
+	}
+	const in = ConnVerified | ConnHostAcked
+	type want struct {
+		what  string
+		key   ConnKey
+		state uint32 // of the entry; 9 for none
+		mark  uint32
+	}
+	var wants []want
+	expect := func(what string, k ConnKey, state, mark uint32) {
+		wants = append(wants, want{what, k, state, mark})
+	}
+	const none = 9
+	client := func(what, from, port string, ctState byte, state uint32) ConnKey {
+		add([2]string{from, "198.51.100.1:" + port}, [2]string{"172.17.0.2:80", from}, ctState)
+		k := key(from, "198.51.100.1:"+port)
+		expect(what, k, state, in)
+		return k
+	}
+	client("published port", "203.0.113.9:40000", "8080", 3, 1)
+	client("published port, client closing", "203.0.113.9:40001", "8080", 5, 2)
+	client("port the policy refuses", "203.0.113.9:40002", "5555", 3, none)
+	client("port the policy refuses, answers may leave", "203.0.113.9:443", "5556", 3, 1)
+	client("blocked client", "203.0.113.66:40003", "8080", 3, none)
+	add([2]string{"172.17.0.2:41000", "203.0.113.9:443"}, [2]string{"203.0.113.9:443", "198.51.100.1:41000"}, 3)
+	expect("download", key("198.51.100.1:41000", "203.0.113.9:443"), 1, ConnOutbound)
+	add([2]string{"172.17.0.2:41001", "203.0.113.9:25"}, [2]string{"203.0.113.9:25", "198.51.100.1:41001"}, 3)
+	expect("server port the policy refuses", key("198.51.100.1:41001", "203.0.113.9:25"), none, 0)
+	add([2]string{"[2001:db8:9::9]:40000", "[fd00::2]:8080"}, [2]string{"[fd00::2]:8080", "[2001:db8:9::9]:40000"}, 3)
+	expect("routed IPv6 guest", key("[2001:db8:9::9]:40000", "[fd00::2]:8080"), 1, in)
+
+	// What the programs wrote between the attach and the policy.
+	wrote := func(k ConnKey, v ConnVal) {
+		v.LastSeenNs = monoNow(t)
+		putPacketMap(t, xdp, mapConntrack, k, v)
+	}
+	live := client("connection with an entry", "203.0.113.9:40004", "8080", 3, 2)
+	wrote(live, ConnVal{TCPState: 2, Packets: 7, FlagsSeen: in})
+	turned := client("connection whose answer came first", "203.0.113.9:40005", "8080", 3, 1)
+	wrote(reverseKey(turned), ConnVal{TCPState: 1, FlagsSeen: ConnOutbound | 0x10})
+	expect("answer taken for a new connection", reverseKey(turned), none, 0)
+	for _, e := range []struct {
+		what  string
+		k     ConnKey
+		mark  uint32
+		state uint32
+	}{
+		{"opened before the policy, refused", key("203.0.113.9:40010", "198.51.100.1:5555"), in | 0x02, none},
+		{"opened before the policy, admitted", key("203.0.113.9:40011", "198.51.100.1:8080"), in | 0x02, 1},
+		{"open before the attach", key("203.0.113.9:40012", "198.51.100.1:5555"), in | 0x10, 1},
+		{"opened by the host before the policy, refused", key("198.51.100.1:40013", "203.0.113.9:25"), ConnOutbound | 0x02, none},
+		{"opened by the host before the attach, refused", key("198.51.100.1:40016", "203.0.113.9:25"), ConnOutbound | 0x10, none},
+		{"opened by the host before the policy, admitted", key("198.51.100.1:40014", "203.0.113.9:443"), ConnOutbound | 0x02, 1},
+		{"answers of a connection of the host", key("203.0.113.9:443", "198.51.100.1:40014"), ConnReply | 0x12, 1},
+	} {
+		wrote(e.k, ConnVal{TCPState: 1, FlagsSeen: e.mark})
+		expect(e.what, e.k, e.state, e.mark)
+	}
+	udp := key("203.0.113.9:40015", "198.51.100.1:5555")
+	udp.Proto = protoUDP
+	wrote(udp, ConnVal{FlagsSeen: 0})
+	expect("UDP before the policy, refused", udp, none, 0)
+
+	// Nothing is read from a kernel that has no table.
+	path, limit := ctCountPath, takeoverLimit
+	t.Cleanup(func() { ctCountPath, takeoverLimit = path, limit })
+	ctCountPath = filepath.Join(t.TempDir(), "none")
+	m.TakeOverForwarded(t.Context())
+	if flowEntry(t, xdp, wants[0].key) != nil || logs.Len() != 0 {
+		t.Errorf("without a table: %q", logs.String())
+	}
+	ctCountPath = path
+
+	// A table that takes too long, and one that cannot be read, are reported.
+	takeoverLimit = time.Nanosecond
+	m.TakeOverForwarded(t.Context())
+	if !strings.Contains(logs.String(), "took longer than 1ns") || flowEntry(t, xdp, wants[0].key) != nil {
+		t.Errorf("past the time limit: %q", logs.String())
+	}
+	takeoverLimit = limit
+	logs.Reset()
+	withoutNetAdmin(t, func() { m.TakeOverForwarded(t.Context()) })
+	if !strings.Contains(logs.String(), "WARN: ") || !strings.Contains(logs.String(), "operation not permitted") {
+		t.Errorf("table not readable: %q", logs.String())
+	}
+
+	logs.Reset()
+	m.TakeOverForwarded(t.Context())
+	if !strings.Contains(logs.String(), "took over 5 forwarded connections") || !strings.Contains(logs.String(), "4 refused") || strings.Contains(logs.String(), "WARN") {
+		t.Errorf("log: %q", logs.String())
+	}
+	for _, w := range wants {
+		v := flowEntry(t, xdp, w.key)
+		switch {
+		case w.state == none:
+			if v != nil {
+				t.Errorf("%s: entry %+v, want none", w.what, *v)
+			}
+		case v == nil:
+			t.Errorf("%s: no entry", w.what)
+		case v.TCPState != w.state || v.FlagsSeen != w.mark:
+			t.Errorf("%s: entry %+v, want state %d and marks %#x", w.what, *v, w.state, w.mark)
+		}
+	}
+	if v := flowEntry(t, xdp, live); v == nil || v.Packets != 7 {
+		t.Errorf("the entry of a live connection was replaced: %+v", v)
+	}
+}
+
+// A policy pushed while the copy runs decides about the rest of the table.
+func TestKernelTakeOverFollowsPush(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	var logs strings.Builder
+	m.log.SetOutput(&logs)
+	wan, add := ctHost(t)
+	m.ifIndex = wan
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: 1})
+	const all = 5000
+	for i := range all {
+		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{203, 0, byte(i >> 8), byte(i)}), 40000).String()
+		add([2]string{client, "198.51.100.1:8080"}, [2]string{"172.17.0.2:80", client}, 3)
+	}
+
+	conns := xdp.Maps[mapConntrack]
+	before := make(chan int, 1)
+	go func() {
+		var k ConnKey
+		for conns.NextKey(nil, &k) != nil {
+			if t.Context().Err() != nil {
+				return
+			}
+		}
+		defer LockFirewallWrites()()
+		deny := PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1}
+		if err := xdp.Maps[mapPortPolicyConfig].Put(uint32(0), deny); err != nil {
+			t.Error(err)
+		}
+		n, v := 0, ConnVal{}
+		for iter := conns.Iterate(); iter.Next(&k, &v); {
+			n++
+		}
+		before <- n
+	}()
+	m.TakeOverForwarded(t.Context())
+	n := <-before
+	if want := fmt.Sprintf("took over %d forwarded connections", n); n == all || !strings.Contains(logs.String(), want) ||
+		!strings.Contains(logs.String(), fmt.Sprintf("%d refused", all-n)) {
+		t.Errorf("%d of %d connections had an entry at the push: %q", n, all, logs.String())
+	}
+}
+
+// withoutNetAdmin runs f on this thread without CAP_NET_ADMIN.
+func withoutNetAdmin(t *testing.T, f func()) {
+	t.Helper()
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &caps[0]); err != nil {
+		t.Fatal(err)
+	}
+	all := caps[0].Effective
+	caps[0].Effective &^= 1 << unix.CAP_NET_ADMIN
+	if err := unix.Capset(&hdr, &caps[0]); err != nil {
+		t.Fatal(err)
+	}
+	f()
+	caps[0].Effective = all
+	if err := unix.Capset(&hdr, &caps[0]); err != nil {
+		t.Fatal(err)
+	}
+}

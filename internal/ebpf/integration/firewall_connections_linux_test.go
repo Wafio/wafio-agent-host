@@ -55,7 +55,7 @@ func denyFirewall(t *testing.T, n *labNet, deny, tag string) *ebpf.Manager {
 func labContainer(t *testing.T, n *labNet) *labNet {
 	t.Helper()
 	c := newLabPair(t, "wc", 19)
-	for _, name := range []string{n.hostIf, c.hostIf} {
+	for _, name := range []string{n.upperIf, c.upperIf} {
 		if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+name+"/forwarding", []byte("1"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -377,12 +377,33 @@ func (p *labPeer) did(what string, err error) {
 	p.say("%s %s", what, netResult(err))
 }
 
-func (p *labPeer) hold(dst string) {
-	c, err := net.DialTimeout("tcp", dst, 3*time.Second)
+// hold opens the connection of holdread and holdwrite, from src unless empty.
+func (p *labPeer) hold(dst, src string) {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	if src != "" {
+		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(src)}
+	}
+	c, err := d.Dial("tcp", dst)
 	if err == nil {
 		p.held = c
 	}
 	p.did("hold", err)
+}
+
+// holdRead waits at most ms for size bytes and sends nothing.
+func (p *labPeer) holdRead(c net.Conn, size, ms int) {
+	_ = c.SetReadDeadline(time.Now().Add(time.Duration(ms) * time.Millisecond))
+	_, err := io.CopyN(io.Discard, c, int64(size))
+	p.did("holdread", err)
+}
+
+// stream sends size bytes on every connection of push, spread over ms.
+func (p *labPeer) stream(size, ms int) {
+	const parts = 100
+	for range parts {
+		p.pushNow(make([]byte, size/parts))
+		time.Sleep(time.Duration(ms) * time.Millisecond / parts)
+	}
 }
 
 // forget loses every connection of push.

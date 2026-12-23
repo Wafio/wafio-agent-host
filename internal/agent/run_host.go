@@ -327,6 +327,10 @@ func startHostTelemetry(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.Ma
 	} else if cfg.GRPCServer != "" {
 		log.Printf("WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled")
 	}
+	if !grpcStarted && ebpfMgr != nil {
+		// No saved policy to wait for: the local API sets one later.
+		ebpfMgr.TakeOverForwarded(ctx)
+	}
 	// The client is built either way: the gRPC stream uses its collectors.
 	if pushClient != nil && !grpcStarted && pushMayStart(cfg.ServerURL, cfg.ServerRequireHTTPS) {
 		go pushClient.Run(ctx)

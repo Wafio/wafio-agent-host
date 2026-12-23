@@ -752,23 +752,34 @@ map. Every restart loses the conntrack table, the detection counters, the jail,
 the bandwidth accounting and the geoip cache, whatever the size; the policy comes
 back from the last good state. Inbound flows to allowed ports pass and TC adopts
 them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers on
-the host's next outbound packet. Jail entries return when the WAF agent jails the
-address again. Geo allow mode starts its grace again. The last good restore cannot
-fail on size, because the egress capacity does not depend on the scale. TC takes
-size and flags of every shared map from the XDP map, so a size difference between
-two objects cannot switch the firewall off. On a kernel that attaches TC through a
-legacy clsact filter (before 6.6), a start removes the `wafio_` filters that a
-killed agent left behind. Between the old programs detaching and the new ones
+the host's next outbound packet. A TCP connection the host forwards, of a container
+or a guest, has no socket here: with the policy back, and before it connects to the
+control plane, the start copies those that cross the interface from the kernel's own
+table (netfilter conntrack, which address translation uses). The interface may be a
+member of a bond or a bridge, or carry VLANs. The start copies only connections that
+both sides use and that the policy would let open now (IP lists, jail, geo, port
+policy). A forwarded connection that the policy refuses ends, also one opened before
+the policy was back. The log says how many were taken over and refused. 240000
+connections take about 6 seconds, or 14 with half a CPU; after 30 seconds the start
+goes on without the rest. Every packet still meets the port policy. Jail entries
+return when the WAF agent jails the address again. Geo allow mode starts its grace
+again; a forwarded connection must come from an allowed country. The last good restore
+cannot fail on size, because the egress capacity does not depend on the scale. TC
+takes size and flags of every shared map from the XDP map, so a size difference
+between two objects cannot switch the firewall off. On a kernel that attaches TC
+through a legacy clsact filter (before 6.6), a start removes the `wafio_` filters that
+a killed agent left behind. Between the old programs detaching and the new ones
 attaching the host runs unfiltered; `docs/lab.md` has the measured time.
 
 **Known limits.** Under egress Deny All, a DNAT or container flow whose entry was
-evicted or lost is cut until the client reconnects: the socket proof sees only
-sockets of the host namespace, and a fix needs the netfilter conntrack kfuncs
-(kernel 6.0 and later). Host-opened UDP has no proof and recovers only on the
-host's next outbound packet. An agent with old objects ignores the setting, and a
-new agent with old objects sizes the maps by name but keeps an LRU jail (no full
-signal) and has no socket proof; the bundle ships the objects with the binary, so
-this happens only on a mixed manual install.
+evicted is cut until the client reconnects: the socket proof sees only sockets of
+the host namespace, and a fix needs the netfilter conntrack kfuncs (kernel 6.0 and
+later). After a restart the same holds for connections that are not in the netfilter
+table, such as those of a virtual machine on a bridge without `br_netfilter`. Host-opened
+UDP has no proof and recovers only on the host's next outbound packet. An agent with
+old objects ignores the setting, and a new agent with old objects sizes the maps by
+name but keeps an LRU jail (no full signal) and has no socket proof; the bundle ships
+the objects with the binary, so this happens only on a mixed manual install.
 
 ### What a default deny drops
 

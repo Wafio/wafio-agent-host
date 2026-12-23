@@ -310,17 +310,12 @@ func geoBlockedCodes(entries []wafebpf.CountryEntry) []string {
 
 // attachedSubnets lists the subnets of ifName, the interface XDP is
 // attached to (wafio_geo_local4/6): the only private sources allow mode
-// admits for UDP and other protocols without a handshake. Subnets of other
-// interfaces (docker0, br-*, cni0, wg0, a second NIC) are never on-link for
-// packets XDP sees, so a source spoofed from them must not pass.
+// admits for UDP and other protocols without a handshake. The addresses of a
+// bond, bridge or VLAN above it count. Subnets of other interfaces (docker0,
+// br-*, cni0, wg0, a second NIC) are never on-link for packets XDP sees, so a
+// source spoofed from them must not pass.
 func attachedSubnets(ifName string) ([]netip.Prefix, error) {
-	return subnetsOf(ifName, func(name string) ([]net.Addr, error) {
-		ifc, err := net.InterfaceByName(name)
-		if err != nil {
-			return nil, err
-		}
-		return ifc.Addrs()
-	})
+	return subnetsOf(ifName, wafebpf.StackAddrs)
 }
 
 // attachedSubnetsOf binds attachedSubnets to the interface mgr's XDP
