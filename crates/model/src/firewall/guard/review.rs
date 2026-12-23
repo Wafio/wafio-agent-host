@@ -38,7 +38,7 @@ pub(super) fn review(state: &DesiredState, host: &HostFacts) -> Findings {
 struct Review<'a> {
     state: &'a DesiredState,
     host: &'a HostFacts,
-    /// Both allowlist keys of the state; a scoped entry without ports is ignored.
+    /// Both allowlist keys of the state, without the entries the agent does not write.
     allow: Vec<&'a AllowlistEntry>,
     block: Coverage,
     egress: Coverage,
@@ -53,6 +53,8 @@ impl<'a> Review<'a> {
             .iter()
             .flatten()
             .chain(scoped.filter(|entry| !entry.ports.is_empty()))
+            // Objects without port scopes get no entry with ports, so it cannot refuse the state either.
+            .filter(|entry| entry.ports.is_empty() || host.features.allowlist_ports)
             .collect();
         let coverage =
             |list: &Option<Vec<_>>| Coverage::of(list.as_deref().unwrap_or_default(), host.now);
@@ -408,7 +410,7 @@ fn country_list(codes: &[String]) -> String {
 
 impl HostFacts {
     pub(super) fn assumes_ssh_port(&self) -> bool {
-        !self.ssh_ports_known || self.ssh_ports.is_empty()
+        self.ssh_ports.is_empty()
     }
 
     fn guarded_ssh_ports(&self) -> &[u16] {

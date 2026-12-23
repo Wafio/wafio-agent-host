@@ -45,6 +45,84 @@ fn verdict(value: Value, host: &HostFacts) -> Result<Vec<&'static str>, &'static
     }
 }
 
+#[test]
+fn objects_without_port_scopes_leave_entries_with_ports_out_of_every_check() {
+    let mut old = host();
+    old.features.allowlist_ports = false;
+    let scoped = |ip: &str| json!({"ip": ip, "ports": [{"proto": "tcp", "from": 22}]});
+    for key in ["allowlist", "allowlist_scoped"] {
+        for ip in ["0.0.0.0/0", "nonsense"] {
+            let mut value = json!({});
+            value[key] = json!([scoped(ip)]);
+            assert_eq!(verdict(value.clone(), &old), Ok(vec![]), "{key} {ip}");
+            assert!(verdict(value, &host()).is_err(), "{key} {ip}");
+        }
+    }
+}
+
+/// The agent does not write it.
+#[test]
+fn a_scoped_key_entry_without_ports_is_no_way_in() {
+    let value = json!({
+        "config": {"global": {"enable_conntrack": true}},
+        "blocklist": [{"ip": "0.0.0.0/0"}],
+        "allowlist_scoped": [{"ip": "198.51.100.0/24"}],
+    });
+    assert_eq!(
+        verdict(value, &host()),
+        Err("WILDCARD_BLOCK_NEEDS_ALLOWLIST")
+    );
+}
+
+#[test]
+fn a_rule_that_expires_now_has_left_its_slot() {
+    let value = json!({
+        "config": {"global": {"enable_conntrack": true}},
+        "port_policy_config": {"enabled": true, "default_ingress": "deny"},
+        "port_policies": [
+            {"port": 22, "direction": "both", "action": "allow"},
+            {"port": 22, "proto": "tcp", "action": "drop", "expires_at": "2026-01-02T03:04:05Z"},
+        ],
+    });
+    assert_eq!(verdict(value, &sshd_on(&[22])), Ok(vec![]));
+}
+
+#[test]
+fn an_empty_list_of_ssh_ports_alone_says_that_22_is_assumed() {
+    let facts = HostFacts {
+        ssh_ports: vec![2222],
+        ssh_ports_known: false,
+        ..host()
+    };
+    let value = json!({
+        "config": {"global": {"enable_conntrack": true}},
+        "port_policy_config": {"enabled": true, "default_ingress": "deny"},
+    });
+    let refusals = check_lockout(&state(value), &facts).unwrap_err();
+    assert!(refusals[0].detail.contains("for 2222/tcp that"));
+    assert!(!refusals[0].detail.contains("assumed"));
+}
+
+#[test]
+fn the_geo_warning_names_five_countries_and_counts_the_rest() {
+    let value = json!({
+        "config": {"global": {"enable_conntrack": true, "enable_geoblock": true}},
+        "geo_mode": "allow", "geo_allowed": ["ID", "SG", "MY", "TH", "VN", "PH"], "geo_allow_acknowledged": true,
+    });
+    let warnings = check_lockout(&state(value), &host()).unwrap();
+    let active = warnings
+        .iter()
+        .find(|warning| warning.code == GuardCode::GeoAllowActive)
+        .unwrap();
+    assert!(
+        active
+            .detail
+            .contains("outside ID, SG, MY, TH, VN and 1 more (and"),
+        "{}",
+        active.detail
+    );
+}
+
 #[derive(Deserialize)]
 struct Golden {
     name: String,

@@ -2,6 +2,7 @@
 
 mod archive;
 mod http;
+mod proxy;
 mod replace;
 mod source;
 mod tar;
@@ -18,6 +19,7 @@ use thiserror::Error;
 
 use self::{
     http::{Client, Limits},
+    replace::Check,
     source::Database,
 };
 
@@ -83,6 +85,11 @@ pub struct Request {
     pub maxmind_url: String,
     /// The month of today; the one before it is tried next.
     pub today: Month,
+    /// The forward proxy of HTTPS downloads, `http://[user:password@]host:port` or `host:port`: `HTTPS_PROXY`, else
+    /// `https_proxy`.
+    pub proxy: Option<String>,
+    /// The hosts reached without it, comma-separated: `NO_PROXY`, else `no_proxy`.
+    pub no_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +123,9 @@ pub async fn run(request: &Request) -> Result<Report, FetchError> {
     let database = match request.profile {
         Profile::HostAgent => &Database::COUNTRY,
     };
-    let component = fetch(request, database, &Client::system(Limits::DEFAULT)).await?;
+    let client = Client::system(Limits::DEFAULT)
+        .proxied(request.proxy.as_deref(), request.no_proxy.as_deref());
+    let component = fetch(request, database, &client, country_database).await?;
     Ok(Report {
         components: vec![component],
     })
@@ -131,11 +140,17 @@ fn check_only(only: Option<&str>) -> Result<(), FetchError> {
         .map_or(Ok(()), |name| Err(FetchError::UnknownComponent(name)))
 }
 
+/// A damaged or wrong file of the provider would leave the next start without a database.
+fn country_database(path: &Path) -> Result<(), String> {
+    crate::db::verify(path).map_err(|error| error.to_string())
+}
+
 /// Downloads one database, or keeps the file that is already there.
 async fn fetch(
     request: &Request,
     database: &Database,
     client: &Client,
+    check: Check,
 ) -> Result<Component, FetchError> {
     let root = match request.dir.as_os_str().is_empty() {
         true => Path::new(DEFAULT_DIR),
@@ -159,7 +174,7 @@ async fn fetch(
             })?;
         let download = source::download(client, request, database).await?;
         let target = path.clone();
-        tokio::task::spawn_blocking(move || replace::replace(&target, &download))
+        tokio::task::spawn_blocking(move || replace::replace(&target, &download, check))
             .await
             .map_err(|error| FetchError::Write {
                 path: path.clone(),

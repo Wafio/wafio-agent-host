@@ -1,4 +1,8 @@
 mod golden;
+#[path = "../../tests/mmdb/mod.rs"]
+#[expect(dead_code, reason = "the lookup tests use the rest of the writer")]
+mod mmdb;
+mod proxy;
 mod server;
 
 use std::{
@@ -14,13 +18,16 @@ use rustls::{
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use tempfile::TempDir;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-use self::server::{Server, moved, ok, status};
+use self::{
+    mmdb::Mmdb,
+    server::{Server, moved, ok, status},
+};
 use super::{
     archive::{Download, UnpackError, unpack},
-    http::redirect_target,
+    http::{connect, redirect_target},
     replace::{replace, staged_name},
     source::{Database, fill},
     *,
@@ -30,6 +37,21 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(data).unwrap();
     encoder.finish().unwrap()
+}
+
+/// For the downloads whose bytes are no database.
+fn any_file(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// A country database as a provider would send it, unpacked.
+fn country_database() -> Vec<u8> {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("country.mmdb");
+    Mmdb::new("DBIP-Country-Lite", 6)
+        .country("1.2.0.0/16", "ID")
+        .write(&path);
+    fs::read(path).unwrap()
 }
 
 /// One entry of a plain tar stream: header, data and padding.
@@ -74,6 +96,8 @@ fn request(dir: &Path, server: &str) -> Request {
             year: 2026,
             month: 6,
         },
+        proxy: None,
+        no_proxy: None,
     }
 }
 
@@ -102,7 +126,8 @@ fn the_maxmind_address_names_the_edition_once() {
 #[tokio::test]
 async fn run_refuses_a_component_it_does_not_hold_before_any_download() {
     let dir = TempDir::new().unwrap();
-    let server = Server::start([("/dbip-country-2026-06.gz".into(), ok(gzip(b"new")))]).await;
+    let database = country_database();
+    let server = Server::start([("/dbip-country-2026-06.gz".into(), ok(gzip(&database)))]).await;
     let mut request = request(dir.path(), &server.url());
     for (only, unknown) in [("crs", "crs"), ("geoip-country, Malware ", "malware")] {
         request.only = Some(only.into());
@@ -117,7 +142,7 @@ async fn run_refuses_a_component_it_does_not_hold_before_any_download() {
     let expected = Component {
         name: "geoip/country.mmdb",
         path: path.clone(),
-        written_bytes: 3,
+        written_bytes: database.len() as u64,
     };
     assert_eq!(report.components, [expected]);
     // The service reads the file, so it gets the mode of any new file, not the private one of a temporary file.
@@ -179,7 +204,7 @@ fn a_download_that_is_not_whole_leaves_the_file_in_use() {
         ),
     ];
     for (name, download) in &cases {
-        let result = replace(&path, download);
+        let result = replace(&path, download, any_file);
         assert!(
             matches!(result, Err(FetchError::Content(_))),
             "{name}: {result:?}"
@@ -202,7 +227,7 @@ fn only_a_regular_file_of_the_name_is_taken_and_never_where_its_name_points() {
         archive: gzip(&tar(&entries)).into(),
         member: "GeoLite2-Country.mmdb".into(),
     };
-    assert_eq!(replace(&path, &download).unwrap(), 4);
+    assert_eq!(replace(&path, &download, any_file).unwrap(), 4);
     assert_eq!(fs::read_to_string(&path).unwrap(), "data");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -211,24 +236,76 @@ fn only_a_regular_file_of_the_name_is_taken_and_never_where_its_name_points() {
 fn a_directory_that_cannot_hold_the_file_is_a_write_error() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("missing/country.mmdb");
-    let result = replace(&path, &Download::Gzip(gzip(b"new").into()));
+    let result = replace(&path, &Download::Gzip(gzip(b"new").into()), any_file);
     assert!(matches!(result, Err(FetchError::Write { .. })));
 }
 
 #[test]
-fn a_link_planted_at_the_temporary_name_is_not_written_through() {
+fn what_is_at_the_temporary_name_is_removed_and_never_written_through() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("country.mmdb");
-    fs::write(&path, "old").unwrap();
     let elsewhere = dir.path().join("elsewhere");
+    fs::write(&elsewhere, "kept").unwrap();
+    let download = Download::Gzip(gzip(b"new").into());
+
     symlink(&elsewhere, staged_name(&path)).unwrap();
-    let result = replace(&path, &Download::Gzip(gzip(b"new").into()));
-    assert!(
-        matches!(result, Err(FetchError::Write { .. })),
-        "{result:?}"
-    );
-    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
-    assert!(!elsewhere.exists());
+    assert_eq!(replace(&path, &download, any_file).unwrap(), 3);
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "kept");
+    assert!(!path.is_symlink());
+
+    // What a killed download leaves, under the process id this one has again.
+    fs::write(staged_name(&path), "half").unwrap();
+    assert_eq!(replace(&path, &download, any_file).unwrap(), 3);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_download_that_is_no_country_database_leaves_the_one_in_use() {
+    let dir = TempDir::new().unwrap();
+    let in_use = dir.path().join("geoip/country.mmdb");
+    fs::create_dir_all(dir.path().join("geoip")).unwrap();
+    fs::write(&in_use, "old").unwrap();
+
+    let written = |database: Mmdb| {
+        let path = dir.path().join("built");
+        database.write(&path);
+        fs::read(&path).unwrap()
+    };
+    let other_type = Mmdb::new("GeoLite2-ASN", 6).country("1.2.0.0/16", "ID");
+    let damaged = Mmdb::new("DBIP-Country-Lite", 6)
+        .country("1.2.0.0/16", "ID")
+        .cycle("128.0.0.0/1");
+    let bodies = [b"<html>".to_vec(), written(other_type), written(damaged)];
+    for body in bodies {
+        let server = Server::start([("/dbip-country-2026-06.gz".into(), ok(gzip(&body)))]).await;
+        let mut request = request(dir.path(), &server.url());
+        request.force = true;
+        let result = run(&request).await;
+        assert!(matches!(result, Err(FetchError::Content(_))), "{result:?}");
+        assert_eq!(
+            files(dir.path()),
+            BTreeMap::from([("geoip/country.mmdb".into(), "old".into())])
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_never_answers_leaves_the_next_one_its_turn() {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let full = socket.listen(0).unwrap();
+    let silent = full.local_addr().unwrap();
+    // Fills the queue: Linux then drops further connection requests without an answer.
+    let _queued = TcpStream::connect(silent).await.unwrap();
+    let wait = Duration::from_millis(200);
+    let alone = connect([silent].into_iter(), wait).await;
+    assert_eq!(alone.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next = listener.local_addr().unwrap();
+    let stream = connect([silent, next].into_iter(), wait).await.unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), next);
 }
 
 #[test]

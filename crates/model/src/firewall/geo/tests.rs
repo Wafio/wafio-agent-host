@@ -69,6 +69,13 @@ fn ranges_are_counted_after_merging_and_come_back_by_family() {
     assert_eq!((v4.len(), v6.len()), (1, 1));
 }
 
+#[test]
+fn the_ipv6_table_fills_on_its_own() {
+    let ranges = spread("2001:db8::/128", RANGES_PER_FAMILY as u32 + 1, 2);
+    let finding = geo_ranges_fit(ranges).unwrap_err();
+    assert_eq!(finding.code, GuardCode::GeoRangesExceedCapacity);
+}
+
 #[derive(Deserialize)]
 struct Table {
     name: String,
