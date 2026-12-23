@@ -151,6 +151,7 @@ func (m *Manager) AddPortPolicy(api PortPolicyAPI) error {
 		Proto:     protoStringToNum(api.Proto),
 		Direction: directionStringToNum(api.Direction),
 	}
+	api.TTLMs = min(api.TTLMs, maxTTLMs)
 	// Expiry exactly as the lockout guard reads it (PortPolicyDeadline):
 	// expires_at is honoured, not only ttl_ms, and a rule
 	// already past it empties its slot instead of being written permanent.

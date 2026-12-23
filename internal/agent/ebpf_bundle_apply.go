@@ -9,6 +9,9 @@ import (
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
+// rearmXDP is replaced in tests.
+var rearmXDP = (*wafebpf.Manager).RearmXDP
+
 // applyEBPFBundle is the single dispatcher for all BundleUpdate payloads
 // received by the eBPF/host agent. It routes to the appropriate handler
 // based on which top-level keys are present.
@@ -36,7 +39,11 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
-		if state, scopedSkipped, err = parseBundleState(raw); err != nil {
+		if state, scopedSkipped, err = parseBundleState(raw, !save); err != nil {
+			// A refused firewall part does not take the trace policies with it.
+			if hasPolicies {
+				err = errors.Join(err, applyTracePoliciesFromBundle(policies))
+			}
 			return err
 		}
 	}
@@ -63,6 +70,7 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 		if mgr := ebpfGRPCEBPFMgr; mgr != nil {
 			mgr.SetAllowlistScopedSkipped(scopedSkipped)
+			rearmXDP(mgr)
 		}
 		if save {
 			saveLastGoodFirewall(keys["ebpf_state"], generation)
@@ -124,8 +132,8 @@ func parseBundlePolicies(raw json.RawMessage) ([]wafebpf.EnforcementPolicy, erro
 
 // parseBundleState decodes and validates the ebpf_state section before
 // anything is applied. skipped counts the port-scoped allowlist entries this
-// agent leaves out.
-func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int, err error) {
+// agent leaves out. restoring: the section is the saved policy.
+func parseBundleState(raw json.RawMessage, restoring bool) (state *ebpfDesiredState, skipped int, err error) {
 	if string(raw) == "null" {
 		return nil, 0, fmt.Errorf("ebpf_state must be an object")
 	}
@@ -139,6 +147,7 @@ func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int
 	// the lockout check, so an entry this agent never enforces cannot
 	// count as an escape hatch.
 	skipped = mergeScopedAllowlist(state, allowlistPortsSupported())
+	state.saved = restoring
 	if err := validateEBPFState(state); err != nil {
 		return nil, 0, refuseApply(err)
 	}

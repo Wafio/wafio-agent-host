@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // Local-API firewall writes run the same lockout guard as the gRPC
@@ -52,11 +55,27 @@ type localFirewallChange struct {
 // live state fails closed: an unreadable state refuses the write rather than
 // skipping the check.
 func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) ([]FirewallWarning, error) {
+	in, env, err := liveSafetyInput(r, ch)
+	if err != nil {
+		return nil, err
+	}
+	warnings, err := ValidateHostFirewall(in, env.Exemptions)
+	if err != nil {
+		return judgeRefusedSSH(r, in, env.Exemptions, err)
+	}
+	return warnings, nil
+}
+
+// liveSafetyInput is what the lockout guard judges for the live state with ch
+// applied.
+func liveSafetyInput(r firewallStateReader, ch localFirewallChange) (FirewallSafetyInput, HostFirewallEnv, error) {
+	var none FirewallSafetyInput
+	var env HostFirewallEnv
 	policy := ch.policy
 	if policy == nil {
 		live, err := r.GetPortPolicyConfig()
 		if err != nil {
-			return nil, err
+			return none, env, err
 		}
 		policy = live
 	}
@@ -64,18 +83,18 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	if cfg == nil {
 		live, err := r.GetFullConfig()
 		if err != nil {
-			return nil, err
+			return none, env, err
 		}
 		cfg = live
 	}
 	rules, err := r.ListPortPolicies(localPortPolicyScan)
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	rules = applyPortPolicyChange(rules, ch.upserts, ch.remove)
 	allow, err := r.ListAllowlist(localAllowlistScan)
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	now := time.Now()
 	// The allowlist lists one entry per prefix, with its ports:
@@ -98,7 +117,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 		for _, e := range ch.allowAdd {
 			keys, err := IPListKeys(e.IP)
 			if err != nil {
-				return nil, err
+				return none, env, err
 			}
 			for _, k := range keys {
 				gone[k] = true
@@ -117,7 +136,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	}
 	block, egress, err := r.LiveBlocks()
 	if err != nil {
-		return nil, err
+		return none, env, err
 	}
 	for _, e := range ch.blockAdd {
 		block = append(block, BlocklistEntry{IP: e.IP, ExpiresAt: ttlExpiry(e.TTLMs, now)})
@@ -125,7 +144,7 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 	for _, e := range ch.egressAdd {
 		egress = append(egress, EgressBlocklistEntry{IP: e.IP, ExpiresAt: ttlExpiry(e.TTLMs, now)})
 	}
-	env := r.HostFirewallEnv()
+	env = r.HostFirewallEnv()
 	in := FirewallSafetyInput{
 		Config:               cfg,
 		PortPolicyConfig:     policy,
@@ -147,7 +166,108 @@ func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) 
 		in.GeoAllowed = geo.Countries
 		in.GeoAllowAcknowledged = true
 	}
-	return ValidateHostFirewall(in, env.Exemptions)
+	return in, env, nil
+}
+
+// AcceptRefusedSSH is the last word on a policy that the lockout guard refused
+// with refusal (judgeRefusedSSH).
+func (m *Manager) AcceptRefusedSSH(in FirewallSafetyInput, exemptions bool, refusal error) ([]FirewallWarning, error) {
+	return judgeRefusedSSH(m, in, exemptions, refusal)
+}
+
+// judgeRefusedSSH judges a policy the guard refused against the policy in
+// force: the guard is there so that a change takes no SSH access away. When
+// the policy in force opens none of in.SSHPorts, the change is accepted with a
+// warning, provided it keeps one of the other SSH ports that are open now.
+func judgeRefusedSSH(r firewallStateReader, in FirewallSafetyInput, exemptions bool, refusal error) ([]FirewallWarning, error) {
+	if !sshRefusal(refusal) {
+		return nil, refusal
+	}
+	inForce, env, err := liveSafetyInput(r, localFirewallChange{})
+	if err != nil {
+		return nil, refusal
+	}
+	guarded := guardedSSHPorts(in.SSHPorts)
+	if slices.ContainsFunc(guarded, func(p uint16) bool { return opensSSH(inForce, p) }) {
+		return nil, refusal
+	}
+	in.SSHPorts = nil
+	for _, p := range env.NamedSSHPorts {
+		if opensSSH(inForce, p) {
+			in.SSHPorts = append(in.SSHPorts, p)
+		}
+	}
+	if len(in.SSHPorts) == 0 {
+		// No SSH access to lose: any port the policy opens satisfies the
+		// guard, and the rest of the policy is still checked.
+		for _, rule := range in.PortPolicies {
+			if rule.Action == "allow" {
+				in.SSHPorts = append(in.SSHPorts, rule.Port)
+			}
+		}
+	}
+	warnings, err := ValidateHostFirewall(in, exemptions)
+	if err != nil {
+		return nil, refusal
+	}
+	code, _ := FirewallErrorCode(refusal)
+	ports := make([]string, len(guarded))
+	for i, p := range guarded {
+		ports[i] = fmt.Sprintf("%d/tcp", p)
+	}
+	return append(warnings, FirewallWarning{Code: code, Message: fmt.Sprintf(
+		"the policy does not open %s, where SSH listens, and the policy in force does not either, so it is applied; allow that port in the policy",
+		strings.Join(ports, " or "))}), nil
+}
+
+func sshRefusal(err error) bool {
+	return errors.Is(err, hostpolicy.ErrIngressDenyNeedsAllow) || errors.Is(err, hostpolicy.ErrWildcardBlockNeedsAllowlist)
+}
+
+func guardedSSHPorts(detected []uint16) []uint16 {
+	if len(detected) == 0 {
+		return []uint16{hostpolicy.DefaultSSHPort}
+	}
+	return detected
+}
+
+// opensSSH reports whether the policy in force keeps port reachable as the
+// guard judges it.
+func opensSSH(inForce FirewallSafetyInput, port uint16) bool {
+	inForce.SSHPorts = []uint16{port}
+	_, err := hostpolicy.ValidateFirewallSafety(inForce)
+	return !sshRefusal(err)
+}
+
+// ReportedSSHPorts is ssh_ports of the host info, which the lockout guard of
+// the control plane reads.
+func (m *Manager) ReportedSSHPorts() []uint16 { return reportedSSHPorts(m) }
+
+// reportedSSHPorts returns the guarded ports. When the policy in force opens
+// none of them, the other SSH ports it does open are added, so that the
+// control plane does not refuse an edit that this agent accepts.
+func reportedSSHPorts(r firewallStateReader) []uint16 {
+	env := r.HostFirewallEnv()
+	others := slices.DeleteFunc(slices.Clone(env.NamedSSHPorts), func(p uint16) bool { return slices.Contains(env.SSHPorts, p) })
+	if len(others) == 0 {
+		return env.SSHPorts
+	}
+	inForce, _, err := liveSafetyInput(r, localFirewallChange{})
+	opens := func(p uint16) bool { return opensSSH(inForce, p) }
+	if err != nil || slices.ContainsFunc(guardedSSHPorts(env.SSHPorts), opens) {
+		return env.SSHPorts
+	}
+	ports := slices.Clone(guardedSSHPorts(env.SSHPorts))
+	for _, p := range others {
+		if opens(p) {
+			ports = append(ports, p)
+		}
+	}
+	if len(ports) == len(guardedSSHPorts(env.SSHPorts)) {
+		return env.SSHPorts
+	}
+	slices.Sort(ports)
+	return ports
 }
 
 // geoStateReader is the optional part of firewallStateReader that reports
@@ -156,11 +276,15 @@ type geoStateReader interface {
 	GeoState() GeoRangeState
 }
 
+// maxTTLMs bounds a ttl_ms: far past any real deadline, and small enough that
+// neither a wall-clock nor a kernel-clock deadline wraps.
+const maxTTLMs = int64(100 * 365 * 24 * time.Hour / time.Millisecond)
+
 func ttlExpiry(ttlMs int64, now time.Time) *time.Time {
 	if ttlMs <= 0 {
 		return nil
 	}
-	exp := now.Add(time.Duration(ttlMs) * time.Millisecond)
+	exp := now.Add(time.Duration(min(ttlMs, maxTTLMs)) * time.Millisecond)
 	return &exp
 }
 

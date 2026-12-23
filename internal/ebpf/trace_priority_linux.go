@@ -72,9 +72,9 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 			return
 		}
 	}
-	want := make(map[uint64]struct{}, len(routes.OpenNames))
-	for name := range routes.OpenNames {
-		want[traceNameHash(name)] = struct{}{}
+	want := make(map[uint64]uint8, len(routes.OpenNames))
+	for name, paths := range routes.OpenNames {
+		want[traceNameHash(name)] = paths
 	}
 	for key := range tm.priorityNameKeys {
 		if _, keep := want[key]; !keep {
@@ -84,15 +84,15 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 			delete(tm.priorityNameKeys, key)
 		}
 	}
-	for key := range want {
-		if _, have := tm.priorityNameKeys[key]; have {
+	for key, paths := range want {
+		if have, ok := tm.priorityNameKeys[key]; ok && have == paths {
 			continue
 		}
-		if err := m.names.Update(key, uint8(1), ebpf.UpdateAny); err != nil {
+		if err := m.names.Update(key, paths, ebpf.UpdateAny); err != nil {
 			tm.log.Printf("kill-candidate routing: openat name: %v (map full: those opens use the shared ring below the policy severity)", err)
 			continue
 		}
-		tm.priorityNameKeys[key] = struct{}{}
+		tm.priorityNameKeys[key] = paths
 	}
 	var ctl [8]byte
 	binary.LittleEndian.PutUint32(ctl[0:4], 1) // attached: the agent reads the ring

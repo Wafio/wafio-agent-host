@@ -487,7 +487,7 @@ struct {
 } trace_shed_stats SEC(".maps");
 
 /* Final path components of the filename terms of Kill policies on openat
- * (hashed, see trace_final_name_hash); value unused. */
+ * (hashed, see trace_final_name_hash); value 1 or TRACE_NAME_RELATIVE. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key,   __u64);
@@ -811,7 +811,9 @@ static __always_inline int trace_open_name_candidate(const struct wafio_event *e
         h = TRACE_FNV64_OFFSET;
         nonempty = 0;
     }
-    return nonempty && bpf_map_lookup_elem(&trace_priority_names, &h) != 0;
+    __u8 *listed = nonempty ? bpf_map_lookup_elem(&trace_priority_names, &h) : 0;
+    /* An absolute open that stays off this ring keeps its result. */
+    return listed && !(*listed == TRACE_NAME_RELATIVE && evt->filename[0] == '/');
 }
 
 /* Shed exemption of an openat, asked only when the event would be shed (so a

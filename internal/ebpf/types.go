@@ -54,6 +54,7 @@ func (k IPKey) IsWildcard() bool { return k.Family == 0xFD || k.Family == 0xFE }
 // HostFirewallEnv is what the lockout guard needs from the running host.
 type HostFirewallEnv struct {
 	SSHPorts         []uint16 // detected SSH listeners; empty = 22 assumed
+	NamedSSHPorts    []uint16 // every port a process named sshd or dropbear listens on
 	ControlPlanePort uint16   // port of the configured control plane; 0 = 9090
 	Exemptions       bool     // attached objects carry the reply and control-plane exemptions
 	// ControlPlaneUnpinned: a control plane is configured but the dataplane

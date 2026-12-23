@@ -597,10 +597,20 @@ func currentGeoEnricher() *GeoIPEnricher {
 func collectHostInfo(kind string) agentcore.HostInfo {
 	info := agentcore.CollectHostInfo(kind, AgentVersion)
 	if kind == "ebpf" {
-		info.SSHPorts = wafebpf.DetectSSHDPorts()
+		info.SSHPorts = reportedSSHPorts()
 		info.FirewallFeatures = firewallFeatures()
 	}
 	return info
+}
+
+func reportedSSHPorts() []uint16 {
+	ebpfGRPCMu.Lock()
+	mgr := ebpfGRPCEBPFMgr
+	ebpfGRPCMu.Unlock()
+	if mgr == nil {
+		return wafebpf.DetectSSHDPorts()
+	}
+	return mgr.ReportedSSHPorts()
 }
 
 // firewallFeatures lists the optional firewall capabilities this host agent

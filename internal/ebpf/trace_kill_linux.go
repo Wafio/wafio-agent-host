@@ -89,9 +89,40 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 // userspaceKill terminates the process behind a userspace-matched Kill
 // decision and records the outcome in the enforcement log. Order:
 // protection guards → verified pidfd kill → deferred kernel request.
+//
+// It runs in a ring reader. The walk of the configured paths and the checks of
+// a process that names a protected binary read files, so they run beside the
+// reader (boundedChecks); such a kill that outlasts the wait is "requested" in
+// the event and gets its outcome in the log when the checks answer.
 func (tm *TraceManager) userspaceKill(evt *TraceEvent, policyID uint32) {
-	tm.protected.refreshExeLeads("/proc")
-	if reason := tm.protected.protectedPIDReason("/proc", evt.PID, os.Getpid(), evt.Comm); reason != "" {
+	proc := tm.proc()
+	// Without an answer in time, the leads of the last refresh stand.
+	tm.checks.run(0, func() { tm.protected.refreshExeLeads(proc) })
+	reason, verify := tm.protected.protectedByLinks(proc, evt.PID, os.Getpid(), evt.Comm)
+	if !verify {
+		tm.deliverKill(evt, policyID, reason)
+		return
+	}
+	target := *evt
+	switch tm.checks.run(evt.PID, func() {
+		tm.deliverKill(&target, policyID, tm.protected.protectedPIDReason(proc, target.PID, os.Getpid(), target.Comm))
+	}) {
+	case checkDone:
+		evt.SignalOutcome = target.SignalOutcome
+	case checkPending:
+		evt.SignalOutcome = "requested"
+		tm.log.Printf("userspace kill pid=%d policy=%d waits for the protection check", evt.PID, policyID)
+	case checkRefused:
+		err := errors.New("not killed: earlier protection checks have not answered")
+		evt.SignalOutcome = "failed"
+		tm.log.Printf("userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
+		tm.policyEngine.RecordSignalOutcome(policyID, *evt, err)
+	}
+}
+
+// deliverKill kills the process of evt unless reason says it is protected.
+func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason string) {
+	if reason != "" {
 		err := fmt.Errorf("refusing to kill protected process: %s", reason)
 		evt.SignalOutcome = "failed"
 		tm.log.Printf("userspace kill pid=%d policy=%d refused: %v", evt.PID, policyID, err)
@@ -193,6 +224,9 @@ func bootTicksNow() (uint64, error) {
 // with a protected name in a watched directory starts one.
 const protectedChangeGap = time.Second
 
+// protectedTickEvery is how often the protected set is rescanned.
+var protectedTickEvery = 5 * time.Second
+
 // protectedRefreshLoop mirrors the protected set into trace_protected_tgids
 // so the kernel kill paths (enforce_check, check_deferred_signal) skip those
 // processes too. The kernel also inserts children forked by a
@@ -207,7 +241,7 @@ const protectedChangeGap = time.Second
 // or were moved, are watched again before each refresh.
 func (tm *TraceManager) protectedRefreshLoop(done <-chan struct{}) {
 	defer tm.wg.Done()
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(protectedTickEvery)
 	defer ticker.Stop()
 	var watch *imageWatch
 	var changed <-chan struct{}
@@ -305,7 +339,7 @@ func (tm *TraceManager) syncProtectedTGIDs() (int, error) {
 			tm.protectedOverflowLogged = true
 			tm.log.Printf("protected-process set has %d entries, kernel map holds %d; extra entries rely on the userspace guard", len(tgids), maxProtectedTGIDs)
 		}
-		tgids = tgids[:maxProtectedTGIDs]
+		tgids = keepImportant(tgids, maxProtectedTGIDs)
 	}
 	want := make(map[uint32]uint64, len(tgids))
 	scanned := make(map[uint32]protectedTGID, len(tgids))

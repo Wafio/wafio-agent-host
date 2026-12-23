@@ -75,7 +75,7 @@ func (tm *TraceManager) correlate(evt *TraceEvent) {
 			// A protected process is never killed, so its steps are never
 			// denied either (the kernel exempts it only while the protected
 			// set holds it).
-			if a.Key.TGID != 0 && tm.protected.protectedPIDReason(tm.proc(), evt.PID, os.Getpid(), evt.Comm) != "" {
+			if a.Key.TGID != 0 && !tm.unprotected(evt) {
 				return
 			}
 			// The window runs from the event, not from when the agent read it.
@@ -102,4 +102,18 @@ func (tm *TraceManager) correlate(evt *TraceEvent) {
 			return denied
 		},
 	})
+}
+
+// unprotected reports whether the process of evt is known not to be protected.
+// A check that does not answer in time counts as protected: nothing is armed,
+// and the chain still kills when it completes.
+func (tm *TraceManager) unprotected(evt *TraceEvent) bool {
+	proc, pid, comm := tm.proc(), evt.PID, evt.Comm
+	reason, verify := tm.protected.protectedByLinks(proc, pid, os.Getpid(), comm)
+	if !verify {
+		return reason == ""
+	}
+	var checked string
+	done := tm.checks.run(pid, func() { checked = tm.protected.protectedPIDReason(proc, pid, os.Getpid(), comm) })
+	return done == checkDone && checked == ""
 }

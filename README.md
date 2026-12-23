@@ -126,6 +126,27 @@ before 5.11 charge BPF maps to the memlock limit). `CAP_KILL` is for enforcement
 across users. `CAP_SYS_PTRACE` lets the agent read `/proc/<pid>/exe` of root
 daemons to protect them; without it only PID 1 and the agent are protected.
 
+### SSH ports in the lockout check
+
+The agent refuses a firewall state that drops ingress by default without a
+permanent ALLOW rule for SSH, and one SSH port must be allowed. A listener is an
+SSH one when an `sshd` or `dropbear` process holds it, or when systemd holds it
+for socket activation, on 22 or on a port that an `ssh*.socket` unit names. The
+ports of sockets that root owns count. When root owns none, those of other users
+count, beyond loopback when there is one. With no SSH listener at all, the port
+is 22. While only a systemd socket listens and no SSH daemon of root holds a
+port, 22 counts as well, with the warning `SSH_PORT_ASSUMED`.
+
+At start the agent restores the saved policy. If this check refuses it, but it
+allows a port that an `sshd` or `dropbear` process listens on (22 when none
+does), it is restored all the same and the log says which port to allow.
+
+A change to a running firewall is refused only when it takes SSH access away.
+When the policy in force does not open the required port either, the change is
+applied and the log names the port, as long as it keeps an SSH port that is open
+now. In that state the agent also reports the open SSH ports to the control
+plane, so that the policy can still be edited there.
+
 ### Kill with BPF-LSM
 
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
@@ -187,6 +208,31 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   `lsm_denied_killed` (operations denied because SIGKILL was already pending).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
+
+### Matches for full coverage
+
+A policy matches `match_filename` against the path the event carries. The agent
+can also read an event in other ways, for a policy that chooses full coverage.
+No control plane sends that choice yet, so a policy matches as it did before and
+records nothing for these:
+
+- the new name of a rename;
+- a path whose directory is not known: a relative path of a process that has
+  exited, a chown by relative name, or a path below `/proc/self/cwd` or
+  `/proc/self/fd`;
+- the file name of a path written with `..`, which may step back over a symlink
+  (the path cleaned as text is matched as any other);
+- a path below `/proc/self/root`, read without that prefix;
+- a relative exec path, joined to the directory of the process when the file
+  there is the program that runs. Otherwise (a script, or a process that has
+  exited or moved) only its file name is known, so `./payload` run from any
+  directory can match a policy that names `/usr/bin/payload`;
+- a path or address the kernel could not read from the process.
+
+With full coverage a match found only this way records an alert, also for a Kill
+policy, which does not kill on it. A relative exec path stays as the process
+wrote it in the event, which also carries the directory of the process, read
+after the exec. Kill policies and correlation chains see the path as written.
 
 ### Correlation chains that kill
 
@@ -267,6 +313,13 @@ file is one that only root can write and sits on the filesystem of the directory
 its path names; for a path that is not bound to a unit the process must also be
 in the host mount namespace. `systemd-executor` is the helper
 systemd 255 and later run between PID 1 and each service.
+
+The checks of a process whose executable names a protected binary read its
+files, which can wait on the process or on a file system. They do not hold up the
+event reader: when they take longer than 50 ms, the event says the kill is
+`requested` and the outcome follows in the enforcement log. While two checks of
+one process, or 64 in all, are waiting, a further kill of theirs is not sent and
+is logged as failed.
 
 A protected process also gets `exe_verified` on its own trace events, so the
 control plane can tell the WAF agent reading its TLS key, or the nginx master
@@ -417,6 +470,10 @@ there, fix its directory and restart the process. `unit_check=unavailable` means
 namespace of its own and finds no readable `system.slice` under PID 1's root: the
 WAF agent and systemd-networkd are then not protected, and a warning names them.
 
+When more processes qualify than the kernel map holds (1,024), the processes
+matched by name come first and the configured executables share the rest, the
+oldest process of each first.
+
 Read that line first. It names the kernel map (`map=trace_protected_tgids`), says
 how many entries the agent wrote at start (`protected_tgids=`) against how many
 processes matched (`matched_processes=`), and shows `kernel_missing=` when fewer
@@ -442,7 +499,10 @@ is the `array`.
 Trace events the agent sends wait in a send queue of 32,768 events. When the
 control plane takes events more slowly than the host produces them, a full queue
 drops the oldest event of the most droppable class first: noise, then watched,
-then significant. The trace status counts the drops by class (`queue_dropped_*`).
+then significant. Within significant, HIGH and alerted events go after the
+others, and kills and kill outcomes last. The trace status
+counts the drops by class (`queue_dropped_*`).
+
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.
 
@@ -515,6 +575,11 @@ An event queued undecided keeps its strings, and a file event with a long workin
 directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. The
 slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
+
+The enforcement log is bounded too: when it is full it gives up its oldest least
+severe entry, so kills stay longest, then HIGH and CRITICAL events. Clearing it
+through the local API empties what the API shows. Entries not yet sent are still
+sent, unless the log fills up: it gives up cleared entries first.
 
 ### Memory use and map sizes
 

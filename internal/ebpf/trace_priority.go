@@ -66,7 +66,7 @@ func killCandidateRoutes(policies map[uint32]*EnforcementPolicy) map[uint32]uint
 // components it must not shed for ring headroom (shedKeepNames).
 type killRoutes struct {
 	Types     map[uint32]uint32
-	OpenNames map[string]struct{}
+	OpenNames map[string]uint8
 	KeepNames map[string]uint8
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
 	LSM lsmTables
@@ -81,11 +81,13 @@ type killRoutes struct {
 // type already) with a match_filename, the last component of each term is
 // listed. The kernel routes an openat whose final component is listed, or,
 // opened for writing, any of whose components is (a directory term:
-// /etc/sudoers.d/, /proc/, raised by the agent only for a write).
-func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]struct{} {
-	names := make(map[string]struct{})
+// /etc/sudoers.d/, /proc/, raised by the agent only for a write). A policy
+// with no match_filename gets the names of the files the agent raises to its
+// severity (raisedOpenNames). The value says which paths the name routes.
+func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
+	names := make(map[string]uint8)
 	for _, p := range policies {
-		if !p.Enabled || ParseActionName(p.Action) != ActionKill || p.MatchFilename == "" ||
+		if !p.Enabled || ParseActionName(p.Action) != ActionKill ||
 			strings.TrimSpace(p.MatchDestIP) != "" || ParseSeverityName(p.MinSeverity) == SevInfo {
 			continue
 		}
@@ -94,13 +96,44 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]s
 		}) {
 			continue
 		}
+		if p.MatchFilename == "" {
+			for name, paths := range raisedOpenNames(ParseSeverityName(p.MinSeverity)) {
+				if names[name] != traceNameAny {
+					names[name] = paths
+				}
+			}
+			continue
+		}
 		for _, term := range strings.Split(p.MatchFilename, ",") {
 			if name := finalPathComponent(term); name != "" {
-				names[name] = struct{}{}
+				names[name] = traceNameAny
 			}
 		}
 	}
 	return names
+}
+
+// The values of trace_priority_names: the name routes any path, or a relative
+// one only (TRACE_NAME_RELATIVE).
+const (
+	traceNameAny      uint8 = 1
+	traceNameRelative uint8 = 2
+)
+
+// raisedOpenNames lists the files that sensitiveOpenSeverity and
+// relativeSensitiveSeverity can raise to minSev or above and that are worth
+// routing by name. Directory names (etc, proc, sys) are left out: the kernel
+// routes every write below a listed component, and a routed open loses its
+// result. passwd and sudoers are left out too, for every read of them.
+// gshadow and master.passwd are raised for a relative path only.
+func raisedOpenNames(minSev uint32) map[string]uint8 {
+	switch {
+	case minSev > SevHigh:
+		return nil
+	case minSev > SevMedium:
+		return map[string]uint8{"shadow": traceNameAny}
+	}
+	return map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameRelative, "master.passwd": traceNameRelative}
 }
 
 // finalPathComponent returns the lowercased last component of a filename
@@ -300,11 +333,11 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 		}) {
 			continue
 		}
-		for _, term := range strings.Split(p.MatchFilename, ",") {
+		for _, term := range matchTerms(p.MatchFilename) {
 			// A term that does not narrow (e.g. "/usr/", "lib", "/tmp/")
 			// would exempt nearly every path from shedding and fill the
 			// push queue's watched class.
-			if !filenameTermNarrows(strings.TrimSpace(term)) {
+			if !filenameTermNarrows(term) {
 				continue
 			}
 			name := finalPathComponent(term)
@@ -312,7 +345,7 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 				continue
 			}
 			flag := traceKeepName
-			if strings.HasSuffix(strings.TrimSpace(term), "/") {
+			if strings.HasSuffix(term, "/") {
 				flag = traceKeepDir
 			}
 			names[name] |= flag

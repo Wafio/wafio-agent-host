@@ -32,6 +32,8 @@ type ebpfDesiredState struct {
 	PortPolicyConfig     *wafebpf.PortPolicyConfigAPI   `json:"port_policy_config,omitempty"`
 	EgressBlocklist      []wafebpf.EgressBlocklistEntry `json:"egress_blocklist"`
 	TraceConfig          *wafebpf.TraceConfigAPI        `json:"trace_config,omitempty"`
+	// saved: this is the saved policy, being restored (restoreDespite).
+	saved bool
 }
 
 // firewallEnv is what the lockout guard needs from the running host.
@@ -46,14 +48,23 @@ type firewallEnv struct {
 	geoAllow bool
 	// allowlistPorts: the attached XDP object matches allowlist port scopes.
 	allowlistPorts bool
+	// acceptRefused judges a refused policy against the one in force; nil
+	// without a firewall.
+	acceptRefused func(wafebpf.FirewallSafetyInput, bool, error) ([]wafebpf.FirewallWarning, error)
 }
+
+// The SSH ports of the running host; replaced in tests.
+var (
+	detectSSHPorts = wafebpf.DetectSSHDPorts
+	namedSSHPorts  = wafebpf.NamedSSHPorts
+)
 
 func currentFirewallEnv() firewallEnv {
 	ebpfGRPCMu.Lock()
 	cfg := ebpfGRPCCfg
 	mgr := ebpfGRPCEBPFMgr
 	ebpfGRPCMu.Unlock()
-	env := firewallEnv{sshPorts: wafebpf.DetectSSHDPorts()}
+	env := firewallEnv{sshPorts: detectSSHPorts()}
 	if cfg != nil {
 		if _, port, err := agentcore.SplitControlPlaneAddr(cfg.serverAddr); err == nil {
 			env.controlPlanePort = port
@@ -63,6 +74,7 @@ func currentFirewallEnv() firewallEnv {
 		env.exemptions = mgr.HostFirewallEnv().Exemptions
 		env.geoAllow = mgr.GeoAllowSupported()
 		env.allowlistPorts = mgr.AllowlistPortsSupported()
+		env.acceptRefused = mgr.AcceptRefusedSSH
 	}
 	env.controlPlaneUnpinned = cfg != nil && pinnedCPEndpoints.Load() == nil
 	return env
@@ -138,6 +150,13 @@ func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.Fire
 	// Same guard as the control plane and the local API; objects
 	// without the exemptions refuse states that need them.
 	warnings, err := wafebpf.ValidateHostFirewall(in, env.exemptions)
+	switch {
+	case err == nil:
+	case s.saved:
+		warnings, err = restoreDespite(in, env.exemptions, err)
+	case env.acceptRefused != nil:
+		warnings, err = env.acceptRefused(in, env.exemptions, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +164,24 @@ func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.Fire
 		return nil, err
 	}
 	return warnings, nil
+}
+
+// restoreDespite is the check of a saved policy that was refused with refusal.
+// The policy was in force, so it is restored all the same when it keeps open a
+// port that a process named sshd or dropbear listens on (22 when none does):
+// the check of the SSH port must not leave the host without a firewall.
+func restoreDespite(in wafebpf.FirewallSafetyInput, exemptions bool, refusal error) ([]wafebpf.FirewallWarning, error) {
+	code, _ := wafebpf.FirewallErrorCode(refusal)
+	if code != "SSH_ALLOW_REQUIRED" && code != "WILDCARD_BLOCK_NEEDS_ALLOWLIST" {
+		return nil, refusal
+	}
+	in.SSHPorts = namedSSHPorts()
+	warnings, err := wafebpf.ValidateHostFirewall(in, exemptions)
+	if err != nil {
+		return nil, refusal
+	}
+	// The apply logs it: the parse runs the same check and drops the warnings.
+	return append(warnings, wafebpf.FirewallWarning{Code: code, Message: "the saved firewall policy is restored, though it does not open the port SSH is found on now; allow that port in the policy: " + refusal.Error()}), nil
 }
 
 // normalizeEBPFState rewrites values an older control plane may still
