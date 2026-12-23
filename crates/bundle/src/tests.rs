@@ -1,5 +1,6 @@
 mod apply;
 mod fake;
+mod locations;
 mod record;
 mod restore;
 mod rollback;
@@ -14,6 +15,7 @@ fn paths(dir: &Path) -> LastGoodPaths {
     LastGoodPaths {
         state: dir.join("first/last-good.json"),
         fallback: Some(dir.join("second/last-good.json")),
+        shared: Some(dir.join("shared/last-good.json")),
     }
 }
 

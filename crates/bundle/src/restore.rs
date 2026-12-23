@@ -6,7 +6,7 @@ use tracing::{info, warn};
 use wafio_host_model::{Refusal, firewall::ApplyReport};
 
 use crate::{
-    Bundles, PolicyOrigin, PolicySource, RestoreOutcome,
+    Bundles, LastGoodError, PolicyOrigin, PolicySource, RestoreOutcome,
     bundles::State,
     record::{MAX_ENDPOINTS, Record},
     relax::relax_for_dns,
@@ -17,15 +17,17 @@ impl Bundles {
     /// Pins the control plane first: the saved endpoints, then those of `control_plane` that are not among them.
     pub fn restore_last_good(&self, control_plane: &[SocketAddr]) -> RestoreOutcome {
         let mut state = self.lock();
-        let (record, path) = match self.inner.last_good.load() {
-            Ok(Some(found)) => found,
-            Ok(None) => return RestoreOutcome::Nothing,
-            Err(errors) => {
-                let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
-                let reason = errors.join("\n");
-                warn!("[ebpf-grpc] last good firewall policy unreadable: {reason}");
-                return RestoreOutcome::Failed(reason);
-            }
+        let (found, errors) = self.inner.last_good.load();
+        let reason = joined(&errors);
+        if !errors.is_empty() {
+            warn!("[ebpf-grpc] last good firewall policy refused or unreadable: {reason}");
+        }
+        let Some((record, path)) = found else {
+            return if errors.is_empty() {
+                RestoreOutcome::Nothing
+            } else {
+                RestoreOutcome::Failed(reason)
+            };
         };
         // The resolver's answer has proved nothing yet, so it never takes the place of the saved endpoints.
         let known = record.endpoints();
@@ -61,17 +63,15 @@ impl Bundles {
 
     pub(crate) fn reapply(&self, state: &mut State) {
         state.relaxed = false;
-        let record = match self.inner.last_good.load() {
-            Ok(Some((record, _))) => record,
-            Ok(None) => return,
-            Err(errors) => {
+        let (found, errors) = self.inner.last_good.load();
+        let Some((record, _)) = found else {
+            if !errors.is_empty() {
                 // Still relaxed: the next pin reads the record again.
                 state.relaxed = true;
-                let reason: Vec<String> = errors.iter().map(ToString::to_string).collect();
-                let reason = reason.join("\n");
+                let reason = joined(&errors);
                 warn!("[ebpf-grpc] saved firewall policy not re-applied after pinning: {reason}");
-                return;
             }
+            return;
         };
         if let Err(refusal) = self.apply_saved(record.state.get()) {
             // Still relaxed: the next pin tries again.
@@ -90,6 +90,11 @@ impl Bundles {
         let desired = sections::parse_state(text)?;
         self.inner.targets.apply(Some(&desired), None)
     }
+}
+
+fn joined(errors: &[LastGoodError]) -> String {
+    let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    errors.join("\n")
 }
 
 fn saved_source(record: &Record, dns_relaxed: bool) -> PolicySource {

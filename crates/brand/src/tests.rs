@@ -20,6 +20,10 @@ fn derived_names_follow_the_prefixes_and_directories() {
     );
     assert_eq!(
         FIREWALL_STATE_FALLBACK_FILE,
+        "/run/wafio-host-agent/firewall-last-good.json"
+    );
+    assert_eq!(
+        FIREWALL_STATE_SHARED_FILE,
         format!("{RUN_DIR}/host-agent-firewall-last-good.json")
     );
     assert_eq!(SECURITY_DATA_DIR, format!("{CONFIG_DIR}/security-data"));

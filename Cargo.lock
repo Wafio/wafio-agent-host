@@ -1833,6 +1833,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "wafio-host-golden",
  "wafio-host-model",
 ]

@@ -6,12 +6,13 @@ use std::{
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use rustix::{
     fs::{Mode, OFlags},
     io::Errno,
-    process::geteuid,
+    process::{getegid, geteuid},
 };
 use thiserror::Error;
 use tracing::warn;
@@ -22,16 +23,20 @@ use crate::record::Record;
 pub(crate) const MAX_RECORD: u64 = 64 << 20;
 const TEMPORARY: &str = ".firewall-last-good.tmp";
 
-/// The newer record of the two wins at a restore.
+/// The newer record of `state` and `fallback` wins at a restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastGoodPaths {
     pub state: PathBuf,
     /// Survives a restart of the agent, not of the host. Used when `state` cannot be written.
     pub fallback: Option<PathBuf>,
+    /// In a directory that other units use: read and written only while neither directory above exists.
+    pub shared: Option<PathBuf>,
 }
 
 pub struct LastGood {
     paths: LastGoodPaths,
+    /// The last write did not reach `state`, and that was logged.
+    failing: AtomicBool,
 }
 
 #[derive(Debug, Error)]
@@ -44,40 +49,54 @@ pub enum LastGoodError {
 
 impl LastGood {
     pub fn new(paths: LastGoodPaths) -> Self {
-        Self { paths }
+        Self {
+            paths,
+            failing: AtomicBool::new(false),
+        }
     }
 
-    fn locations(&self) -> impl Iterator<Item = &Path> {
+    fn own(&self) -> impl Iterator<Item = &Path> {
         std::iter::once(self.paths.state.as_path()).chain(self.paths.fallback.as_deref())
     }
 
-    /// The newest usable record. A location that cannot be used is skipped, and reported only when no other one can.
-    pub(crate) fn load(&self) -> Result<Option<(Record, PathBuf)>, Vec<LastGoodError>> {
-        let mut best: Option<(Record, PathBuf)> = None;
-        let mut errors = Vec::new();
-        for path in self.locations() {
-            match read(path) {
-                Ok(Some(record)) => {
-                    let newer = best
-                        .as_ref()
-                        .is_none_or(|(kept, _)| record.newer_than(kept));
-                    if newer {
-                        best = Some((record, path.to_owned()));
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => errors.push(error),
-            }
-        }
-        if best.is_none() && !errors.is_empty() {
-            return Err(errors);
-        }
-        Ok(best)
+    /// The shared location, on a unit that gives the agent none of its own directories.
+    fn shared(&self) -> Option<&Path> {
+        let absent = |path: &Path| {
+            let found = fs::metadata(directory_of(path));
+            found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        self.paths
+            .shared
+            .as_deref()
+            .filter(|_| self.own().all(absent))
     }
 
-    /// Writes to `prefer`, or else to the first location that takes it. A failure is only logged: the state is in
-    /// force either way.
-    pub(crate) fn save(&self, record: &Record, prefer: Option<&Path>) {
+    /// The newest usable record, and why any location was skipped.
+    pub(crate) fn load(&self) -> (Option<(Record, PathBuf)>, Vec<LastGoodError>) {
+        let mut best: Option<(Record, PathBuf)> = None;
+        let mut errors = Vec::new();
+        let mut consider = |path: &Path| match read(path) {
+            Ok(Some(record)) => {
+                let newer = best
+                    .as_ref()
+                    .is_none_or(|(kept, _)| record.newer_than(kept));
+                if newer {
+                    best = Some((record, path.to_owned()));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => errors.push(error),
+        };
+        self.own().for_each(&mut consider);
+        if let Some(path) = self.shared() {
+            consider(path);
+        }
+        (best, errors)
+    }
+
+    /// Writes to the first location that takes it. A failure is only logged, when it starts: the state is in force
+    /// either way.
+    pub(crate) fn save(&self, record: &Record) {
         let data = match record.encode() {
             Ok(data) => data,
             Err(error) => {
@@ -86,23 +105,35 @@ impl LastGood {
             }
         };
         let mut errors = Vec::new();
-        for path in prefer.into_iter().chain(self.locations()) {
+        for (index, path) in self.own().chain(self.shared()).enumerate() {
             match replace_file(path, |file| file.write_all(&data)) {
-                Ok(()) => return,
+                Ok(()) => {
+                    if index == 0 {
+                        self.failing.store(false, Ordering::Relaxed);
+                    } else if !self.failing.swap(true, Ordering::Relaxed) {
+                        let (path, errors) = (path.display(), errors.join("\n"));
+                        warn!(
+                            "[ebpf-grpc] last good firewall policy saved to {path} only: {errors}"
+                        );
+                    }
+                    return;
+                }
                 Err(source) => errors.push(io_error(path, source).to_string()),
             }
         }
-        let errors = errors.join("\n");
-        warn!("[ebpf-grpc] last good firewall policy not saved: {errors}");
+        if !self.failing.swap(true, Ordering::Relaxed) {
+            let errors = errors.join("\n");
+            warn!("[ebpf-grpc] last good firewall policy not saved: {errors}");
+        }
     }
 
     /// Rewrites the saved record when `verified` differs from its endpoints.
     pub(crate) fn update_endpoints(&self, verified: &[SocketAddr]) {
-        let Ok(Some((mut record, path))) = self.load() else {
+        let (Some((mut record, _)), _) = self.load() else {
             return;
         };
         if record.set_endpoints(verified) {
-            self.save(&record, Some(&path));
+            self.save(&record);
         }
     }
 }
@@ -118,12 +149,12 @@ fn read(path: &Path) -> Result<Option<Record>, LastGoodError> {
     };
     let metadata = file.metadata().map_err(|error| io_error(path, error))?;
     let directory = private_directory(directory_of(path)).map_err(|error| io_error(path, error))?;
-    // The agent writes this to the kernel as root: nobody else may have been able to write it.
-    let own = metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o022 == 0;
+    // The agent writes this to the kernel as root: nobody else may have been able to read or write it.
+    let own = metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o077 == 0;
     if !metadata.is_file() || !own || !directory {
         return Err(invalid(
             path,
-            "not trusted: it must be a file of the agent's user, and neither it nor its directory writable by others",
+            "not trusted: it must be a file private to the agent, in a directory nobody else can write to",
         ));
     }
     if metadata.len() > MAX_RECORD {
@@ -190,11 +221,13 @@ fn directory_of(path: &Path) -> &Path {
     }
 }
 
-/// Whether only root or the agent's user can put a file into `directory`.
+/// Whether only root, the agent's user and the agent's own group can put a file into `directory`.
 fn private_directory(directory: &Path) -> io::Result<bool> {
     let metadata = fs::metadata(directory)?;
     let owner = metadata.uid() == 0 || metadata.uid() == geteuid().as_raw();
-    Ok(owner && metadata.mode() & 0o022 == 0)
+    let mode = metadata.mode();
+    let group = mode & 0o020 == 0 || metadata.gid() == getegid().as_raw();
+    Ok(owner && group && mode & 0o002 == 0)
 }
 
 fn io_error(path: &Path, source: io::Error) -> LastGoodError {

@@ -41,7 +41,9 @@ names! { $
     HOST_AGENT_TOKEN_FILE host_agent_token_file "/run/wafio/host-agent.token";
     FIREWALL_STATE_FILE firewall_state_file "/var/lib/wafio-host-agent/firewall-last-good.json";
     /// Used when the state directory cannot be written; gone after a reboot.
-    FIREWALL_STATE_FALLBACK_FILE firewall_state_fallback_file "/run/wafio/host-agent-firewall-last-good.json";
+    FIREWALL_STATE_FALLBACK_FILE firewall_state_fallback_file "/run/wafio-host-agent/firewall-last-good.json";
+    /// Where units without a directory of their own keep the record; `RUN_DIR` is used by other units too.
+    FIREWALL_STATE_SHARED_FILE firewall_state_shared_file "/run/wafio/host-agent-firewall-last-good.json";
     SECURITY_DATA_DIR security_data_dir "/etc/wafio/security-data";
     BPF_PIN_DIR bpf_pin_dir "/sys/fs/bpf/wafio";
     LSM_GRUB_DROP_IN lsm_grub_drop_in "/etc/default/grub.d/99-wafio-bpf-lsm.cfg";
