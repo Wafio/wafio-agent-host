@@ -1,6 +1,7 @@
 //! The HTTP API on the loopback address, for tools on the host.
 //!
-//! Every route but `/healthz` needs the token of this run, which only root and one group can read.
+//! Every route but `/healthz` needs the token of this run, which only root and one group can read. A second token
+//! opens the jail push and nothing else.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]

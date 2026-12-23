@@ -229,7 +229,10 @@ async fn the_next_line_carries_the_number_of_refusals() {
     note();
     let lines = log.lines("local API: refused");
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].ends_with(": missing or invalid token"), "{lines:?}");
+    assert!(
+        lines[0].ends_with(": missing or invalid token"),
+        "{lines:?}"
+    );
     assert!(
         lines[1].ends_with("token (5000 refusals since the last line)"),
         "{lines:?}"
@@ -325,13 +328,13 @@ async fn a_client_that_takes_nothing_is_dropped() {
     let mut stuck = socket.connect(server.addr).await.expect("a connection");
     let path = "/api/ebpf/trace/events?limit=512";
     let asked = request("GET", path, Some(BEARER), None);
-    stuck
-        .write_all(asked.as_bytes())
-        .await
-        .expect("a request");
+    stuck.write_all(asked.as_bytes()).await.expect("a request");
     tokio::time::sleep(Duration::from_secs(90)).await;
     let taken = closed(&mut stuck).await.len();
-    assert!(taken < 16 << 20, "the whole answer of {taken} bytes was kept");
+    assert!(
+        taken < 16 << 20,
+        "the whole answer of {taken} bytes was kept"
+    );
 }
 
 #[tokio::test(start_paused = true)]

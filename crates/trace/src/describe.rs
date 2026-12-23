@@ -20,7 +20,9 @@ pub(crate) fn describe(event: &TraceEvent) -> Cow<'static, str> {
     let e = event;
     let (file, args, detail, flags) = (&e.filename, &e.args, e.detail, e.flags);
     let text = match e.kind {
-        EventKind::EXECVE | EventKind::EXECVEAT if args.is_empty() => exact(format_args!("Executed: {file}")),
+        EventKind::EXECVE | EventKind::EXECVEAT if args.is_empty() => {
+            exact(format_args!("Executed: {file}"))
+        }
         EventKind::EXECVE | EventKind::EXECVEAT => exact(format_args!("Executed: {file} {args}")),
         EventKind::OPENAT => open(e),
         EventKind::CONNECT => match e.address.filter(|_| e.port > 0) {
@@ -40,12 +42,15 @@ pub(crate) fn describe(event: &TraceEvent) -> Cow<'static, str> {
         EventKind::CHOWN => exact(format_args!("Changed owner of {file} to uid={detail}")),
         EventKind::SETUID => exact(format_args!("setuid({detail}) requested")),
         EventKind::SETGID => exact(format_args!("setgid({detail}) requested")),
-        EventKind::PTRACE => exact(format_args!("ptrace({}) on PID {flags}", ptrace_request(detail))),
+        EventKind::PTRACE => exact(format_args!(
+            "ptrace({}) on PID {flags}",
+            ptrace_request(detail)
+        )),
         EventKind::MOUNT => exact(format_args!("Mounted {file} on {args}")),
         EventKind::UMOUNT => exact(format_args!("Unmounted {file}")),
-        EventKind::FINIT_MODULE | EventKind::INIT_MODULE => {
-            exact(format_args!("Kernel module loaded (fd={detail}, params={args})"))
-        }
+        EventKind::FINIT_MODULE | EventKind::INIT_MODULE => exact(format_args!(
+            "Kernel module loaded (fd={detail}, params={args})"
+        )),
         EventKind::MPROTECT => mprotect(flags),
         EventKind::BIND => match e.address.filter(|_| e.port > 0) {
             Some(address) => exact(format_args!("Bound to {address}:{}", e.port)),
@@ -53,7 +58,10 @@ pub(crate) fn describe(event: &TraceEvent) -> Cow<'static, str> {
         },
         EventKind::SOCKET => socket(e.address_family, detail, flags),
         EventKind::LISTEN => exact(format_args!("Listening on fd {detail} (backlog={flags})")),
-        EventKind::DUP3 => exact(format_args!("Duplicated fd {detail} \u{2192} {}", dup_target(flags))),
+        EventKind::DUP3 => exact(format_args!(
+            "Duplicated fd {detail} \u{2192} {}",
+            dup_target(flags)
+        )),
         EventKind::PIPE2 => return "Pipe created".into(),
         EventKind::PRCTL => exact(format_args!("prctl({})", prctl_option(detail))),
         EventKind::MEMFD_CREATE => exact(format_args!("memfd_create({file}) requested")),
@@ -99,7 +107,9 @@ fn mprotect(protection: u32) -> String {
             "mprotect({permissions}) \u{2014} W^X violation (JIT runtimes do this; shellcode indicator otherwise)"
         ))
     } else {
-        exact(format_args!("mprotect({permissions}) \u{2014} memory made executable"))
+        exact(format_args!(
+            "mprotect({permissions}) \u{2014} memory made executable"
+        ))
     }
 }
 
@@ -124,7 +134,9 @@ fn socket(family: u16, detail: u32, protocol: u32) -> String {
     } else {
         ""
     };
-    exact(format_args!("Socket creation requested ({domain}, {name}{esp})"))
+    exact(format_args!(
+        "Socket creation requested ({domain}, {name}{esp})"
+    ))
 }
 
 fn dup_target(descriptor: u32) -> Cow<'static, str> {

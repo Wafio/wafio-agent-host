@@ -132,7 +132,9 @@ impl Decoder {
         let mut rest = &mut buffer[..];
         let written = rest.write_fmt(parts);
         let free = rest.len();
-        let fitted = written.ok().and_then(|()| buffer.get(..buffer.len() - free));
+        let fitted = written
+            .ok()
+            .and_then(|()| buffer.get(..buffer.len() - free));
         match fitted.and_then(|id| str::from_utf8(id).ok()) {
             Some(id) => id.into(),
             None => parts.to_string().into(),

@@ -22,9 +22,8 @@ impl Refusals {
         let Some(refused) = self.count() else {
             return;
         };
-        let line = format!(
-            "local API: refused {method} {path:?} from {peer}: missing or invalid token"
-        );
+        let line =
+            format!("local API: refused {method} {path:?} from {peer}: missing or invalid token");
         match refused {
             1 => tracing::warn!("{line}"),
             refused => tracing::warn!("{line} ({refused} refusals since the last line)"),
