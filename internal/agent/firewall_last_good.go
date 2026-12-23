@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -103,10 +104,17 @@ func endpointStrings(eps []netip.AddrPort) []string {
 	return out
 }
 
+// savedMu serialises the writers of the record: a push, and the control-plane
+// lookup that writes new endpoints into what it read. Without it the lookup
+// could write an older policy over the one just pushed.
+var savedMu sync.Mutex
+
 // saveLastGoodFirewall stores the ebpf_state section of a bundle that was
 // applied successfully, with its generation and the pinned control-plane
 // endpoints (0600, atomic rename).
 func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
+	savedMu.Lock()
+	defer savedMu.Unlock()
 	rec := savedFirewall{Version: 1, Generation: generation, SavedAt: time.Now().UTC(), State: raw}
 	rec.ControlPlane = endpointStrings(cpEndpointsToSave())
 	writeSavedFirewall(&rec)
@@ -116,7 +124,8 @@ func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
 // logged when it starts, not on every save.
 var saveFailing atomic.Bool
 
-// writeSavedFirewall writes rec to the first location that accepts it.
+// writeSavedFirewall writes rec to the first location that accepts it. The
+// caller holds savedMu.
 func writeSavedFirewall(rec *savedFirewall) {
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -147,6 +156,8 @@ func writeSavedFirewall(rec *savedFirewall) {
 
 // updateSavedControlPlane records new endpoints in the saved record.
 func updateSavedControlPlane(eps []netip.AddrPort) {
+	savedMu.Lock()
+	defer savedMu.Unlock()
 	rec, _, _ := loadLastGoodFirewall()
 	if rec == nil {
 		return
@@ -261,6 +272,9 @@ var restoredRelaxed atomic.Bool
 // policy is back, and a resolver may take seconds to give up.
 const restoreLookupWait = 250 * time.Millisecond
 
+// seedEndpoints is replaced in tests.
+var seedEndpoints = seedControlPlaneEndpoints
+
 // restoreLastGoodFirewall re-applies the stored state through the normal
 // bundle path (lockout guard, snapshot and rollback), without re-saving.
 // Called once at start, before the control-plane stream. The control-plane
@@ -297,7 +311,7 @@ func restoreFirewall(lookUp func() []netip.AddrPort, apply func(json.RawMessage,
 		log.Printf("[ebpf-grpc] control-plane lookup not answered in %s: restoring the saved policy beside it", restoreLookupWait)
 	}
 	if len(pinned) == 0 {
-		pinned = seedControlPlaneEndpoints(rec.endpoints())
+		pinned = seedEndpoints(rec.endpoints())
 	}
 	state := rec.State
 	relaxed := false
