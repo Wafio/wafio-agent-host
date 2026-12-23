@@ -147,6 +147,11 @@ the primary interface:
 - `TestVMScenarioLastGoodEgressListAtFloorScale`: 100000 egress entries apply at the
   smallest scale.
 
+One scenario in `firewall_protocols_linux_test.go` uses the pair too:
+
+- `TestVMScenarioForgedScanSparesPeer`: a port scan that carries the address of a peer
+  is counted and dropped, and the connection open with that peer keeps its data.
+
 ### Running them in QEMU
 
 The distribution kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the

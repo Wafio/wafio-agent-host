@@ -1453,6 +1453,10 @@ control_plane_peer(struct ip_key *peer, __be16 port, __u8 proto) {
  *  CHECK: PORT SCAN DETECTION
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* check_port_scan: over the limit, the ports the source reached within it stay
+ * open: a scan that forges the address of a client does not cut that client off
+ * the services it uses. New connections of that address to any other port drop
+ * until the window ends, since a SYN proves no address. */
 static __noinline int
 check_port_scan(struct ip_key *src_ip, __be16 dport, __u64 now_ns) {
     __u32 cfg_key = 0;
@@ -1491,21 +1495,21 @@ check_port_scan(struct ip_key *src_ip, __be16 dport, __u64 now_ns) {
         ps->drop_count = 0;
     }
     __u32 count = ps->unique_ports;
-    int seen = 0;
+    __u32 at = count; /* where the port stands in the list */
     for (__u32 i = 0; i < MAX_SCAN_PORTS; i++) {
         if (i >= count)
             break;
         if (ps->ports[i] == dport) {
-            seen = 1;
+            at = i;
             break;
         }
     }
-    if (!seen && count <= MAX_SCAN_PORTS) {
+    if (at == count && count <= MAX_SCAN_PORTS) {
         if (count < MAX_SCAN_PORTS)
             ps->ports[count] = dport;
         ps->unique_ports = count + 1;
     }
-    if (ps->unique_ports > threshold) {
+    if (at >= threshold) {
         ps->drop_count++;
         result = configured_action;
     }
@@ -1679,13 +1683,17 @@ xdp_l4_stage(struct xdp_md *ctx) {
         }
 
         /* Port scan detection.
+         * Only a segment without ACK and RST counts and can be dropped: a SYN,
+         * or a NULL, FIN or XMAS probe. Open connections and answers to this
+         * host always carry one of the two.
          * Ports carrying an explicit ingress ALLOW rule are exempt from the
          * unique-dst-port tally: an administrator legitimately touches SSH +
          * dashboard + app ports from one address, and counting those ports
          * flagged the operator instead of the attacker, with the port
          * policy allow rules never consulted because this check drops
          * first. Scanners hitting non-allowed ports still trip it. */
-        if (!port_policy_has_explicit_allow(bpf_ntohs(a->dport), IPPROTO_TCP, a->now_ns)) {
+        if ((a->tcp_flags & 0x14) == 0 &&
+            !port_policy_has_explicit_allow(bpf_ntohs(a->dport), IPPROTO_TCP, a->now_ns)) {
             action = check_port_scan(&a->src, a->dport, a->now_ns);
             if (action == ACTION_DROP) {
                 struct metrics_val *metrics = get_metrics();

@@ -80,8 +80,8 @@ struct {
 /* TCP flag anomaly detection config (key=0) */
 struct anomaly_config {
     __u32 detect_xmas;       /* detect XMAS scans (FIN+PSH+URG) */
-    __u32 detect_null;       /* detect NULL scans (no flags) */
-    __u32 detect_fin_only;   /* detect FIN-only scans */
+    __u32 detect_null;       /* detect NULL scans (no SYN, RST, ACK or FIN) */
+    __u32 detect_fin_only;   /* detect FIN scans (FIN without SYN, RST, ACK) */
     __u32 action;            /* ACTION_DROP or ACTION_LOG */
 };
 
@@ -225,12 +225,11 @@ check_tcp_anomaly(__u8 tcp_flags) {
     if (acfg->detect_xmas && (tcp_flags & 0x29) == 0x29)
         return acfg->action;
 
-    /* NULL scan: all flags = 0 */
-    if (acfg->detect_null && tcp_flags == 0)
-        return acfg->action;
-
-    /* FIN-only scan: only FIN set */
-    if (acfg->detect_fin_only && tcp_flags == 0x01)
+    /* Every real segment carries SYN, RST or ACK. One without them is a FIN
+     * scan with FIN and a NULL scan otherwise, whatever PSH, URG and the ECN
+     * bits say. */
+    if ((tcp_flags & 0x16) == 0 &&
+        ((tcp_flags & 0x01) ? acfg->detect_fin_only : acfg->detect_null))
         return acfg->action;
 
     return ACTION_ALLOW;

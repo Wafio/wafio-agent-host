@@ -70,6 +70,7 @@ func TestMapFloorLoad(t *testing.T) {
 			const spoofed = 150000
 			n := newLabNet(t)
 			serveLegit(t, net.JoinHostPort(n.hostAddr.String(), "8080"))
+			serveLegit(t, net.JoinHostPort(n.hostAddr.String(), "8081"))
 			sizes := ebpf.ComputeMapSizes(0.001, labCPUs(t))
 			m := startLabFirewall(t, n, sizes, "load")
 			cfg := enforcingConfig()
@@ -102,8 +103,9 @@ func TestMapFloorLoad(t *testing.T) {
 			}
 			floodEnd := time.Now()
 
-			// The abuser stays dropped.
-			n.send("probe %s %s", dst, n.peerAddr)
+			// The abuser stays dropped, on a port it has not reached: those it
+			// reached before the limit stay open.
+			n.send("probe %s %s", net.JoinHostPort(n.hostAddr.String(), "8081"), n.peerAddr)
 			if got := n.expect("probe", 10*time.Second); got != "fail" {
 				t.Errorf("probe from the abuser address after the flood: %s, want it dropped", got)
 			}

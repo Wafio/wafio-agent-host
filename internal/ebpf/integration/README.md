@@ -112,6 +112,9 @@ the agent's order: guard, config, rules replaced, deny switch last):
   its sessions are untouched; a broad Kill without `kill_acknowledged` is
   refused as saved and applied as alert.
 
+`firewall_protocols_linux_test.go` has one more, on the private veth pair of the map
+sizing scenarios (`docs/lab.md`): `TestVMScenarioForgedScanSparesPeer`.
+
 Manual run in a throwaway VM only (they change the firewall of the machine):
 build the test binary and the objects, start the peer on the host with
 `sudo env WAFIO_VM_PEER_SERVE=1 ./ebpf-vm-scenarios.test -test.run '^TestVMPeerServer$' -test.timeout=0`,
