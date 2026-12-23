@@ -18,7 +18,7 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint|kprobe)/([\w/]+)"\)\s*\nint (\w+)\(`)
+	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint|kprobe|kprobe\.multi)/?([\w/]*)"\)\s*\nint (\w+)\(`)
 	inSource := map[string]string{} // func → group/name
 	for _, m := range sec.FindAllStringSubmatch(string(source), -1) {
 		tp := m[2]
@@ -29,6 +29,8 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			continue // a twin (TestKprobeTwinsMatchObjectSource)
 		case m[1] == "kprobe":
 			tp = "kprobe/" + tp
+		case m[1] == "kprobe.multi":
+			tp = "instead"
 		}
 		inSource[m[3]] = tp
 	}
@@ -60,6 +62,12 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			t.Errorf("program %s listed twice", p.funcName)
 		}
 		seen[p.funcName] = true
+		if p.instead != "" {
+			if inSource[p.instead] != "instead" {
+				t.Errorf("probe %s: program %s is SEC %q", p.name, p.instead, inSource[p.instead])
+			}
+			seen[p.instead] = true
+		}
 		if p.mayBeAbsent && !p.optional {
 			t.Errorf("probe %s may be absent but its program is not optional", p.name)
 		}

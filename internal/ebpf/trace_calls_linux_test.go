@@ -3,6 +3,9 @@
 package ebpf
 
 import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,12 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 )
@@ -140,7 +145,6 @@ func TestKernelTraceCalls(t *testing.T) {
 	}
 	page := func(name, path string) uintptr { return untouchedPage(t, dir, name, path) }
 	siginfo := [128]byte{8: 0xff, 9: 0xff, 10: 0xff, 11: 0xff} // si_code SI_QUEUE
-	info := uintptr(unsafe.Pointer(&siginfo))
 	long, longer := "/tmp/"+strings.Repeat("a/", 150)+"end", "/tmp/"+strings.Repeat("a/", 400)+"end"
 	// A file too deep, and one with a name too long, for the recorded directory.
 	deep, name70 := filepath.Join(dir, strings.Repeat("d/", 20), "f"), filepath.Join(dir, strings.Repeat("n", 70))
@@ -170,7 +174,7 @@ func TestKernelTraceCalls(t *testing.T) {
 	for _, tc := range []tracedCall{
 		{name: "tgkill", do: sys(unix.SYS_TGKILL, pid, pid, cont), typ: TraceKill, call: 13},
 		{name: "tkill", do: sys(unix.SYS_TKILL, pid, cont), typ: TraceKill, call: 14},
-		{name: "rt_sigqueueinfo", do: sys(unix.SYS_RT_SIGQUEUEINFO, pid, cont, info), typ: TraceKill, call: 15},
+		{name: "rt_sigqueueinfo", do: func() { _, _, _ = unix.Syscall(unix.SYS_RT_SIGQUEUEINFO, pid, cont, uintptr(unsafe.Pointer(&siginfo))) }, typ: TraceKill, call: 15},
 		{name: "pidfd_send_signal", do: sys(unix.SYS_PIDFD_SEND_SIGNAL, uintptr(pidfd), cont), typ: TraceKill, call: 16},
 		{name: "pidfd_send_signal of signal 0", do: sys(unix.SYS_PIDFD_SEND_SIGNAL, uintptr(pidfd), 0), typ: TraceKill, call: 16, none: true},
 		{name: "tgkill of an own thread", do: func() { _ = unix.Tgkill(os.Getpid(), unix.Gettid(), unix.SIGCONT) }, typ: TraceKill, call: 13, none: true},
@@ -207,7 +211,9 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "sendmsg with an address", do: func() { _ = unix.Sendmsg(udp, []byte{1}, nil, to, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendmsg on a connected socket", do: func() { _ = unix.Sendmsg(connected, []byte{1}, nil, nil, 0) }, typ: TraceSendto, call: 17, none: true},
 		{name: "write on a connected socket", do: func() { _, _ = unix.Write(connected, []byte{1}) }, typ: TraceSendto, call: 17, none: true},
-		{name: "sendmmsg with an address in its second message", do: sys(unix.SYS_SENDMMSG, uintptr(connected), uintptr(unsafe.Pointer(&messages[0])), 2, 0), typ: TraceSendto, call: 17},
+		{name: "sendmmsg with an address in its second message", do: func() {
+			_, _, _ = unix.Syscall6(unix.SYS_SENDMMSG, uintptr(connected), uintptr(unsafe.Pointer(&messages[0])), 2, 0, 0, 0)
+		}, typ: TraceSendto, call: 17},
 		{name: "sendmsg over IPv6", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, to6, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendmsg to an IPv4 address on an IPv6 socket", do: func() { _ = unix.Sendmsg(udp6, []byte{1}, nil, mapped, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendmsg on a raw socket", do: func() { _ = unix.Sendmsg(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0) }, typ: TraceSendto, call: 17},
@@ -266,18 +272,185 @@ func TestKernelTraceCalls(t *testing.T) {
 	<-done
 }
 
+// The first 32-bit and the first x32 system call of a program are recorded: MEDIUM
+// for a 64-bit program, in either code segment, LOW for a 32-bit one.
+func TestKernelTraceForeignCalls(t *testing.T) {
+	coll, events := attachedTrace(t)
+	table, err := os.Open("/proc/kallsyms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = table.Close() }()
+	functions, err := kernelFunctions(table, append(ia32Syscalls(), "ia32_sys_call", "x32_sys_call"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range traceProbes {
+		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok && !p.mayBeAbsent &&
+			functions["__ia32_sys_"+call] == nil && functions["__ia32_compat_sys_"+call] == nil {
+			t.Errorf("%s has no 32-bit function", call)
+		}
+	}
+	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
+	int80 := func(number, first uint32) []byte {
+		code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
+		code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
+		return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
+	}
+	around := func(code []byte) func(uint32) []byte { // push rbx; code; pop rbx; ret
+		return func(uint32) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
+	}
+	const brk, none = 45, ^uint32(0)
+	for _, tc := range []struct {
+		name, dispatcher string
+		code             func(at uint32) []byte
+		number           uint32
+	}{
+		{"32-bit", "ia32_sys_call", around(int80(brk, 0)), brk},
+		{"32-bit finit_module", "ia32_sys_call", around(int80(350, none)), 350},
+		{"32-bit openat2", "ia32_sys_call", around(int80(437, none)), 437},
+		{"32-bit setuid16", "ia32_sys_call", around(int80(23, none)), 23},
+		{"32-bit from the 32-bit code segment", "ia32_sys_call", func(at uint32) []byte {
+			// mov [rip+end],rsp; push 0x23; push at+16; retfq
+			code := binary.LittleEndian.AppendUint32([]byte{0x48, 0x89, 0x25, 57, 0, 0, 0, 0x6a, 0x23, 0x68}, at+16)
+			code = append(append(code, 0x48, 0xcb), int80(brk, 0)...)
+			// jmp 0x33:next; next: mov rsp,[rip+end]; ret
+			next := uint32(len(code)) + 7
+			code = append(binary.LittleEndian.AppendUint32(append(code, 0xea), at+next), 0x33, 0)
+			return append(code, 0x48, 0x8b, 0x25, byte(64-next-7), 0, 0, 0, 0xc3)
+		}, brk},
+		// mov eax,110|x32; syscall; ret
+		{"x32", "x32_sys_call", func(uint32) []byte { return []byte{0xb8, 110, 0, 0, 0x40, 0x0f, 0x05, 0xc3} }, unix.SYS_GETPPID | 1<<30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if functions[tc.dispatcher] == nil {
+				t.Skipf("this kernel has no %s", tc.dispatcher)
+			}
+			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
+			code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pc := uintptr(unsafe.Pointer(&code[0]))
+			copy(code, tc.code(uint32(pc)))
+			fn := &pc
+			run := *(*func())(unsafe.Pointer(&fn))
+			drainEvents(events)
+			run()
+			run()
+			var got []*RawTraceEvent
+			for _, e := range processEvents(events, os.Getpid()) {
+				if e.EventType == TracePrctl && e.call() == traceCallABI32 {
+					got = append(got, e)
+				}
+			}
+			if tc.name == "x32" && len(got) == 0 {
+				t.Skip("this kernel has the x32 ABI switched off")
+			}
+			if len(got) != 1 || got[0].Flags != tc.number || got[0].Severity != SevMedium {
+				t.Fatalf("two calls left %d events: %+v", len(got), got)
+			}
+			t.Log(got[0].ToTraceEvent(0).Description)
+		})
+	}
+
+	t.Run("32-bit program", func(t *testing.T) {
+		if functions["ia32_sys_call"] == nil {
+			t.Skip("this kernel has no ia32_sys_call")
+		}
+		code := append(int80(brk, 0), int80(1, 0)...) // brk, exit
+		const at, headers = 0x08048000, 52 + 32
+		size := uint32(headers + len(code))
+		var file bytes.Buffer
+		if err := errors.Join(
+			binary.Write(&file, binary.LittleEndian, elf.Header32{
+				Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS32), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+				Type:  uint16(elf.ET_EXEC), Machine: uint16(elf.EM_386), Version: uint32(elf.EV_CURRENT),
+				Entry: at + headers, Phoff: 52, Ehsize: 52, Phentsize: 32, Phnum: 1,
+			}),
+			binary.Write(&file, binary.LittleEndian, elf.Prog32{
+				Type: uint32(elf.PT_LOAD), Vaddr: at, Paddr: at, Filesz: size, Memsz: size, Flags: uint32(elf.PF_R | elf.PF_X), Align: 4096,
+			}),
+			binary.Write(&file, binary.LittleEndian, code)); err != nil {
+			t.Fatal(err)
+		}
+		program := filepath.Join(t.TempDir(), "program")
+		if err := os.WriteFile(program, file.Bytes(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		drainEvents(events)
+		cmd := exec.Command(program)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		var got []*RawTraceEvent
+		for _, e := range processEvents(events, cmd.Process.Pid) {
+			if e.EventType == TracePrctl && e.call() == traceCallABI32 {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 || got[0].Flags != brk || got[0].Severity != SevLow {
+			t.Fatalf("a 32-bit program left %d events: %+v", len(got), got)
+		}
+	})
+}
+
 // A kernel function that is missing, and one the kernel has but refuses to probe,
 // are not the same.
 func TestKernelAttachFunction(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("attaching a kprobe needs root")
 	}
-	prog := traceObjectCollection(t).Programs["trace_inet_accept"]
-	if _, err := attachFunction(traceProbe{name: "wafio_no_such_function"}, prog); !errors.Is(err, os.ErrNotExist) {
+	progs := traceObjectCollection(t).Programs
+	if _, err := attachFunction(traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function"}, progs); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing function: %v", err)
 	}
-	if _, err := attachFunction(traceProbe{name: "do_syscall_64"}, prog); err == nil || errors.Is(err, os.ErrNotExist) {
+	refused := traceProbe{funcName: "trace_inet_accept", name: "do_syscall_64"}
+	if _, err := attachFunction(refused, progs); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused function: %v", err)
+	}
+	if err := features.HaveBPFLinkKprobeMulti(); err != nil {
+		t.Skipf("one link for many functions: %v", err)
+	}
+	refused.instead = "trace_ia32_sys_functions"
+	l, err := attachFunction(refused, progs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A name that a module has too leads to the function of the kernel itself by its
+// address, and one that is not alone there leads nowhere.
+func TestOffsetFromStart(t *testing.T) {
+	const table = `ffffffff81000000 T _stext
+ffffffff81043f60 t raw_sendmsg
+ffffffff8125fc29 t raw_sendmsg.cold
+ffffffff82000000 D raw_sendmsg
+ffffffffc0a01230 t raw_sendmsg	[can_raw]
+ffffffff81050000 T udp_sendmsg
+ffffffff81060000 t show
+ffffffff81070000 t show
+`
+	names := []string{"_stext", "raw_sendmsg", "udp_sendmsg", "show", "absent"}
+	found, err := kernelFunctions(strings.NewReader(table), names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found["absent"] != nil || len(found["udp_sendmsg"]) != 1 {
+		t.Errorf("found %v", found)
+	}
+	for _, name := range names {
+		offset, ok := offsetFromStart(found, name)
+		if want := name == "raw_sendmsg"; ok != want || (ok && offset != 0x43f60) {
+			t.Errorf("%s: offset %#x, %t", name, offset, ok)
+		}
+	}
+	hidden, err := kernelFunctions(strings.NewReader("0 T _stext\n0 t raw_sendmsg\n0 t raw_sendmsg [can_raw]\n"), names)
+	if _, ok := offsetFromStart(hidden, "raw_sendmsg"); ok || err != nil {
+		t.Errorf("an offset without addresses, %v", err)
 	}
 }
 

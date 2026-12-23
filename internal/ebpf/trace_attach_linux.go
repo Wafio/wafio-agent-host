@@ -5,48 +5,98 @@ package ebpf
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 )
 
-// attachProbe attaches the program of one probe of the table.
-func attachProbe(probe traceProbe, prog *ebpf.Program) (link.Link, error) {
+// attachProbe attaches one probe of the table with its program of progs.
+func attachProbe(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, error) {
 	switch {
 	case probe.raw:
-		return link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: prog})
+		return link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: progs[probe.funcName]})
 	case probe.kprobe:
-		return attachFunction(probe, prog)
+		return attachFunction(probe, progs)
 	}
-	return link.Tracepoint(probe.group, probe.name, prog, nil)
+	return link.Tracepoint(probe.group, probe.name, progs[probe.funcName], nil)
 }
 
-// attachFunction puts a kprobe on the function of the probe. The kernel answers EINVAL
-// to a refused probe, which the library reports as a missing function
-// (os.ErrNotExist), so the symbol table decides.
-func attachFunction(probe traceProbe, prog *ebpf.Program) (link.Link, error) {
-	l, err := link.Kprobe(probe.name, prog, nil)
-	if err == nil || !kernelHasFunction(probe.name) {
-		return l, err
+// attachFunction puts a kprobe on the function of the probe. When the kernel has that
+// function and refuses the name, which a module may have too, it goes on the address;
+// when it allows no probe there, probe.instead goes on ia32Syscalls. The kernel answers
+// EINVAL to a refused probe, which the library reports as a missing function
+// (os.ErrNotExist), so the symbol table decides. One that cannot be read hides nothing:
+// the error is then another one.
+func attachFunction(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, error) {
+	l, err := link.Kprobe(probe.name, progs[probe.funcName], nil)
+	if err == nil {
+		return l, nil
+	}
+	table, openErr := os.Open("/proc/kallsyms")
+	if openErr != nil {
+		return nil, fmt.Errorf("probe %s: %v (%v)", probe.name, err, openErr)
+	}
+	defer func() { _ = table.Close() }() // read only
+	twins := ia32Syscalls()
+	found, readErr := kernelFunctions(table, append(twins, probe.name, "_stext"))
+	if readErr != nil {
+		return nil, fmt.Errorf("probe %s: %v (%v)", probe.name, err, readErr)
+	}
+	if found[probe.name] == nil {
+		return nil, err
+	}
+	if offset, ok := offsetFromStart(found, probe.name); ok {
+		if l, err := link.Kprobe("_stext", progs[probe.funcName], &link.KprobeOptions{Offset: offset}); err == nil {
+			return l, nil
+		}
+	}
+	if prog := progs[probe.instead]; prog != nil {
+		twins = slices.DeleteFunc(twins, func(name string) bool { return found[name] == nil })
+		if l, err := link.KprobeMulti(prog, link.KprobeMultiOptions{Symbols: twins}); err == nil {
+			return l, nil
+		}
 	}
 	return nil, fmt.Errorf("the kernel has %s and refuses a probe on it: %v", probe.name, err)
 }
 
-// kernelHasFunction reports whether the symbol table has a function of this name.
-// A table that cannot be read hides nothing: the answer is yes.
-func kernelHasFunction(name string) bool {
-	f, err := os.Open("/proc/kallsyms")
-	if err != nil {
-		return true
+// kernelFunctions finds functions in a symbol table (/proc/kallsyms): the address of
+// each one by name, 0 for one of a module and when the kernel hides the addresses.
+func kernelFunctions(table io.Reader, names []string) (map[string][]uint64, error) {
+	found := make(map[string][]uint64, len(names))
+	for _, name := range names {
+		found[name] = nil
 	}
-	defer f.Close()
-	lines := bufio.NewScanner(f)
-	for lines.Scan() { // address type name [module]
-		if fields := strings.Fields(lines.Text()); len(fields) > 2 && fields[2] == name && strings.ContainsAny(fields[1], "tTwW") {
-			return true
+	lines := bufio.NewScanner(table)
+	for lines.Scan() {
+		fields := strings.Fields(lines.Text()) // address type name [module]
+		if len(fields) < 3 || !strings.ContainsAny(fields[1], "tTwW") {
+			continue
 		}
+		at, wanted := found[fields[2]]
+		if !wanted {
+			continue
+		}
+		var addr uint64
+		if len(fields) == 3 {
+			addr, _ = strconv.ParseUint(fields[0], 16, 64) // 0 when it is no number
+		}
+		found[fields[2]] = append(at, addr)
 	}
-	return lines.Err() != nil
+	return found, lines.Err()
+}
+
+// offsetFromStart is how far the function is from the start of the kernel's code, for a
+// name that modules have too. Not ok for one that is not alone outside modules.
+func offsetFromStart(found map[string][]uint64, name string) (offset uint64, ok bool) {
+	at := slices.DeleteFunc(slices.Clone(found[name]), func(addr uint64) bool { return addr == 0 })
+	start := found["_stext"]
+	if len(found[name]) < 2 || len(at) != 1 || len(start) != 1 || start[0] == 0 || at[0] < start[0] {
+		return 0, false
+	}
+	return at[0] - start[0], true
 }

@@ -458,6 +458,7 @@ for example `setuid(0) requested [setresuid]`:
 | `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
 | `connect` | a send with `MSG_FASTOPEN` | always |
 | `mount` | `move_mount` | always |
+| `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 Enforcement policies, whatever their action, and kill chains match the calls in the
 first column. The events of the second column are recorded and go to the detection

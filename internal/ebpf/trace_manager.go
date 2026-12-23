@@ -417,7 +417,7 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 			continue
 		}
 
-		tp, err := attachProbe(probe, prog)
+		tp, err := attachProbe(probe, coll.Programs)
 		if err != nil {
 			if probe.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
 				// A legacy syscall this architecture/kernel does not have

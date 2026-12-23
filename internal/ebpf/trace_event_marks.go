@@ -39,6 +39,7 @@ const (
 	traceCallLink    uint32 = 19
 	traceCallSymlink uint32 = 20
 	traceCallPidfd   uint32 = 16
+	traceCallABI32   uint32 = 22
 )
 
 // traceCallNames names the TRACE_CALL_* values.
@@ -47,7 +48,7 @@ var traceCallNames = map[uint32]string{
 	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
 	13: "tgkill", 14: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
-	21: "send with MSG_FASTOPEN",
+	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }
@@ -153,6 +154,12 @@ func joinRelative(dir, path string) string {
 func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 	switch call := r.call(); call {
 	case 0:
+	case traceCallABI32:
+		abi := "a 32-bit"
+		if r.Flags&0x40000000 != 0 {
+			abi = "an x32"
+		}
+		te.Description = fmt.Sprintf("Process made %s system call (number %d), the first since it started", abi, r.Flags&^0x40000000)
 	case traceCallLink:
 		te.Description = fmt.Sprintf("Linked: %s as %s", te.Filename, te.Args)
 	case traceCallSymlink:

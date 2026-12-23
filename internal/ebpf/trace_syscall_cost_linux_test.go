@@ -74,7 +74,7 @@ func attachTraceProbes(t *testing.T, coll *cebpf.Collection) {
 		if p.kprobeTwin && tracepointCopiesUser(p.group, p.name) {
 			l, err = link.Kprobe(syscallWrapperSymbol(runtime.GOARCH, p.syscall()), coll.Programs[p.kprobeFuncName()], nil)
 		} else {
-			l, err = attachProbe(p, coll.Programs[p.funcName])
+			l, err = attachProbe(p, coll.Programs)
 		}
 		if p.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
 			t.Logf("%s is not in this kernel", p.name)

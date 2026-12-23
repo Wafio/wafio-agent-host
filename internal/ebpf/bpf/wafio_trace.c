@@ -584,6 +584,14 @@ struct {
     __uint(max_entries, 1024);
 } trace_send_rates SEC(".maps");
 
+/* tgid -> start time and exec count of a process already reported for a 32-bit or x32 call. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key,   __u32);
+    __type(value, __u64);
+    __uint(max_entries, 4096);
+} trace_abi32_seen SEC(".maps");
+
 /* Plain loads and stores only. __sync_val_compare_and_swap and
  * __sync_lock_test_and_set compile to BPF cmpxchg/xchg at every -mcpu, which
  * the verifier accepts only from Linux 5.12; inlined into every program, they
@@ -1585,7 +1593,7 @@ static __always_inline void trace_open_flush(void)
  *  syscall's arch wrapper (__x64_sys_<name>), which reads the arguments from
  *  the user pt_regs and reaches the same body; every other kernel, or a
  *  failed kprobe attach, keeps the tracepoint. Both run after seccomp and see
- *  the same arguments; neither sees 32-bit compat syscalls.
+ *  the same arguments. trace_abi32 has the 32-bit and x32 calls.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* The tracepoint record's arguments, copied out of the context: a ctx pointer
@@ -3655,6 +3663,63 @@ int trace_sys_enter_dup2(struct syscall_enter_ctx *ctx)
         return 0;
     return trace_dup(ctx->args[0], ctx->args[1], TRACE_CALL_DUP2);
 }
+
+#if TRACE_KSYSCALL
+/* ── 32-bit and x32 system calls ───────────────────────────────────────────
+ * Each has a dispatcher of its own in the kernel, so a kprobe there costs a 64-bit
+ * call nothing. The first such call of a process is recorded, as a prctl event (it
+ * chose how it talks to the kernel): MEDIUM when the program is a 64-bit one, which
+ * has no ordinary reason to use them. */
+static __always_inline int trace_abi32(struct pt_regs *ctx)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    /* An exec counts as another process. */
+    __u64 program = BPF_CORE_READ(task, group_leader, start_boottime) + BPF_CORE_READ(task, self_exec_id);
+    __u32 tgid = bpf_get_current_pid_tgid() >> 32;
+    __u64 *seen = bpf_map_lookup_elem(&trace_abi32_seen, &tgid);
+    if (seen && *seen == program)
+        return 0;
+    bpf_map_update_elem(&trace_abi32_seen, &tgid, &program, BPF_ANY);
+
+    /* Of a 32-bit or x32 program the addresses end below 4 GiB. The code segment of
+     * the call does not tell: a 64-bit program can switch to the 32-bit one. */
+    __u32 sev = BPF_CORE_READ(task, mm, task_size) >> 32 ? SEV_MEDIUM : SEV_LOW;
+    if (!should_trace(TRACE_EVENT_PRCTL, sev))
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_PRCTL, sev);
+    if (!evt) return 0;
+
+    struct pt_regs *regs = (struct pt_regs *)ctx->di;
+    evt->flags = (__u32)BPF_CORE_READ(regs, orig_ax);
+    trace_mark_call(evt, TRACE_CALL_ABI32);
+
+    bump_stat(TRACE_EVENT_PRCTL);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
+SEC("kprobe/ia32_sys_call")
+int trace_ia32_sys_call(struct pt_regs *ctx)
+{
+    return trace_abi32(ctx);
+}
+
+/* The 32-bit functions of the traced calls (ia32Syscalls), for a kernel that allows no
+ * probe on the dispatcher. */
+SEC("kprobe.multi")
+int trace_ia32_sys_functions(struct pt_regs *ctx)
+{
+    return trace_abi32(ctx);
+}
+
+SEC("kprobe/x32_sys_call")
+int trace_x32_sys_call(struct pt_regs *ctx)
+{
+    return trace_abi32(ctx);
+}
+#endif
 
 /* ── pipe2(): pipe creation ──────────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_pipe2")

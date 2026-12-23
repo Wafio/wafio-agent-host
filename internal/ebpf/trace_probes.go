@@ -1,5 +1,7 @@
 package ebpf
 
+import "strings"
+
 // traceProbe maps a program of wafio_trace.o to its tracepoint. Portable (no
 // build tag) so TestTraceProbesMatchObjectSource can check it against the C
 // source on any host.
@@ -9,7 +11,10 @@ type traceProbe struct {
 	name     string // tracepoint name (e.g. "sys_enter_execve")
 	raw      bool   // use stable raw tracepoint args instead of formatted event record
 	kprobe   bool   // name is a kernel function, the program a kprobe on it
-	as       string // name in the status, when another program has the same tracepoint
+	// instead: the program for ia32Syscalls, on a kernel that has the function name
+	// but allows no probe on it.
+	instead string
+	as      string // name in the status, when another program has the same tracepoint
 	// optional: added after the objects were last verifier-checked on a real
 	// kernel (legacy file syscalls). A kernel that rejects it drops only this
 	// program (createDroppingOptional), not the whole trace object.
@@ -62,6 +67,9 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_rt_sigqueueinfo", group: "syscalls", name: "sys_enter_rt_sigqueueinfo", optional: true},
 	{funcName: "trace_sys_enter_rt_tgsigqueueinfo", group: "syscalls", name: "sys_enter_rt_tgsigqueueinfo", optional: true},
 	{funcName: "trace_sys_enter_pidfd_send_signal", group: "syscalls", name: "sys_enter_pidfd_send_signal", optional: true, mayBeAbsent: true},
+	// The dispatchers of the 32-bit and x32 calls.
+	{funcName: "trace_ia32_sys_call", group: "kprobe", name: "ia32_sys_call", kprobe: true, instead: "trace_ia32_sys_functions", optional: true, mayBeAbsent: true},
+	{funcName: "trace_x32_sys_call", group: "kprobe", name: "x32_sys_call", kprobe: true, optional: true, mayBeAbsent: true},
 
 	// File
 	{funcName: "trace_sys_enter_openat", group: "syscalls", name: "sys_enter_openat", kprobeTwin: true},
@@ -155,6 +163,22 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_pipe2", group: "syscalls", name: "sys_enter_pipe2"},
 }
 
+// ia32Syscalls are the kernel functions of the 32-bit system calls that have a probe
+// above for 64-bit programs, under every name they can have, and brk, the first call
+// of most programs. No 64-bit call passes them. A kernel has some of the names.
+func ia32Syscalls() []string {
+	names := []string{
+		"__ia32_sys_brk", "__ia32_sys_mmap_pgoff", "__ia32_compat_sys_ia32_mmap", "__ia32_sys_oldumount",
+		"__ia32_compat_sys_socketcall", "__ia32_compat_sys_sendmsg", "__ia32_compat_sys_sendmmsg",
+	}
+	for _, p := range traceProbes {
+		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok {
+			names = append(names, "__ia32_sys_"+call, "__ia32_compat_sys_"+call, "__ia32_sys_"+call+"16")
+		}
+	}
+	return names
+}
+
 // label names the probe in the status and in the list of attached probes.
 func (p traceProbe) label() string {
 	if p.as != "" {
@@ -170,6 +194,9 @@ func optionalTracePrograms() []string {
 	for _, p := range traceProbes {
 		if p.optional {
 			names = append(names, p.funcName)
+		}
+		if p.instead != "" {
+			names = append(names, p.instead)
 		}
 	}
 	return names
