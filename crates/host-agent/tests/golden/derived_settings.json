@@ -1,0 +1,255 @@
+[
+ {
+  "name": "geoip  0",
+  "input": {
+   "flag": "",
+   "env": {}
+  },
+  "expected": ""
+ },
+ {
+  "name": "geoip /flag.mmdb 1",
+  "input": {
+   "flag": "/flag.mmdb",
+   "env": {
+    "WAFIO_GEO_COUNTRY_DB_PATH": "/a"
+   }
+  },
+  "expected": "/flag.mmdb"
+ },
+ {
+  "name": "geoip  2",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_GEOIP_DB_PATH": "/b",
+    "WAFIO_GEO_COUNTRY_DB_PATH": " /a "
+   }
+  },
+  "expected": "/a"
+ },
+ {
+  "name": "geoip    3",
+  "input": {
+   "flag": "  ",
+   "env": {
+    "WAFIO_GEOIP_DB_PATH": "/b"
+   }
+  },
+  "expected": "/b"
+ },
+ {
+  "name": "geoip  4",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_GEOIP_DB_PATH": "/b",
+    "WAFIO_GEO_COUNTRY_DB_PATH": " "
+   }
+  },
+  "expected": "/b"
+ },
+ {
+  "name": "xdp-mode auto",
+  "input": {
+   "flag": "auto",
+   "env": null
+  },
+  "expected": "auto"
+ },
+ {
+  "name": "xdp-mode skb",
+  "input": {
+   "flag": "skb",
+   "env": null
+  },
+  "expected": "skb"
+ },
+ {
+  "name": "xdp-mode SKB",
+  "input": {
+   "flag": "SKB",
+   "env": null
+  },
+  "expected": "skb"
+ },
+ {
+  "name": "xdp-mode Driver",
+  "input": {
+   "flag": "Driver",
+   "env": null
+  },
+  "expected": "driver"
+ },
+ {
+  "name": "xdp-mode hw",
+  "input": {
+   "flag": "hw",
+   "env": null
+  },
+  "expected": "hw"
+ },
+ {
+  "name": "xdp-mode HW",
+  "input": {
+   "flag": "HW",
+   "env": null
+  },
+  "expected": "hw"
+ },
+ {
+  "name": "xdp-mode ",
+  "input": {
+   "flag": "",
+   "env": null
+  },
+  "expected": "auto"
+ },
+ {
+  "name": "xdp-mode  skb",
+  "input": {
+   "flag": " skb",
+   "env": null
+  },
+  "expected": "auto"
+ },
+ {
+  "name": "xdp-mode generic",
+  "input": {
+   "flag": "generic",
+   "env": null
+  },
+  "expected": "auto"
+ },
+ {
+  "name": "xdp-mode offload",
+  "input": {
+   "flag": "offload",
+   "env": null
+  },
+  "expected": "auto"
+ },
+ {
+  "name": "firewall state ",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_FIREWALL_STATE_FILE": ""
+   }
+  },
+  "expected": [
+   "/var/lib/wafio-host-agent/firewall-last-good.json",
+   "/run/wafio/host-agent-firewall-last-good.json"
+  ]
+ },
+ {
+  "name": "firewall state   ",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_FIREWALL_STATE_FILE": "  "
+   }
+  },
+  "expected": [
+   "/var/lib/wafio-host-agent/firewall-last-good.json",
+   "/run/wafio/host-agent-firewall-last-good.json"
+  ]
+ },
+ {
+  "name": "firewall state  /state.json ",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_FIREWALL_STATE_FILE": " /state.json "
+   }
+  },
+  "expected": [
+   "/state.json"
+  ]
+ },
+ {
+  "name": "container sockets 18",
+  "input": {
+   "flag": "",
+   "env": {
+    "XDG_RUNTIME_DIR": "/run/user/0"
+   }
+  },
+  "expected": [
+   "/var/run/docker.sock",
+   "/run/podman/podman.sock",
+   "/run/user/0/docker.sock"
+  ]
+ },
+ {
+  "name": "container sockets 19",
+  "input": {
+   "flag": "",
+   "env": {}
+  },
+  "expected": [
+   "/var/run/docker.sock",
+   "/run/podman/podman.sock",
+   "/docker.sock"
+  ],
+  "differs": {
+   "reason": "no rootless candidate without a runtime directory",
+   "expected": [
+    "/var/run/docker.sock",
+    "/run/podman/podman.sock"
+   ]
+  }
+ },
+ {
+  "name": "container sockets 20",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_CONTAINER_SOCKET": " /x.sock ",
+    "XDG_RUNTIME_DIR": "/run/user/0"
+   }
+  },
+  "expected": [
+   "/x.sock"
+  ]
+ },
+ {
+  "name": "container sockets 21",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_CONTAINER_SOCKET": " ",
+    "XDG_RUNTIME_DIR": "/r"
+   }
+  },
+  "expected": [
+   "/var/run/docker.sock",
+   "/run/podman/podman.sock",
+   "/r/docker.sock"
+  ]
+ },
+ {
+  "name": "gRPC without its files",
+  "input": {
+   "flag": "cp:9090",
+   "env": {
+    "WAFIO_AGENT_API_KEY": ""
+   }
+  },
+  "expected": [
+   "WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled"
+  ]
+ },
+ {
+  "name": "the retired API key",
+  "input": {
+   "flag": "",
+   "env": {
+    "WAFIO_AGENT_API_KEY": "k"
+   }
+  },
+  "expected": [
+   "WARNING: the agent API key (--agent-api-key, WAFIO_AGENT_API_KEY) is no longer used and is ignored; remove it"
+  ]
+ }
+]
