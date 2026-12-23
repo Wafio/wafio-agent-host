@@ -56,3 +56,19 @@ fn dates_cross_leap_days_and_years() {
     assert_eq!(at(1_735_689_600), "2025/01/01 00:00:00");
     assert_eq!(at(-1), "1969/12/31 23:59:59");
 }
+
+#[test]
+fn a_line_carries_the_mark_of_the_module_that_logs() {
+    let firewall = "wafio_host_firewall::handle";
+    assert_eq!(mark(firewall, "eBPF stopped"), "[ebpf] ");
+    assert_eq!(mark("wafio_host_bpf::trace_maps", "loaded"), "[trace] ");
+    assert_eq!(mark("wafio_host_bpf::loader::firewall", "armed"), "[ebpf] ");
+    assert_eq!(
+        mark("wafio_host_enforce::kill", "userspace kill"),
+        "[trace] "
+    );
+    assert_eq!(mark(firewall, "[ebpf-grpc] stream ended"), "");
+    // Operators find this one by its first words.
+    assert_eq!(mark("wafio_host_bpf::sizing", "eBPF map sizing:"), "");
+    assert_eq!(mark("wafio_host_agent::run", "agent http listening"), "");
+}

@@ -105,7 +105,7 @@ fn features_of_maps(maps: &FirewallMaps) -> FeatureSet {
 /// The switches and limits of a host without a policy. A failed write leaves the zero value, which passes everything.
 fn write_startup(maps: &mut FirewallMaps) {
     if let Err((part, error)) = config::write(maps, &FullConfig::startup()) {
-        tracing::warn!("write the startup {part}: {error}");
+        tracing::warn!("WARN: write the startup {part}: {error}");
     }
     let off = PortPolicyConfig {
         enabled: false,
@@ -113,7 +113,7 @@ fn write_startup(maps: &mut FirewallMaps) {
         default_egress: "allow".to_owned(),
     };
     if let Err(error) = port_rules::write_policy(maps, &off) {
-        tracing::warn!("write the startup port policy config: {error}");
+        tracing::warn!("WARN: write the startup port policy config: {error}");
     }
 }
 
@@ -130,7 +130,7 @@ fn bring_up(
             .read_events(events, Arc::clone(store))
             .map_err(StartError::Reader)?,
         Err(error) => {
-            tracing::warn!("no firewall events: {error}");
+            tracing::warn!("WARN: no firewall events: {error}");
             store.end(error);
         }
     }

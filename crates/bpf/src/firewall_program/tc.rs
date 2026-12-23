@@ -47,7 +47,7 @@ pub(super) fn attach(
             Ok(how) => *slot = how,
             Err(error) => {
                 if let Err(cleanup) = tc.detach() {
-                    tracing::warn!("legacy TC cleanup: {cleanup}");
+                    tracing::warn!("WARN: legacy TC cleanup: {cleanup}");
                 }
                 return Err(error);
             }
