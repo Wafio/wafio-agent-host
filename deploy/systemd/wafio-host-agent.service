@@ -70,9 +70,12 @@ LockPersonality=yes
 # Local API token, regenerated each start: /run/wafio/host-agent.token (0600).
 # Every call to 127.0.0.1:18089 except /healthz needs
 #   Authorization: Bearer $(sudo cat /run/wafio/host-agent.token)
-RuntimeDirectory=wafio
+# Other wafio units may use /run/wafio. /run/wafio-host-agent is this unit's
+# alone: the last good firewall policy goes there when /var/lib cannot be
+# written.
+RuntimeDirectory=wafio wafio-host-agent
 RuntimeDirectoryMode=0755
-# Keep /run/wafio across stops: other wafio units may keep files there.
+# Keep both across stops.
 RuntimeDirectoryPreserve=yes
 # Last good firewall policy, re-applied at start so a restart or a refused
 # bundle never leaves the host without its firewall:

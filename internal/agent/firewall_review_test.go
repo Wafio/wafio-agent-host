@@ -105,8 +105,8 @@ func TestLastGoodPrefersNewerRecord(t *testing.T) {
 	if err := os.WriteFile(defaultFirewallStateFiles[0], []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rec, path, err := loadLastGoodFirewall(); err != nil || path != defaultFirewallStateFiles[1] || rec == nil {
-		t.Fatalf("corrupt record must be skipped: %q %v", path, err)
+	if rec, path, err := loadLastGoodFirewall(); err == nil || path != defaultFirewallStateFiles[1] || rec == nil {
+		t.Fatalf("corrupt record must be skipped and reported: %q %v", path, err)
 	}
 }
 

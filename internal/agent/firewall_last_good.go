@@ -30,20 +30,31 @@ import (
 // envFirewallStateFile overrides where the last good state is kept.
 const envFirewallStateFile = "WAFIO_FIREWALL_STATE_FILE"
 
-// defaultFirewallStateFiles: the systemd StateDirectory (survives reboots),
-// then the RuntimeDirectory (survives service restarts) for units installed
-// before StateDirectory=wafio-host-agent existed (ProtectSystem=strict keeps
-// /var/lib read-only for them). On load the newer record wins.
+// defaultFirewallStateFiles are the agent's own locations: the systemd
+// StateDirectory (survives reboots), then its RuntimeDirectory (survives
+// service restarts). On load the newer record wins.
 var defaultFirewallStateFiles = []string{
 	"/var/lib/wafio-host-agent/firewall-last-good.json",
-	"/run/wafio/host-agent-firewall-last-good.json",
+	"/run/wafio-host-agent/firewall-last-good.json",
 }
 
-func firewallStateFiles() []string {
+// sharedFirewallStateFile is in /run/wafio, which other wafio units use too.
+// It is read and written only where neither directory above exists: units from
+// before StateDirectory=wafio-host-agent.
+var sharedFirewallStateFile = "/run/wafio/host-agent-firewall-last-good.json"
+
+// firewallStateFiles returns the agent's own record locations and the shared
+// one ("" when it is not in use).
+func firewallStateFiles() (own []string, shared string) {
 	if p := strings.TrimSpace(os.Getenv(envFirewallStateFile)); p != "" {
-		return []string{p}
+		return []string{p}, ""
 	}
-	return defaultFirewallStateFiles
+	for _, p := range defaultFirewallStateFiles {
+		if _, err := os.Stat(filepath.Dir(p)); !errors.Is(err, os.ErrNotExist) {
+			return defaultFirewallStateFiles, ""
+		}
+	}
+	return defaultFirewallStateFiles, sharedFirewallStateFile
 }
 
 // savedFirewall is the on-disk record.
@@ -66,6 +77,10 @@ func (r *savedFirewall) newerThan(o *savedFirewall) bool {
 		return r.Generation > o.Generation
 	}
 	return r.SavedAt.After(o.SavedAt)
+}
+
+func (r *savedFirewall) usable() bool {
+	return r.Version == 1 && len(r.State) != 0 && string(r.State) != "null"
 }
 
 func (r *savedFirewall) endpoints() []netip.AddrPort {
@@ -97,36 +112,46 @@ func saveLastGoodFirewall(raw json.RawMessage, generation int64) {
 	if p := pinnedCPEndpoints.Load(); p != nil {
 		rec.ControlPlane = endpointStrings(*p)
 	}
-	writeSavedFirewall(&rec, "")
+	writeSavedFirewall(&rec)
 }
 
-// writeSavedFirewall writes rec to prefer (when set) or the first location
-// that accepts it.
-func writeSavedFirewall(rec *savedFirewall, prefer string) {
+// saveFailing: the first location refused the last write (a full disk). That is
+// logged when it starts, not on every save.
+var saveFailing atomic.Bool
+
+// writeSavedFirewall writes rec to the first location that accepts it.
+func writeSavedFirewall(rec *savedFirewall) {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		log.Printf("[ebpf-grpc] last good firewall policy not saved: %v", err)
 		return
 	}
-	paths := firewallStateFiles()
-	if prefer != "" {
-		paths = append([]string{prefer}, paths...)
+	paths, shared := firewallStateFiles()
+	if shared != "" {
+		paths = append(slices.Clone(paths), shared)
 	}
 	var errs []error
-	for _, path := range paths {
-		err := writeFileAtomic(path, data)
-		if err == nil {
-			return
+	for i, path := range paths {
+		if err := writeFileAtomic(path, data); err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		errs = append(errs, err)
+		if i == 0 {
+			saveFailing.Store(false)
+		} else if !saveFailing.Swap(true) {
+			log.Printf("[ebpf-grpc] last good firewall policy saved to %s only: %v", path, errors.Join(errs...))
+		}
+		return
 	}
-	log.Printf("[ebpf-grpc] last good firewall policy not saved: %v", errors.Join(errs...))
+	if !saveFailing.Swap(true) {
+		log.Printf("[ebpf-grpc] last good firewall policy not saved: %v", errors.Join(errs...))
+	}
 }
 
 // updateSavedControlPlane records new pinned endpoints in the saved record.
 func updateSavedControlPlane(eps []netip.AddrPort) {
-	rec, path, err := loadLastGoodFirewall()
-	if err != nil || rec == nil {
+	rec, _, _ := loadLastGoodFirewall()
+	if rec == nil {
 		return
 	}
 	want := endpointStrings(eps)
@@ -134,7 +159,7 @@ func updateSavedControlPlane(eps []netip.AddrPort) {
 		return
 	}
 	rec.ControlPlane = want
-	writeSavedFirewall(rec, path)
+	writeSavedFirewall(rec)
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -165,34 +190,39 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// loadLastGoodFirewall returns the newest usable record across the
-// locations (higher generation, then later save). A location that cannot be
-// read or parsed is skipped, and reported only if none is usable.
+// loadLastGoodFirewall returns the newest usable record (higher generation,
+// then later save) of the agent's own locations, else of the shared one. A
+// location that cannot be read, is not private to the agent or does not parse
+// is skipped and reported in the error, which may come with a record.
 func loadLastGoodFirewall() (*savedFirewall, string, error) {
 	var best *savedFirewall
 	bestPath := ""
 	var errs []error
-	for _, path := range firewallStateFiles() {
-		raw, err := os.ReadFile(path) //nolint:gosec // G304: path comes from firewallStateFiles, the agent's own state locations
+	try := func(path string) {
+		raw, err := readOwnFile(path)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				errs = append(errs, err)
 			}
-			continue
+			return
 		}
 		var rec savedFirewall
-		if err := json.Unmarshal(raw, &rec); err != nil || rec.Version != 1 || len(rec.State) == 0 {
+		if err := json.Unmarshal(raw, &rec); err != nil || !rec.usable() {
 			errs = append(errs, fmt.Errorf("%s: not a saved firewall record", path))
-			continue
+			return
 		}
 		if rec.newerThan(best) {
 			best, bestPath = &rec, path
 		}
 	}
-	if best != nil {
-		return best, bestPath, nil
+	own, shared := firewallStateFiles()
+	for _, path := range own {
+		try(path)
 	}
-	return nil, "", errors.Join(errs...)
+	if best == nil && shared != "" {
+		try(shared)
+	}
+	return best, bestPath, errors.Join(errs...)
 }
 
 // Policy source reported to the control plane on connect (bundle_status
@@ -239,7 +269,7 @@ var restoredRelaxed atomic.Bool
 func restoreLastGoodFirewall(ctx context.Context, serverAddr string) {
 	rec, path, err := loadLastGoodFirewall()
 	if err != nil {
-		log.Printf("[ebpf-grpc] last good firewall policy unreadable: %v", err)
+		log.Printf("[ebpf-grpc] last good firewall policy refused or unreadable: %v", err)
 	}
 	if rec == nil {
 		setPolicySource(policySourceInfo{Source: "default"})
@@ -270,8 +300,8 @@ func reapplyUnrelaxed() {
 	if !restoredRelaxed.Swap(false) {
 		return
 	}
-	rec, _, err := loadLastGoodFirewall()
-	if err != nil || rec == nil {
+	rec, _, _ := loadLastGoodFirewall()
+	if rec == nil {
 		return
 	}
 	if err := applySavedState(rec.State, rec.Generation); err != nil {
