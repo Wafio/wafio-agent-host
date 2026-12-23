@@ -18,7 +18,7 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint|kprobe|kprobe\.multi)/?([\w/]*)"\)\s*\nint (\w+)\(`)
+	sec := regexp.MustCompile(`SEC\("(tracepoint|raw_tracepoint|kprobe|kprobe\.multi|fentry)/?([\w/]*)"\)\s*\nint (\w+)\(`)
 	inSource := map[string]string{} // func → group/name
 	for _, m := range sec.FindAllStringSubmatch(string(source), -1) {
 		tp := m[2]
@@ -31,6 +31,8 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			tp = "kprobe/" + tp
 		case m[1] == "kprobe.multi":
 			tp = "instead"
+		case m[1] == "fentry":
+			tp = "instead of kprobe/" + tp
 		}
 		inSource[m[3]] = tp
 	}
@@ -63,7 +65,7 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 		}
 		seen[p.funcName] = true
 		if p.instead != "" {
-			if inSource[p.instead] != "instead" {
+			if got := inSource[p.instead]; got != "instead" && got != "instead of "+want {
 				t.Errorf("probe %s: program %s is SEC %q", p.name, p.instead, inSource[p.instead])
 			}
 			seen[p.instead] = true

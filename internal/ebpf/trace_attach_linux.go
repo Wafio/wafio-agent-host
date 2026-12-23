@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -28,11 +27,10 @@ func attachProbe(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, e
 }
 
 // attachFunction puts a kprobe on the function of the probe. When the kernel has that
-// function and refuses the name, which a module may have too, it goes on the address;
-// when it allows no probe there, probe.instead goes on ia32Syscalls. The kernel answers
-// EINVAL to a refused probe, which the library reports as a missing function
-// (os.ErrNotExist), so the symbol table decides. One that cannot be read hides nothing:
-// the error is then another one.
+// function and refuses the probe, probe.instead takes its place: it allows none there, or
+// a module has a function of the same name. The kernel answers EINVAL to a refused probe,
+// which the library reports as a missing function (os.ErrNotExist), so the symbol table
+// decides. One that cannot be read hides nothing: the error is then another one.
 func attachFunction(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, error) {
 	l, err := link.Kprobe(probe.name, progs[probe.funcName], nil)
 	if err == nil {
@@ -44,33 +42,35 @@ func attachFunction(probe traceProbe, progs map[string]*ebpf.Program) (link.Link
 	}
 	defer func() { _ = table.Close() }() // read only
 	twins := ia32Syscalls()
-	found, readErr := kernelFunctions(table, append(twins, probe.name, "_stext"))
+	found, readErr := kernelFunctions(table, append(twins, probe.name))
 	if readErr != nil {
 		return nil, fmt.Errorf("probe %s: %v (%v)", probe.name, err, readErr)
 	}
-	if found[probe.name] == nil {
+	if !found[probe.name] {
 		return nil, err
 	}
-	if offset, ok := offsetFromStart(found, probe.name); ok {
-		if l, err := link.Kprobe("_stext", progs[probe.funcName], &link.KprobeOptions{Offset: offset}); err == nil {
-			return l, nil
-		}
-	}
 	if prog := progs[probe.instead]; prog != nil {
-		twins = slices.DeleteFunc(twins, func(name string) bool { return found[name] == nil })
-		if l, err := link.KprobeMulti(prog, link.KprobeMultiOptions{Symbols: twins}); err == nil {
+		var insteadErr error
+		if prog.Type() == ebpf.Tracing {
+			l, insteadErr = link.AttachTracing(link.TracingOptions{Program: prog})
+		} else {
+			twins = slices.DeleteFunc(twins, func(name string) bool { return !found[name] })
+			l, insteadErr = link.KprobeMulti(prog, link.KprobeMultiOptions{Symbols: twins})
+		}
+		if insteadErr == nil {
 			return l, nil
 		}
+		err = fmt.Errorf("%v; %s: %v", err, probe.instead, insteadErr)
 	}
 	return nil, fmt.Errorf("the kernel has %s and refuses a probe on it: %v", probe.name, err)
 }
 
-// kernelFunctions finds functions in a symbol table (/proc/kallsyms): the address of
-// each one by name, 0 for one of a module and when the kernel hides the addresses.
-func kernelFunctions(table io.Reader, names []string) (map[string][]uint64, error) {
-	found := make(map[string][]uint64, len(names))
+// kernelFunctions says which of the functions a symbol table (/proc/kallsyms) names. The
+// kernel hides their addresses from the agent, which has no CAP_SYSLOG.
+func kernelFunctions(table io.Reader, names []string) (map[string]bool, error) {
+	found := make(map[string]bool, len(names))
 	for _, name := range names {
-		found[name] = nil
+		found[name] = false
 	}
 	lines := bufio.NewScanner(table)
 	for lines.Scan() {
@@ -78,28 +78,11 @@ func kernelFunctions(table io.Reader, names []string) (map[string][]uint64, erro
 		if len(fields) < 3 || !strings.ContainsAny(fields[1], "tTwW") {
 			continue
 		}
-		at, wanted := found[fields[2]]
-		if !wanted {
-			continue
+		if _, wanted := found[fields[2]]; wanted {
+			found[fields[2]] = true
 		}
-		var addr uint64
-		if len(fields) == 3 {
-			addr, _ = strconv.ParseUint(fields[0], 16, 64) // 0 when it is no number
-		}
-		found[fields[2]] = append(at, addr)
 	}
 	return found, lines.Err()
-}
-
-// offsetFromStart is how far the function is from the start of the kernel's code, for a
-// name that modules have too. Not ok for one that is not alone outside modules.
-func offsetFromStart(found map[string][]uint64, name string) (offset uint64, ok bool) {
-	at := slices.DeleteFunc(slices.Clone(found[name]), func(addr uint64) bool { return addr == 0 })
-	start := found["_stext"]
-	if len(found[name]) < 2 || len(at) != 1 || len(start) != 1 || start[0] == 0 || at[0] < start[0] {
-		return 0, false
-	}
-	return at[0] - start[0], true
 }
 
 // demandProbe is the probe that is attached only while a policy needs its events
