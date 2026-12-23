@@ -1,6 +1,6 @@
 //! The rest of the agent as the stream sees it. The binary implements these over the running parts.
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
 use wafio_host_model::Refusal;
 use wafio_host_trace_rules::StreamFilter;
@@ -34,6 +34,16 @@ pub trait BundleSink: Send + Sync {
     /// Returns the endpoints pinned; the stream dials only these. Empty input returns those pinned before; an empty result
     /// means no pass-through, and the stream dials what the name resolves to.
     fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr>;
+}
+
+/// Makes a call of the sink off the stream's tasks; `None` if it panicked.
+pub(crate) async fn off_task<T: Send + 'static>(
+    sink: &Arc<dyn BundleSink>,
+    call: impl FnOnce(&dyn BundleSink) -> T + Send + 'static,
+) -> Option<T> {
+    let sink = sink.clone();
+    let done = tokio::task::spawn_blocking(move || call(sink.as_ref()));
+    done.await.ok()
 }
 
 /// JSON the control plane shows about the host.

@@ -3,16 +3,18 @@
 use std::sync::{Arc, PoisonError, atomic::Ordering};
 
 use serde::Deserialize;
+use serde_json::json;
 use tokio::time::Instant;
 use tokio_stream::StreamExt;
 use wafio_host_proto::agent::v1::{
     BundleUpdate, CommandAck, ServerMessage, agent_message::Kind, server_message,
 };
-use wafio_host_trace_rules::{ForwardFilter, StreamFilter};
+use wafio_host_trace_rules::{FilterState, ForwardFilter, StreamFilter};
 
 use crate::{
     Compression,
-    stream::{Opening, Session},
+    interfaces::off_task,
+    stream::{Opening, Session, agent_name},
     tls::chain,
 };
 
@@ -28,7 +30,12 @@ impl Session<'_> {
     pub(crate) async fn receive(&self, opening: Opening) -> Result<(), String> {
         let mut inbound = opening.await.map_err(|status| chain(&status))?;
         self.agent.link.state().connected = true;
-        tracing::info!("connected to {}", self.agent.settings.server);
+        let settings = &self.agent.settings;
+        tracing::info!(
+            "[ebpf-grpc] connected to {} as {:?}",
+            settings.server,
+            agent_name(settings)
+        );
         while let Some(message) = inbound.next().await {
             let message = message.map_err(|status| chain(&status))?;
             self.handle(message).await?;
@@ -40,7 +47,7 @@ impl Session<'_> {
         match message.kind {
             Some(server_message::Kind::Welcome(welcome)) => {
                 tracing::info!(
-                    "welcome: agent_id={} heartbeat={}s",
+                    "[ebpf-grpc] welcome: agent_id={} heartbeat={}s",
                     welcome.agent_id,
                     welcome.heartbeat_seconds
                 );
@@ -81,8 +88,11 @@ impl Session<'_> {
                     self.agent.link.state().compression = Compression::Gzip;
                 }
             }
-            "trace:forward_filter" => self.forward_filter(&update.bundle_json),
-            "trace:correlation" => self.agent.sink.kill_chains(&update.bundle_json),
+            "trace:forward_filter" => self.forward_filter(&update.bundle_json).await,
+            "trace:correlation" => {
+                let chains = update.bundle_json;
+                off_task(&self.agent.sink, move |sink| sink.kill_chains(&chains)).await;
+            }
             "ebpf:telemetry:receipt" => {
                 if let Ok(receipt) = serde_json::from_slice::<Receipt>(&update.bundle_json) {
                     self.retention(|retention, _| {
@@ -96,7 +106,7 @@ impl Session<'_> {
     }
 
     /// Not acked: the batches report the digest of the filter in force.
-    fn forward_filter(&self, message: &[u8]) {
+    async fn forward_filter(&self, message: &[u8]) {
         if self.stopping.load(Ordering::Relaxed) {
             return;
         }
@@ -104,14 +114,22 @@ impl Session<'_> {
             Ok(filter) => StreamFilter::Active(Arc::new(filter)),
             Err(refused) => StreamFilter::Refused(refused),
         };
-        let now = (filter.state(), filter.digest().to_owned());
+        self.note_filter((filter.state(), filter.digest().to_owned()));
+        self.agent.set_filter(filter).await;
+    }
+
+    /// Logs a filter that differs from the one before.
+    fn note_filter(&self, now: (FilterState, String)) {
         let mut held = self.filter.lock().unwrap_or_else(PoisonError::into_inner);
-        if *held != now {
-            tracing::info!("trace forward filter {:?} digest={:?}", now.0, now.1);
-            *held = now;
+        if *held == now {
+            return;
         }
-        drop(held);
-        self.agent.sink.forward_filter(filter);
+        tracing::info!(
+            "[ebpf-grpc] trace forward filter {} digest={:?}",
+            json!(now.0).as_str().unwrap_or_default(),
+            now.1
+        );
+        *held = now;
     }
 
     /// Applies a bundle and acks the result. The slow part goes right after, so

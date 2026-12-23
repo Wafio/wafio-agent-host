@@ -17,7 +17,7 @@ pub async fn control_plane_endpoints(address: &str) -> Vec<SocketAddr> {
         None => Err("want host:port".into()),
     };
     resolved.unwrap_or_else(|error| {
-        tracing::warn!("control plane address not resolved: {error}");
+        tracing::warn!("[ebpf-grpc] control-plane address not resolved: {error}");
         Vec::new()
     })
 }

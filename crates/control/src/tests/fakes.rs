@@ -166,6 +166,8 @@ pub(super) struct Sink {
     pub policy: Mutex<Vec<u8>>,
     pub pins: Mutex<Vec<Vec<SocketAddr>>>,
     pub pinned: Mutex<Vec<SocketAddr>>,
+    /// The next filter is held inside the sink until this yields.
+    pub held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl BundleSink for Sink {
@@ -182,6 +184,10 @@ impl BundleSink for Sink {
     }
 
     fn forward_filter(&self, filter: StreamFilter) {
+        let held = lock(&self.held).take();
+        if let Some(held) = held {
+            held.recv().expect("released");
+        }
         lock(&self.filters).push(filter.state());
         *lock(&self.filter) = filter;
     }
@@ -248,6 +254,7 @@ pub(super) fn agent(source: &Arc<Source>, sink: &Arc<Sink>, report: Report) -> A
         sink: sink.clone(),
         report: Arc::new(report),
         link: Link::default(),
+        filter_turn: Arc::default(),
     }
 }
 

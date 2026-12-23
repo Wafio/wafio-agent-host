@@ -129,7 +129,7 @@ impl Session<'_> {
             batch
         });
         let Ok(mut batch) = filled.await else {
-            tracing::warn!("status not collected");
+            tracing::warn!("[ebpf-grpc] status not collected");
             return;
         };
         if snapshots {
@@ -229,7 +229,7 @@ impl Session<'_> {
         });
         if !kept {
             tracing::warn!(
-                "telemetry retention full; discarded batch events={}",
+                "[ebpf-grpc] telemetry retention full; discarded batch events={}",
                 counts.events
             );
         }
@@ -237,7 +237,7 @@ impl Session<'_> {
     }
 
     fn unencodable(&self, counts: BatchCounts) {
-        tracing::warn!("telemetry batch not encodable; discarded");
+        tracing::warn!("[ebpf-grpc] telemetry batch not encodable; discarded");
         self.agent.link.state().send_failures += 1;
         self.retention(|retention, _| retention.discard(counts));
     }
@@ -254,7 +254,9 @@ impl Session<'_> {
         }
         if !self.send(Kind::Ack(ack)).await {
             self.agent.link.state().send_failures += 1;
-            tracing::warn!("telemetry send failed; retained for retry");
+            tracing::warn!(
+                "[ebpf-grpc] telemetry send failed; retained for bounded retry: the stream is closed"
+            );
         }
         true
     }
@@ -265,17 +267,17 @@ impl Session<'_> {
         self.stopping.store(true, Ordering::Relaxed);
         self.agent.source.release_outcome_hold();
         // No decision runs after this, so the last report holds every hit it can.
-        self.agent.sink.forward_filter(StreamFilter::Off);
+        self.agent.set_filter(StreamFilter::Off).await;
         let started = Instant::now();
         if timeout(FINAL_FLUSH, self.last_batches()).await.is_ok() {
             tracing::info!(
-                "stopping: last telemetry confirmed after {:?}",
-                started.elapsed()
+                "[ebpf-grpc] stopping: last telemetry confirmed after {:?}",
+                Duration::from_millis(started.elapsed().as_millis() as u64)
             );
         } else {
             let pending = self.retention(|retention, _| retention.pending());
             tracing::warn!(
-                "stopping: {pending} telemetry batches unconfirmed after {FINAL_FLUSH:?}"
+                "[ebpf-grpc] stopping: {pending} telemetry batches unconfirmed after {FINAL_FLUSH:?}"
             );
         }
     }
