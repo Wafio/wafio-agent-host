@@ -37,7 +37,7 @@ jobs:
           cache-dependency-path: go.sum
       # The script pins -mcpu=v1, so the objects also load on kernels before 5.12.
       - name: Build BPF objects
-        run: ./scripts/build-ebpf.sh
+        run: BPF_DOCKER=1 ./scripts/build-ebpf.sh
       - name: Check every object was produced
         run: |
           for o in wafio_xdp.o wafio_tc.o wafio_trace.o; do

@@ -10,7 +10,7 @@ runs where.
 - Linux x86_64, kernel 5.10 or later with BTF (`ls /sys/kernel/btf/vmlinux`).
 - Root, for loading BPF programs and attaching XDP and TC hooks.
 - `clang`, `llvm` and `libbpf-dev` to build the objects natively, or Docker
-  (`scripts/build-ebpf.sh` falls back to an `ubuntu:24.04` container).
+  (`scripts/build-ebpf.sh` falls back to a pinned `ubuntu:24.04` container).
 - A disposable machine or VM for the firewall scenarios: they change the
   firewall of the machine they run on.
 

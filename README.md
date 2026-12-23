@@ -51,8 +51,8 @@ scripts/build-ebpf.sh                    # build/ebpf/wafio_{xdp,tc,trace}.o
 CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o build/wafio-host-agent ./cmd/wafio-host-agent
 ```
 
-`scripts/build-ebpf.sh` uses `clang` when it is installed and falls back to an
-`ubuntu:24.04` container. It pins `-mcpu=v1`: newer clang versions default to
+`scripts/build-ebpf.sh` uses `clang` when it is installed and falls back to a
+pinned `ubuntu:24.04` container. It pins `-mcpu=v1`: newer clang versions default to
 CPU v3, whose atomics kernels before 5.12 reject. The objects are CO-RE, so one
 set loads on any kernel from 5.10 with BTF.
 
@@ -65,9 +65,11 @@ scripts/ci-local.sh
 `scripts/ci-local.sh` runs on Linux and covers: secret scan (gitleaks), a check
 that no agent files, tracker IDs or planning-doc references are tracked,
 `golangci-lint`, `go build`, `go vet`, `go test`, `go test -race`, `govulncheck`,
-the BPF object build, and as root the kernel verifier tests. The kernel
-scenarios that change a machine's firewall run only in VMs: see `docs/lab.md`
-and `.github/workflows/ebpf-vm.yml` (manual dispatch).
+the BPF object build, and as root the kernel verifier tests. With Docker the
+objects are built in the container a release uses; without it with this
+machine's `clang`, which the summary says. The kernel scenarios that change a
+machine's firewall run only in VMs: see `docs/lab.md` and
+`.github/workflows/ebpf-vm.yml` (manual dispatch).
 
 ## Run
 
