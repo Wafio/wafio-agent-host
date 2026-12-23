@@ -99,3 +99,18 @@ func TestRefusedPolicyIsJudgedAgainstTheOneInForce(t *testing.T) {
 		t.Fatalf("error %v, asked %d times, want the restore judged alone", err, asked)
 	}
 }
+
+// An applied state tries the XDP address families that could not be armed again.
+func TestAppliedStateRearmsXDP(t *testing.T) {
+	previous, rearmWas := ebpfGRPCEBPFMgr, rearmXDP
+	t.Cleanup(func() { ebpfGRPCEBPFMgr, rearmXDP = previous, rearmWas })
+	ebpfGRPCEBPFMgr = wafebpf.NewManager(wafebpf.ManagerConfig{}, nil)
+	armed := 0
+	rearmXDP = func(*wafebpf.Manager) { armed++ }
+	if err := applyEBPFBundleWith([]byte(`{"ebpf_state":{}}`), 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if armed != 1 {
+		t.Fatalf("armed %d times, want once", armed)
+	}
+}

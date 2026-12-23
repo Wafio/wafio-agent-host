@@ -9,6 +9,9 @@ import (
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
+// rearmXDP is replaced in tests.
+var rearmXDP = (*wafebpf.Manager).RearmXDP
+
 // applyEBPFBundle is the single dispatcher for all BundleUpdate payloads
 // received by the eBPF/host agent. It routes to the appropriate handler
 // based on which top-level keys are present.
@@ -67,7 +70,7 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 		if mgr := ebpfGRPCEBPFMgr; mgr != nil {
 			mgr.SetAllowlistScopedSkipped(scopedSkipped)
-			mgr.RearmXDP()
+			rearmXDP(mgr)
 		}
 		if save {
 			saveLastGoodFirewall(keys["ebpf_state"], generation)

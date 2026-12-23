@@ -124,6 +124,22 @@ func TestHeldMatchLosesTheTie(t *testing.T) {
 	}
 }
 
+// Full coverage belongs to the policy that chose it: a standard policy beside
+// it does not match the added readings of the same event.
+func TestStandardPolicyBesideAFullOne(t *testing.T) {
+	pe := NewPolicyEngine()
+	standard := addPolicy(t, pe, EnforcementPolicy{Name: "s", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/x"})
+	full := addPolicy(t, pe, EnforcementPolicy{Name: "f", Enabled: true, Action: "alert", MatchFilename: "/srv/evil/"})
+	pe.fullCoverage = map[uint32]bool{full.ID: true}
+	evt := TraceEvent{EventType: TraceRename, EventName: "rename", Filename: "/var/x", Args: "/srv/evil/x"}
+	if action, id := pe.Evaluate(evt); action != ActionAlert || id != full.ID {
+		t.Fatalf("action=%d policy %d won, want the alert of policy %d", action, id, full.ID)
+	}
+	if hits := pe.policies[standard.ID].HitCount; hits != 0 {
+		t.Fatalf("the standard policy matched %d times", hits)
+	}
+}
+
 func TestRelativeChownIsUnresolved(t *testing.T) {
 	fakeProcCWD(t, 4242, nil)
 	te := rawEvent(4242, TraceChown, "shadow", "").ToTraceEvent(0)
