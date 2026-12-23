@@ -5,6 +5,7 @@ package ebpf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -54,6 +55,11 @@ type Manager struct {
 	perfLostSamples atomic.Uint64
 	decodeFailures  atomic.Uint64
 	mu              sync.RWMutex
+
+	// xdpUnfiltered: the families the loaded XDP object passes unfiltered.
+	xdpUnfiltered []string
+	// prune: where the metrics poller stands in each detection map.
+	prune [3]pruneState
 
 	xdpColl *ebpf.Collection
 	tcColl  *ebpf.Collection
@@ -378,17 +384,54 @@ func (m *Manager) loadXDP() error {
 
 	// Populate the tail-call PROG_ARRAY: entry dispatches to per-family
 	// sub-programs. Each gets its own verifier budget (kernel 5.15).
-	if progArray := coll.Maps["wafio_xdp_progs"]; progArray != nil {
-		if v4 := coll.Programs["wafio_xdp_v4"]; v4 != nil {
-			_ = progArray.Update(uint32(0), u32FromInt(v4.FD()), ebpf.UpdateAny)
-		}
-		if v6 := coll.Programs["wafio_xdp_v6"]; v6 != nil {
-			_ = progArray.Update(uint32(1), u32FromInt(v6.FD()), ebpf.UpdateAny)
-		}
-		m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
-	}
+	m.armXDPFamilies(coll)
 
 	return nil
+}
+
+// armXDPFamilies arms the dispatch array of coll and notes what it could not.
+func (m *Manager) armXDPFamilies(coll *ebpf.Collection) {
+	m.xdpUnfiltered = nil
+	progArray := coll.Maps["wafio_xdp_progs"]
+	if progArray == nil {
+		return
+	}
+	m.xdpUnfiltered = armXDPDispatch(func(slot uint32, name string) error {
+		prog := coll.Programs[name]
+		if prog == nil {
+			return errors.New("the object has no such program")
+		}
+		return progArray.Update(slot, u32FromInt(prog.FD()), ebpf.UpdateAny)
+	})
+	for _, w := range m.xdpUnfiltered {
+		m.log.Printf("ERROR: %s", w)
+	}
+	if len(m.xdpUnfiltered) == 0 {
+		m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
+	}
+}
+
+// RearmXDP tries again to arm an address family that could not be armed; the
+// agent calls it with every policy it applies.
+func (m *Manager) RearmXDP() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.xdpUnfiltered) > 0 && m.xdpColl != nil {
+		m.armXDPFamilies(m.xdpColl)
+	}
+}
+
+// armXDPDispatch fills both slots of the dispatch array with set. The entry
+// program passes a family whose slot is empty, so each one that cannot be set
+// is returned as a coverage warning. The attach goes ahead: the other family
+// and TC still filter, and no attach mode would fill the slot.
+func armXDPDispatch(set func(slot uint32, program string) error) (unfiltered []string) {
+	for slot, f := range []struct{ family, program string }{{"IPv4", "wafio_xdp_v4"}, {"IPv6", "wafio_xdp_v6"}} {
+		if err := set(u32FromInt(slot), f.program); err != nil {
+			unfiltered = append(unfiltered, fmt.Sprintf("XDP does not filter %s: %s is not armed (%v)", f.family, f.program, err))
+		}
+	}
+	return unfiltered
 }
 
 func (m *Manager) loadTC() error {
@@ -577,6 +620,7 @@ func (m *Manager) cleanup() {
 		m.xdpColl.Close()
 		m.xdpColl = nil
 	}
+	m.xdpUnfiltered = nil
 	if m.tcColl != nil {
 		m.tcColl.Close()
 		m.tcColl = nil

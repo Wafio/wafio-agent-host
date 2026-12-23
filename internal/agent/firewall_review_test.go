@@ -105,8 +105,8 @@ func TestLastGoodPrefersNewerRecord(t *testing.T) {
 	if err := os.WriteFile(defaultFirewallStateFiles[0], []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rec, path, err := loadLastGoodFirewall(); err != nil || path != defaultFirewallStateFiles[1] || rec == nil {
-		t.Fatalf("corrupt record must be skipped: %q %v", path, err)
+	if rec, path, err := loadLastGoodFirewall(); err == nil || path != defaultFirewallStateFiles[1] || rec == nil {
+		t.Fatalf("corrupt record must be skipped and reported: %q %v", path, err)
 	}
 }
 
@@ -115,6 +115,7 @@ func TestLastGoodPrefersNewerRecord(t *testing.T) {
 func TestLastGoodKeepsControlPlaneEndpoints(t *testing.T) {
 	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
 	pinnedCPEndpoints.Store(nil)
+	provenCPEndpoint.Store(nil)
 	t.Cleanup(func() { pinnedCPEndpoints.Store(nil) })
 	eps := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.9:9090"), netip.MustParseAddrPort("[2001:db8::9]:9090")}
 	pinnedCPEndpoints.Store(&eps)
@@ -200,6 +201,7 @@ func (f *fakeCPSetter) SetControlPlaneEndpoints([]netip.AddrPort) error {
 func TestPinnedControlPlaneEndpoints(t *testing.T) {
 	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
 	pinnedCPEndpoints.Store(nil)
+	provenCPEndpoint.Store(nil)
 	t.Cleanup(func() { pinnedCPEndpoints.Store(nil) })
 	ok := func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil

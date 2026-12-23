@@ -20,6 +20,7 @@ func (m *Manager) HostFirewallEnv() HostFirewallEnv {
 	m.mu.RUnlock()
 	return HostFirewallEnv{
 		SSHPorts:             DetectSSHDPorts(),
+		NamedSSHPorts:        NamedSSHPorts(),
 		ControlPlanePort:     port,
 		Exemptions:           exemptions,
 		ControlPlaneUnpinned: expected && port == 0,

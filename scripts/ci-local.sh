@@ -72,6 +72,14 @@ ai_material() {
   if git grep -nIE "$ai_refs" -- ':!*.md'; then echo 'ai check: agent files referenced in code or strings' >&2; return 1; fi
 }
 
+# A release is built in the container scripts/build-ebpf.sh pins. Where Docker
+# runs, the gate builds and tests those objects.
+if docker info >/dev/null 2>&1; then
+  export BPF_DOCKER=1
+else
+  notrun+=("eBPF objects as released (needs Docker): built with this machine's clang")
+fi
+
 ebpf_objects() {
   ./scripts/build-ebpf.sh || return 1
   local o

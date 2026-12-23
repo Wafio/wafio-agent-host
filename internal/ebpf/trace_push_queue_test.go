@@ -375,14 +375,11 @@ func TestTracePushQueueUrgentCount(t *testing.T) {
 	if got := tids(q.drain(0)); !equalTIDs(got, 3) || q.hasUrgent() {
 		t.Fatalf("drain %v urgent %v", got, q.hasUrgent())
 	}
-	// An urgent event evicted from a full queue no longer counts.
+	// A full queue keeps the urgent event over a newer one that is not.
 	full := newTracePushQueue(1)
 	full.push(TraceEvent{TID: 4, Category: "file", Severity: SevInfo, Action: ActionAlert})
-	full.push(keptEvt(5)) // same class (significant): evicts the oldest
-	if full.hasUrgent() {
-		t.Fatal("evicted urgent event still counted")
-	}
-	if got := tids(full.drain(0)); !equalTIDs(got, 5) {
-		t.Fatalf("drain %v", got)
+	full.push(keptEvt(5))
+	if got := tids(full.drain(0)); !equalTIDs(got, 4) || full.hasUrgent() {
+		t.Fatalf("drain %v, urgent %v", got, full.hasUrgent())
 	}
 }

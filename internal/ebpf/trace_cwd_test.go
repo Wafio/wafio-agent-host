@@ -90,7 +90,7 @@ func TestRenameBothPathsResolved(t *testing.T) {
 
 func TestNonFileEventsUntouched(t *testing.T) {
 	fakeProcCWD(t, 4242, nil)
-	te := rawEvent(4242, TraceExecve, "relative-bin", "").ToTraceEvent(0)
+	te := rawEvent(4242, TraceMount, "relative-bin", "").ToTraceEvent(0)
 	if te.Filename != "relative-bin" {
 		t.Fatalf("non-file event path rewritten: %q", te.Filename)
 	}

@@ -117,7 +117,8 @@ func TestPlanGeo(t *testing.T) {
 		{"allow, dataset unreadable", allow, fullGeoEnv, fakeResolver{err: fmt.Errorf("%w: open: no such file", ErrGeoDatasetUnreadable)}, "GEO_DATASET_UNREADABLE", true, 0},
 		{"allow over capacity", allow, fullGeoEnv, fakeResolver{n: wafebpf.GeoCIDRCapacity + 1}, "GEO_RANGES_EXCEED_CAPACITY", true, 0},
 		{"block", geoState("block", true, []string{"cn"}, nil), firewallEnv{}, fakeResolver{n: 2}, "", true, 2},
-		{"block without dataset: reactive map only", geoState("block", true, []string{"CN"}, nil), firewallEnv{}, nil, "", true, 0},
+		{"block without dataset", geoState("block", true, []string{"CN"}, nil), firewallEnv{}, nil, "GEO_DATASET_MISSING", true, 0},
+		{"block nothing without dataset", geoState("block", true, nil, nil), firewallEnv{}, nil, "", true, 0},
 		{"block over capacity", geoState("block", true, []string{"CN"}, nil), firewallEnv{}, fakeResolver{n: wafebpf.GeoCIDRCapacity + 1}, "GEO_RANGES_EXCEED_CAPACITY", true, 0},
 		{"geo off needs nothing", geoState("allow", false, nil, []string{"ID"}), firewallEnv{}, nil, "", true, 0},
 	} {
@@ -188,6 +189,17 @@ func TestApplyGeoStateDegradedBlockLeavesAllowMode(t *testing.T) {
 	want := []string{"capture", "block CN", "ranges block  0"}
 	if !slices.Equal(dp.log, want) || dp.code != "GEO_RANGES_EXCEED_CAPACITY" || dp.state != geoStateRangesCleared {
 		t.Fatalf("ops %q code %q state %q, want %q GEO_RANGES_EXCEED_CAPACITY ranges_cleared", dp.log, dp.code, dp.state, want)
+	}
+}
+
+// Without a country database block mode blocks no country: the status says so,
+// and nothing more is blocked than the policy names.
+func TestApplyGeoStateBlockWithoutDataset(t *testing.T) {
+	dp := &fakeGeoDataplane{}
+	applyGeoState(dp, planGeo(geoState("block", true, []string{"CN"}, nil), fullGeoEnv, nil), nil)
+	want := []string{"capture", "block CN", "ranges block  0"}
+	if !slices.Equal(dp.log, want) || dp.code != "GEO_DATASET_MISSING" || dp.state != geoStateRangesCleared || !strings.Contains(dp.msg, "not blocked") {
+		t.Fatalf("ops %q code %q state %q %q", dp.log, dp.code, dp.state, dp.msg)
 	}
 }
 

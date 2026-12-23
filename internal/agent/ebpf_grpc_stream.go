@@ -23,6 +23,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 )
 
 type ebpfGRPCStreamConfig struct {
@@ -223,17 +224,17 @@ func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 }
 
 func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) error {
-	creds, err := ebpfStreamCredentials(cfg)
-	if err != nil {
-		return err
-	}
-
 	// The dataplane must know the control plane before the stream
 	// exists, so egress Deny All or a blocklist can never cut it, and the
 	// stream dials exactly the endpoints the dataplane passes.
 	pinned := refreshControlPlaneEndpoints(ctx, cfg.serverAddr)
 	if len(pinned) > 0 {
 		reapplyUnrelaxed()
+	}
+	// After the pinning, which a certificate that cannot be read must not stop.
+	creds, err := ebpfStreamCredentials(cfg)
+	if err != nil {
+		return err
 	}
 	target, dialOpts := controlPlaneDialTarget(cfg.serverAddr, pinned)
 
@@ -512,6 +513,11 @@ func receiveEBPFStream(stream agentv1.AgentControl_StreamClient, demand *telemet
 			return err
 		}
 		if w := msg.GetWelcome(); w != nil {
+			// The welcome is the first thing only the real control plane can
+			// have sent: its address is proven.
+			if p, ok := peer.FromContext(stream.Context()); ok {
+				markControlPlaneProven(p.Addr)
+			}
 			log.Printf("[ebpf-grpc] welcome: agent_id=%s heartbeat=%ds",
 				w.GetAgentId(), w.GetHeartbeatSeconds())
 			// Report installed security-data components so the control plane can
@@ -591,10 +597,20 @@ func currentGeoEnricher() *GeoIPEnricher {
 func collectHostInfo(kind string) agentcore.HostInfo {
 	info := agentcore.CollectHostInfo(kind, AgentVersion)
 	if kind == "ebpf" {
-		info.SSHPorts = wafebpf.DetectSSHDPorts()
+		info.SSHPorts = reportedSSHPorts()
 		info.FirewallFeatures = firewallFeatures()
 	}
 	return info
+}
+
+func reportedSSHPorts() []uint16 {
+	ebpfGRPCMu.Lock()
+	mgr := ebpfGRPCEBPFMgr
+	ebpfGRPCMu.Unlock()
+	if mgr == nil {
+		return wafebpf.DetectSSHDPorts()
+	}
+	return mgr.ReportedSSHPorts()
 }
 
 // firewallFeatures lists the optional firewall capabilities this host agent

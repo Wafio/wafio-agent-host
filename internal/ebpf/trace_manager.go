@@ -49,6 +49,8 @@ type TraceManager struct {
 	eventPrefix string
 	cfg         TraceManagerConfig
 	log         *log.Logger
+	// processLines limits the lines logProcess writes.
+	processLines repeatFilter
 
 	coll *ebpf.Collection
 
@@ -95,6 +97,8 @@ type TraceManager struct {
 	procRoot string
 	// pidfdOK: pidfd_open + pidfd_send_signal usable → immediate verified kill.
 	pidfdOK bool
+	// checks runs what the ring readers must not wait for.
+	checks boundedChecks
 
 	links         []link.Link
 	linkNames     []string
@@ -126,7 +130,7 @@ type TraceManager struct {
 	// lsmState is the LSMState* value Status reports.
 	lsm              atomic.Pointer[lsmMaps]
 	lsmState         string
-	priorityNameKeys map[uint64]struct{}
+	priorityNameKeys map[uint64]uint8
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
 	// written whether or not the priority ring is read (the kernel's shed
@@ -460,7 +464,7 @@ func (tm *TraceManager) startPriorityRing(coll *ebpf.Collection) {
 	tm.priorityStatsMap = coll.Maps[traceMapPriorityStats]
 	tm.shedStatsMap = coll.Maps[traceMapShedStats]
 	tm.priorityReader = nil
-	tm.priorityNameKeys = make(map[uint64]struct{})
+	tm.priorityNameKeys = make(map[uint64]uint8)
 	tm.keepNameKeys = make(map[uint64]uint8)
 	tm.keepMap.Store(coll.Maps[traceMapKeepNames])
 	pm := &priorityMaps{
@@ -588,7 +592,7 @@ func (tm *TraceManager) IsRunning() bool {
 // kill-candidate priority ring in its own goroutine.
 func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader) {
 	defer tm.wg.Done()
-	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.log.Printf}
+	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.logProcess}
 	// One record buffer for the reader's lifetime (ReadInto): Read allocated
 	// a fresh 1.4 KiB sample per event.
 	var record ringbuf.Record

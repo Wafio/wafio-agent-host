@@ -19,6 +19,11 @@ var procFDFn = func(pid, fd uint32) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
 }
 
+// procExeFn reads the image a PID runs. Replaced in tests.
+var procExeFn = func(pid uint32) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
 // atFDCWDDetail is AT_FDCWD (-100) as the trace hooks store a dirfd: the
 // syscall argument truncated to the event's u32 detail field.
 const atFDCWDDetail = uint32(0xFFFFFF9C)
@@ -57,14 +62,17 @@ func renameDirfds(r *RawTraceEvent) (oldDirfd, newDirfd uint32, known bool) {
 
 // normalizeEventPaths makes the path fields of an event match what the
 // kernel acted on, before policy matching, rule evaluation and persistence:
-// absolute paths are cleaned lexically, relative paths are resolved
-// against the process CWD (AT_FDCWD) or the dirfd's directory, and the
-// kernel's exact-path severity for openat is re-derived on the result. The
-// raw path stays in Description.
+// absolute paths are cleaned lexically, relative paths of file events are
+// resolved against the process CWD (AT_FDCWD) or the dirfd's directory, and
+// the kernel's exact-path severity for openat is re-derived on the result. The
+// raw path stays in Description. It runs in the ring reader, so it reads only
+// /proc links: the kernel answers those without waiting for the process or for
+// a file system.
 func normalizeEventPaths(r *RawTraceEvent, te *TraceEvent) {
 	cleanAbsolutePaths(r.EventType, te)
 	raw := te.Filename
 	resolveRelativeFileEvent(r, te)
+	noteExecDirectory(r, te)
 	if r.EventType == TraceOpen {
 		sev := sensitiveOpenSeverity(te.Filename, te.Flags)
 		if raw != "" && !filepath.IsAbs(raw) {
@@ -104,11 +112,15 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 	if !isFileEventType(eventType) && eventType != TraceExecve && eventType != TraceExecveat {
 		return
 	}
-	if filepath.IsAbs(te.Filename) {
-		te.Filename = filepath.Clean(te.Filename)
+	clean := func(p string) string {
+		if !filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Clean(p)
 	}
-	if eventType == TraceRename && filepath.IsAbs(te.Args) {
-		te.Args = filepath.Clean(te.Args)
+	te.Filename = clean(te.Filename)
+	if eventType == TraceRename {
+		te.Args = clean(te.Args)
 	}
 }
 
@@ -118,7 +130,8 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 // rules like starts_with "/etc/" never matched; resolving here restores
 // absolute context before rule evaluation. When the process already exited
 // and /proc is gone, the relative path is preserved and flagged
-// PathUnresolved instead of dropped.
+// PathUnresolved instead of dropped. The directory read here is the one in
+// force when the event is processed, not at the syscall.
 //
 // A path relative to a directory fd other than AT_FDCWD
 // (openat(open("/etc"), "shadow")) is never joined with the CWD, which would
@@ -156,6 +169,10 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	if !relFn && !relArgs {
 		return
 	}
+	// The chown hook records no directory fd, so the join below is a guess.
+	if r.EventType == TraceChown {
+		te.PathUnresolved = true
+	}
 	cwd, err := procCWDFn(r.PID)
 	if err != nil {
 		te.PathUnresolved = true
@@ -168,6 +185,22 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 		te.Args = filepath.Clean(filepath.Join(cwd, te.Args))
 	}
 	te.Cwd = cwd
+}
+
+// noteExecDirectory records the directory a relative exec path starts from, read
+// after the fact like that of a file event. Filename stays as the process wrote
+// it: ranPath confirms the joined path where a policy asks for it.
+func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
+	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
+		return
+	}
+	if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
+		if dir, ok := dirfdPath(r.PID, r.Detail); ok {
+			te.Cwd = dir
+		}
+	} else if cwd, err := procCWDFn(r.PID); err == nil {
+		te.Cwd = cwd
+	}
 }
 
 // dirfdPath is the directory a dirfd names, read from /proc when the event is

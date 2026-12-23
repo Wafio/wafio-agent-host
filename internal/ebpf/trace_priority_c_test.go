@@ -14,7 +14,7 @@ func tracePriorityHarness(t *testing.T, body string) string {
 	t.Helper()
 	src := `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
 typedef int32_t __s32; typedef int64_t __s64;
-` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_") +
+` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_NAME_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_") +
 		bpfSourceDefines(t, "wafio_trace.c", "TRACE_ROUTE_") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_config") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_rule") +
@@ -31,7 +31,7 @@ static struct trace_priority_rule rules[32];
 static struct trace_priority_ctl ctl0;
 static struct trace_open_ctl open_ctl0;
 static __u64 stats[32], prio[TRACE_PRIO_STATS], shed[32], open_stats[TRACE_OPEN_STATS];
-static __u64 names[8]; static int nnames; static __u8 one = 1;
+static __u64 names[8]; static __u8 nameval[8]; static int nnames;
 static __u64 keep[16]; static __u8 keepval[16]; static int nkeep;
 /* trace_open_pending: a hash map of PENDING_CAP elements; the thread the
  * programs run as is current_tid. */
@@ -49,7 +49,7 @@ static void *bpf_map_lookup_elem(void *map, const void *key) {
   if (map == &trace_open_ctl) return *(const __u32 *)key == 0 ? (void *)&open_ctl0 : NULL;
   if (map == &trace_open_stats) return *(const __u32 *)key < TRACE_OPEN_STATS ? (void *)&open_stats[*(const __u32 *)key] : NULL;
   if (map == &trace_priority_names) {
-    for (int i = 0; i < nnames; i++) if (names[i] == *(const __u64 *)key) return &one;
+    for (int i = 0; i < nnames; i++) if (names[i] == *(const __u64 *)key) return &nameval[i];
     return NULL;
   }
   if (map == &trace_keep_names) {
@@ -271,6 +271,12 @@ int main(void) {
   emit_open("/etc/shadow/", SEV_INFO);       /* trailing slash: empty name */
   emit_open("/etc/shadow.bak", SEV_INFO);
   EXPECT(trace_priority_events.n == 1 && trace_events.n == 3, "name route matched the wrong names");
+  /* A name raised for relative paths only leaves an absolute open alone. */
+  reset(); names[nnames] = name_hash("gshadow"); nameval[nnames++] = TRACE_NAME_RELATIVE; ctl0.open_names = 2;
+  emit_open("/etc/gshadow", SEV_INFO);
+  EXPECT(trace_priority_events.n == 0, "an absolute open took the ring for a relative name");
+  emit_open("gshadow", SEV_INFO);
+  EXPECT(trace_priority_events.n == 1, "a relative open of a raised name lost behind the flood");
   /* No names listed: the scan is skipped. */
   reset(); ctl0.open_names = 0;
   emit_open("/etc/./shadow", SEV_INFO);
