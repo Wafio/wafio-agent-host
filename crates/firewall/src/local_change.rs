@@ -53,12 +53,12 @@ pub(crate) fn change(
     let maps = &mut dataplane.maps;
     match change {
         ListChange::SetConfig(config) => {
-            config::write(maps, config).map_err(|(_, error)| LocalError::Map(error))?;
+            config::write(maps, config).map_err(|(_, error)| LocalError::Write(error))?;
             Ok(done(1))
         }
         ListChange::SetPortPolicyConfig(policy) => {
             port_rules::check_policy(policy, host.egress_hook).map_err(LocalError::Invalid)?;
-            port_rules::write_policy(maps, policy).map_err(LocalError::Map)?;
+            port_rules::write_policy(maps, policy).map_err(LocalError::Write)?;
             Ok(done(1))
         }
         ListChange::UpsertPortPolicies(rules) => upsert_rules(dataplane, rules, now),
@@ -110,7 +110,7 @@ fn check_input(change: &ListChange) -> Result<(), LocalError> {
 }
 
 /// Whether an entry covers a loopback or unspecified address. A `/0` is left to the lockout check.
-fn reaches_this_host(entry: &str) -> bool {
+pub fn reaches_this_host(entry: &str) -> bool {
     let Ok(prefixes) = IpPrefix::cover(entry) else {
         return false;
     };
@@ -357,7 +357,7 @@ fn remove_rule(dataplane: &mut Dataplane, key: &PortPolicyKey) -> Result<ListOut
         .maps
         .port_policy
         .remove(&map_key)
-        .map_err(LocalError::Map)?;
+        .map_err(LocalError::Write)?;
     let mut outcome = done(usize::from(removed));
     if !removed {
         let (port, proto, direction) = (key.port, &key.proto, &key.direction);

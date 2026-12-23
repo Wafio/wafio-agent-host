@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use wafio_host_bpf::{
-    HostMemory, MapSizes, MemorySource, ScaleSource, XdpMode, fake::firewall_maps,
+    HostMemory, Map, MapError, MapSizes, MemorySource, ScaleSource, XdpMode, fake::firewall_maps,
 };
 use wafio_host_model::firewall::IpEntry;
 
@@ -74,9 +74,55 @@ fn a_firewall_without_programs_says_so() {
     assert!(!status.running);
     assert_eq!(status.pin_path, "/sys/fs/bpf/wafio");
     assert_eq!(firewall.metrics().unwrap().rx_packets, 0);
-    assert!(firewall.connections(0).is_empty() && firewall.bandwidth(0).is_empty());
+    assert!(firewall.connections(0).unwrap().is_empty());
+    assert!(firewall.bandwidth(0).unwrap().is_empty());
     assert_eq!(firewall.pending_events(), 0);
-    assert_eq!(firewall.geo_policy(), GeoPolicy::default());
+    assert_eq!(firewall.geo_policy().unwrap(), GeoPolicy::default());
+}
+
+/// A map that answers nothing.
+struct Unreadable;
+
+fn refused<T>() -> Result<T, MapError> {
+    Err(MapError::Missing("unreadable"))
+}
+
+impl<K, V> Map<K, V> for Unreadable {
+    fn get(&self, _: &K) -> Result<Option<V>, MapError> {
+        refused()
+    }
+
+    fn insert(&mut self, _: &K, _: &V) -> Result<(), MapError> {
+        refused()
+    }
+
+    fn insert_new(&mut self, _: &K, _: &V) -> Result<bool, MapError> {
+        refused()
+    }
+
+    fn remove(&mut self, _: &K) -> Result<bool, MapError> {
+        refused()
+    }
+
+    fn for_each(&self, _: &mut dyn FnMut(&K, &V)) -> Result<(), MapError> {
+        refused()
+    }
+
+    fn capacity(&self) -> u32 {
+        0
+    }
+}
+
+#[test]
+fn a_table_that_cannot_be_read_is_an_error_and_not_an_empty_list() {
+    let mut maps = firewall_maps();
+    maps.conntrack = Box::new(Unreadable);
+    maps.bandwidth = Box::new(Unreadable);
+    maps.geo_blocked = Box::new(Unreadable);
+    let firewall = Firewall::from_maps(maps, settings(), None);
+    firewall.connections(0).unwrap_err();
+    firewall.bandwidth(0).unwrap_err();
+    firewall.geo_policy().unwrap_err();
 }
 
 #[test]

@@ -40,6 +40,7 @@ mod tries;
 pub use background::Background;
 pub use error::{ApplyError, LocalError, StartError, StopError};
 pub use handle::Firewall;
+pub use local_change::reaches_this_host;
 pub use reads::{BandwidthRow, Connection, GeoPolicy, RuleHits};
 pub use settings::Settings;
 pub use status::FirewallStatus;

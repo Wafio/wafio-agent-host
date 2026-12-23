@@ -398,14 +398,12 @@ impl Firewall {
         listing::port_policies(&lock(&self.inner.dataplane).maps, Now::read())
     }
 
-    pub fn geo_policy(&self) -> GeoPolicy {
+    pub fn geo_policy(&self) -> Result<GeoPolicy, MapError> {
         let dataplane = lock(&self.inner.dataplane);
         let text = |codes: &[CountryCode]| codes.iter().map(CountryCode::to_string).collect();
         let mode = geo_sync::live_mode(&dataplane.maps);
-        let blocked = geo_maps::blocked(&dataplane.maps)
-            .inspect_err(|error| tracing::warn!("read the blocked countries: {error}"))
-            .unwrap_or_default();
-        GeoPolicy {
+        let blocked = geo_maps::blocked(&dataplane.maps)?;
+        Ok(GeoPolicy {
             mode,
             blocked: text(&blocked),
             allowed: if mode == GeoMode::Allow {
@@ -413,7 +411,7 @@ impl Firewall {
             } else {
                 Vec::new()
             },
-        }
+        })
     }
 
     pub fn status(&self) -> FirewallStatus {
@@ -444,21 +442,17 @@ impl Firewall {
         Ok(reading)
     }
 
-    /// At most `limit` open flows (0 is 100); none when the table cannot be read.
-    pub fn connections(&self, limit: usize) -> Vec<Connection> {
+    /// At most `limit` open flows (0 is 100).
+    pub fn connections(&self, limit: usize) -> Result<Vec<Connection>, MapError> {
         let dataplane = lock(&self.inner.dataplane);
         let limit = or_default(limit, DEFAULT_ROWS);
         listing::connections(&dataplane.maps, Now::read(), limit)
-            .inspect_err(|error| tracing::warn!("read the connections: {error}"))
-            .unwrap_or_default()
     }
 
-    /// At most `limit` sources (0 is 100); none when the table cannot be read.
-    pub fn bandwidth(&self, limit: usize) -> Vec<BandwidthRow> {
+    /// At most `limit` sources (0 is 100).
+    pub fn bandwidth(&self, limit: usize) -> Result<Vec<BandwidthRow>, MapError> {
         let dataplane = lock(&self.inner.dataplane);
         listing::bandwidth(&dataplane.maps, or_default(limit, DEFAULT_ROWS))
-            .inspect_err(|error| tracing::warn!("read the bandwidth table: {error}"))
-            .unwrap_or_default()
     }
 
     pub fn rule_hits(&self) -> RuleHits {

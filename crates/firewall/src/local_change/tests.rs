@@ -65,10 +65,14 @@ fn entries_that_cover_this_host_are_seen() {
         ("0.0.0.0/1", true),
         ("64.0.0.0/2", true),
         ("126.255.255.255-127.0.0.0", true),
+        ("126.0.0.0-128.0.0.0", true),
         ("128.0.0.0/1", false),
         ("::/1", true),
         ("::/0", false),
         ("0.0.0.0/0", false),
+        ("::0/0", false),
+        ("0:0::/0", false),
+        ("", false),
         ("203.0.113.7", false),
         ("203.0.113.0/24", false),
         ("2001:db8::7", false),
@@ -306,4 +310,25 @@ fn objects_without_list_maps_still_take_a_config() {
     let mut dataplane = Dataplane::new(maps);
     let request = ListChange::SetConfig(FullConfig::startup());
     assert_eq!(apply_to(&mut dataplane, request).unwrap().done, 1);
+}
+
+#[test]
+fn a_write_the_maps_refuse_is_told_from_a_read_that_failed() {
+    let key = PortPolicyKey {
+        port: 22,
+        proto: "tcp".to_owned(),
+        direction: "ingress".to_owned(),
+    };
+    for request in [
+        ListChange::SetConfig(FullConfig::startup()),
+        ListChange::SetPortPolicyConfig(PortPolicyConfig::default()),
+        ListChange::RemovePortPolicy(key),
+    ] {
+        let mut dataplane = tracking();
+        let watcher = Watcher::default();
+        watcher.watch(&mut dataplane.maps);
+        watcher.fail_after(0);
+        let refused = apply_to(&mut dataplane, request);
+        assert!(matches!(refused, Err(LocalError::Write(_))), "{refused:?}");
+    }
 }

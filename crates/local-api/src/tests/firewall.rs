@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use wafio_host_bpf::{
-    TraceAttachReport,
+    Map, MapError, TraceAttachReport,
     fake::{FakeMap, firewall_maps, trace_maps},
 };
 use wafio_host_enrich::{Containers, SocketList};
@@ -16,9 +16,7 @@ use super::{
     fakes::{FakeFirewall, FakeTrace, Mode, enforcer, map_sizes, settings},
     support::{BEARER, Server, TOKEN, api, call},
 };
-use crate::{
-    LocalToken, Services, firewall_changes::names_this_host, serve, sources::HostFirewall,
-};
+use crate::{LocalToken, Services, serve, sources::HostFirewall};
 
 const BLOCKLIST: &str = "/api/ebpf/blocklist";
 const RULES: &str = "/api/ebpf/port-policies";
@@ -62,44 +60,6 @@ async fn list_entries_are_added_listed_and_removed() {
     let bad = server.send("POST", BLOCKLIST, body).await;
     assert_eq!(bad.status, 400);
     assert_eq!(bad.json()["code"], "INVALID_IP");
-}
-
-#[test]
-fn entries_that_reach_this_host() {
-    for local in [
-        "127.0.0.1",
-        "127.5.5.5",
-        "127.0.0.0/8",
-        "127.0.0.1/32",
-        "::1",
-        "::1/128",
-        "::ffff:127.0.0.1",
-        "0.0.0.0",
-        "0.0.0.0/8",
-        "::",
-        " 127.0.0.1 ",
-        "0.0.0.0/1",
-        "64.0.0.0/2",
-        "::/1",
-        "126.0.0.0-128.0.0.0",
-    ] {
-        assert!(names_this_host(local), "{local:?}");
-    }
-    for other in [
-        "128.0.0.0/1",
-        "::0/0",
-        "0:0::/0",
-        "0.0.0.0/0",
-        "::/0",
-        "203.0.113.7",
-        "203.0.113.0/24",
-        "2001:db8::7",
-        "10.0.0.5",
-        "not-an-ip",
-        "",
-    ] {
-        assert!(!names_this_host(other), "{other:?}");
-    }
 }
 
 #[tokio::test]
@@ -235,6 +195,68 @@ async fn settings_are_written_and_read_back() {
         error.as_str().expect("an error").contains("window_ms"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_setting_the_maps_refuse_answers_with_the_reason() {
+    let mut maps = firewall_maps();
+    let config = FakeMap::array(1);
+    config.fail_after(0);
+    maps.config = config.boxed();
+    let server = live(FakeFirewall::over(Mode::Live, maps, 16)).await;
+    let body = r#"{"global":{"enabled":true}}"#;
+    let reply = server.send("PUT", "/api/ebpf/config", body).await;
+    assert_eq!(reply.status, 500, "{}", reply.text());
+    assert_eq!(
+        reply.json(),
+        json!({ "error": "map: write failed by the test" })
+    );
+}
+
+/// A map that answers nothing.
+struct Unreadable;
+
+fn refused<T>() -> Result<T, MapError> {
+    Err(MapError::Missing("unreadable"))
+}
+
+impl<K, V> Map<K, V> for Unreadable {
+    fn get(&self, _: &K) -> Result<Option<V>, MapError> {
+        refused()
+    }
+
+    fn insert(&mut self, _: &K, _: &V) -> Result<(), MapError> {
+        refused()
+    }
+
+    fn insert_new(&mut self, _: &K, _: &V) -> Result<bool, MapError> {
+        refused()
+    }
+
+    fn remove(&mut self, _: &K) -> Result<bool, MapError> {
+        refused()
+    }
+
+    fn for_each(&self, _: &mut dyn FnMut(&K, &V)) -> Result<(), MapError> {
+        refused()
+    }
+
+    fn capacity(&self) -> u32 {
+        0
+    }
+}
+
+#[tokio::test]
+async fn a_table_that_cannot_be_read_is_not_answered_as_an_empty_one() {
+    let mut maps = firewall_maps();
+    maps.conntrack = Box::new(Unreadable);
+    maps.bandwidth = Box::new(Unreadable);
+    maps.geo_blocked = Box::new(Unreadable);
+    let server = live(FakeFirewall::over(Mode::Live, maps, 16)).await;
+    for table in ["connections", "bandwidth", "geo/blocked"] {
+        let reply = server.get(&format!("/api/ebpf/{table}")).await;
+        assert_eq!(reply.status, 500, "{table}: {}", reply.text());
+    }
 }
 
 fn trace_runtime() -> (TraceRuntime, wafio_host_protect::Background) {

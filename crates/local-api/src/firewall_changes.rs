@@ -1,17 +1,12 @@
 //! The POST, PUT and DELETE routes under `/api/ebpf/` that change the firewall.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
-
 use hyper::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use wafio_host_firewall::LocalError;
-use wafio_host_model::{
-    firewall::{
-        CountryEntry, FullConfig, GuardCode, IpEntry, ListChange, ListOutcome, PortPolicy,
-        PortPolicyConfig, PortPolicyKey,
-    },
-    ip::IpPrefix,
+use wafio_host_firewall::{LocalError, reaches_this_host};
+use wafio_host_model::firewall::{
+    CountryEntry, FullConfig, GuardCode, IpEntry, ListChange, ListOutcome, PortPolicy,
+    PortPolicyConfig, PortPolicyKey,
 };
 
 use crate::{
@@ -79,6 +74,10 @@ fn refused(error: LocalError, invalid: fn(String) -> Answer) -> Answer {
             tracing::warn!("local API: firewall change: {cause}");
             server_error("could not read firewall state for lockout validation".to_owned())
         }
+        LocalError::Write(cause) => {
+            tracing::warn!("local API: firewall change: {cause}");
+            server_error(cause.to_string())
+        }
     }
 }
 
@@ -132,26 +131,6 @@ fn without_entry(error: &str) -> String {
     message.to_owned()
 }
 
-/// Whether an entry names or covers loopback or the unspecified address. A `/0` is the wildcard the lockout check
-/// judges.
-pub(crate) fn names_this_host(entry: &str) -> bool {
-    let Ok(prefixes) = IpPrefix::cover(entry) else {
-        return false;
-    };
-    let loopback = [
-        IpPrefix::new(Ipv4Addr::new(127, 0, 0, 0).into(), 8),
-        IpPrefix::new(Ipv6Addr::LOCALHOST.into(), 128),
-    ];
-    prefixes.iter().any(|prefix| {
-        prefix.length() > 0
-            && (prefix.address().is_unspecified()
-                || loopback
-                    .iter()
-                    .flatten()
-                    .any(|local| local.contains(prefix) || prefix.contains(local)))
-    })
-}
-
 /// Refuses an entry for this host before it asks whether the dataplane runs.
 pub(crate) fn add_blocked<F: HostFirewall>(
     firewall: Option<&F>,
@@ -159,7 +138,7 @@ pub(crate) fn add_blocked<F: HostFirewall>(
 ) -> Result<Answer, Answer> {
     let request = entries(body)?;
     let list = request.entries.unwrap_or_default();
-    if list.iter().any(|entry| names_this_host(&entry.ip)) {
+    if list.iter().any(|entry| reaches_this_host(&entry.ip)) {
         return Err(local_address(
             "loopback and unspecified addresses cannot be blocked",
         ));

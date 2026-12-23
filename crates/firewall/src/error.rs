@@ -49,8 +49,12 @@ pub enum LocalError {
     /// The country lists cannot be changed on the host while allow mode is on.
     #[error("geo allow mode is active; change countries from the control plane")]
     GeoAllowActive,
+    /// The maps could not be read; no map was changed.
     #[error(transparent)]
     Map(#[from] MapError),
+    /// A map refused the write of a setting.
+    #[error(transparent)]
+    Write(MapError),
 }
 
 #[derive(Debug, Error)]

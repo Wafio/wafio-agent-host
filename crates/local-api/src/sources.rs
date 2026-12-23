@@ -80,15 +80,15 @@ impl HostFirewall for Firewall {
     }
 
     fn geo_policy(&self) -> Read<GeoPolicy> {
-        Ok(Firewall::geo_policy(self))
+        text(Firewall::geo_policy(self))
     }
 
     fn connections(&self, limit: usize) -> Read<Vec<Connection>> {
-        Ok(Firewall::connections(self, limit))
+        text(Firewall::connections(self, limit))
     }
 
     fn bandwidth(&self, limit: usize) -> Read<Vec<BandwidthRow>> {
-        Ok(Firewall::bandwidth(self, limit))
+        text(Firewall::bandwidth(self, limit))
     }
 
     fn events(&self, after: Option<u64>, limit: usize) -> RecentPage<Arc<FirewallEvent>> {
