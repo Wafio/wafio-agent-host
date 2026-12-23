@@ -237,10 +237,21 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("load TC: %w", err)
 	}
 
+	// Offset that turns bpf_ktime_get_ns into wall-clock time.
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
+		monoNow := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)*time.Nanosecond
+		m.bootTimeOffset = time.Duration(time.Now().UnixNano()) - monoNow
+	}
+
 	if err := m.attachXDP(); err != nil {
 		m.cleanup()
 		return fmt.Errorf("attach XDP: %w", err)
 	}
+
+	// Before TC sees a container's packet: it would record the answers of a
+	// published port as a connection the host opened.
+	m.takeOverForwarded()
 
 	if err := m.attachTC(); err != nil {
 		m.cleanup()
@@ -253,13 +264,6 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	if err := m.startPerfReader(); err != nil {
 		m.log.Printf("WARN: start perf reader: %v", err)
-	}
-
-	// Offset that turns bpf_ktime_get_ns into wall-clock time.
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
-		monoNow := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)*time.Nanosecond
-		m.bootTimeOffset = time.Duration(time.Now().UnixNano()) - monoNow
 	}
 
 	bgCtx, cancel := context.WithCancel(ctx)

@@ -22,13 +22,14 @@ lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
 tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage)$'}
-scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer)$'}
-image=wafio-kernel-lab:1
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurviveRestart)$'}
+image=wafio-kernel-lab:2
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13)
 
 # fetch <name>: the newest generic kernel image of a release, from its own
-# archive, with the modules the scenarios need (veth, and TC before 6.6).
+# archive, with the modules the scenarios need (veth, TC before 6.6, address
+# translation) and order.txt, which names them dependencies first.
 fetch() {
   local name=$1 base
   case $name in
@@ -39,7 +40,7 @@ fetch() {
     debian13) base=debian:13-slim ;;
     *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && [ -s "$cache/$name/modules/veth.ko" ] && return 0
+  [ -s "$cache/$name/vmlinuz" ] && grep -qs nft_masq "$cache/$name/modules/order.txt" && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
   docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
@@ -62,17 +63,24 @@ fetch() {
     case $NAME in ubuntu*) apt-get download "${pkg/image/modules}" >/dev/null 2>&1 ;; esac
     for deb in ./*.deb; do dpkg-deb -x "$deb" /tmp/x; done
     cp /tmp/x/boot/vmlinuz-* /out/vmlinuz
-    apt-get install -y -q --no-install-recommends xz-utils zstd >/dev/null 2>&1
+    apt-get install -y -q --no-install-recommends kmod xz-utils zstd >/dev/null 2>&1
+    [ -d /tmp/x/lib ] || ln -s usr/lib /tmp/x/lib
+    release=$(ls /tmp/x/lib/modules)
+    depmod -b /tmp/x "$release"
     mkdir -p /out/modules
-    for m in veth sch_ingress cls_bpf; do
-      f=$(find /tmp/x -name "$m.ko*" | head -1)
+    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink; do
+      modprobe -d /tmp/x -S "$release" --show-depends "$m"
+    done > /tmp/depends
+    awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
+      m=$(basename "$f" | sed "s/\.ko.*//").ko
       case $f in
-        *.ko) cp "$f" "/out/modules/$m.ko" ;;
-        *.xz) xz -dc "$f" > "/out/modules/$m.ko" ;;
-        *.zst) zstd -dcq "$f" > "/out/modules/$m.ko" ;;
-        *) echo "no module $m in $pkg" >&2; exit 1 ;;
+        *.ko) cp "$f" "/out/modules/$m" ;;
+        *.xz) xz -dc "$f" > "/out/modules/$m" ;;
+        *.zst) zstd -dcq "$f" > "/out/modules/$m" ;;
       esac
-    done
+      echo "$m"
+    done > /tmp/order
+    cp /tmp/order /out/modules/order.txt
     chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
 }
 
@@ -92,7 +100,7 @@ cp -r build/ebpf "$work/root/objs/ebpf"
 cp build/ebpf-kernel.test build/ebpf-vm-scenarios.test "$work/root/objs/"
 for k in "${kernels[@]}"; do
   mkdir -p "$work/root/modules/$k"
-  cp "$cache/$k"/modules/*.ko "$work/root/modules/$k/"
+  cp "$cache/$k"/modules/* "$work/root/modules/$k/"
 done
 cp "$lab/init" "$work/root/init"
 printf '%s' "$tests" > "$work/root/lab-tests"
@@ -103,6 +111,8 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
   for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true; do ln -s busybox $r/bin/$a; done
+  cp /usr/sbin/nft $r/bin/
+  cp -L --parents $(ldd /usr/sbin/nft | grep -o "/[^ ]*") $r/
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'

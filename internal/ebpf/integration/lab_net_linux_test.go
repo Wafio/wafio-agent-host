@@ -285,7 +285,11 @@ func (p *labPeer) run(t *testing.T) {
 		case "push":
 			go p.push(f[1])
 		case "pushnow":
-			p.pushNow()
+			p.pushNow([]byte("push\n"))
+		case "pushbytes":
+			p.pushNow(make([]byte, atoi(f[1])))
+		case "stream":
+			go p.stream(atoi(f[1]), atoi(f[2]))
 		case "legit":
 			go p.legit(f[1], atoi(f[2]), atoi(f[3]), f[4])
 		case "flood":
@@ -310,7 +314,9 @@ func (p *labPeer) run(t *testing.T) {
 		case "halfclose":
 			p.say("halfclose %s", halfClose(f[1]))
 		case "hold":
-			p.hold(f[1])
+			p.hold(f[1], strings.Join(f[2:], ""))
+		case "holdread":
+			go p.holdRead(p.held, atoi(f[1]))
 		case "holdwrite":
 			p.say("holdwrite %s", writeResult(p.held))
 		case "forget":
@@ -357,12 +363,13 @@ func (p *labPeer) push(addr string) {
 	}
 }
 
-func (p *labPeer) pushNow() {
+func (p *labPeer) pushNow(data []byte) {
 	pushMu.Lock()
 	defer pushMu.Unlock()
 	sent := 0
 	for _, c := range pushConns {
-		if _, err := c.Write([]byte("push\n")); err == nil {
+		_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write(data); err == nil {
 			sent++
 		}
 	}

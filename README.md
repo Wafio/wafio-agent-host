@@ -603,7 +603,12 @@ map. Every restart loses the conntrack table, the detection counters, the jail,
 the bandwidth accounting and the geoip cache, whatever the size; the policy comes
 back from the last good state. Inbound flows to allowed ports pass and TC adopts
 them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers on
-the host's next outbound packet. Jail entries return when the WAF agent jails the
+the host's next outbound packet. A TCP connection the host forwards, of a container
+or a guest, has no socket here: before TC attaches, the start copies those that cross
+the interface from the kernel's own table (netfilter conntrack, which address
+translation uses). It takes only connections that both sides use, reads for at most a
+second, enough for about 50000 of them, and logs how many it took over. Every packet
+still meets the port policy. Jail entries return when the WAF agent jails the
 address again. Geo allow mode starts its grace again. The last good restore cannot
 fail on size, because the egress capacity does not depend on the scale. TC takes
 size and flags of every shared map from the XDP map, so a size difference between
@@ -613,13 +618,14 @@ killed agent left behind. Between the old programs detaching and the new ones
 attaching the host runs unfiltered; `docs/lab.md` has the measured time.
 
 **Known limits.** Under egress Deny All, a DNAT or container flow whose entry was
-evicted or lost is cut until the client reconnects: the socket proof sees only
-sockets of the host namespace, and a fix needs the netfilter conntrack kfuncs
-(kernel 6.0 and later). Host-opened UDP has no proof and recovers only on the
-host's next outbound packet. An agent with old objects ignores the setting, and a
-new agent with old objects sizes the maps by name but keeps an LRU jail (no full
-signal) and has no socket proof; the bundle ships the objects with the binary, so
-this happens only on a mixed manual install.
+evicted is cut until the client reconnects: the socket proof sees only sockets of
+the host namespace, and a fix needs the netfilter conntrack kfuncs (kernel 6.0 and
+later). After a restart the same holds on a host without the netfilter table and on
+an interface that no route names, such as a member of a bond or bridge. Host-opened
+UDP has no proof and recovers only on the host's next outbound packet. An agent with
+old objects ignores the setting, and a new agent with old objects sizes the maps by
+name but keeps an LRU jail (no full signal) and has no socket proof; the bundle ships
+the objects with the binary, so this happens only on a mixed manual install.
 
 ### What a default deny drops
 

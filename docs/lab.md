@@ -157,8 +157,8 @@ Two scenarios in `firewall_protocols_linux_test.go` use the pair too:
 
 The scenarios in `firewall_connections_linux_test.go` make real connections under a
 default deny in one direction. The container is a second pair that reaches the first
-through the host, without address translation. A `FORWARD` drop policy of the machine
-stops it, so run them in a VM or a network namespace.
+through the host, without address translation unless a scenario says so. A `FORWARD`
+drop policy of the machine stops it, so run them in a VM or a network namespace.
 
 - `TestVMScenarioLostConnectionIsReset`: a client that uses a connection the host
   lost gets the host's reset under egress Deny All.
@@ -171,13 +171,17 @@ stops it, so run them in a VM or a network namespace.
   fail at once under ingress Deny All, on the host and in a container.
 - `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
   gets the whole answer, on the host and in a container.
+- `TestVMScenarioContainerFlowsSurviveRestart`: with `nft` translating addresses as a
+  container runtime does, a download of a container, a published port and a routed
+  container go on through a restart of the firewall under Deny All in both directions,
+  quiet or in the middle of a transfer.
 
 ### Running them in QEMU
 
 `scripts/kernel-lab/run.sh` does this for the connection scenarios
 (`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
-kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the
-guest is a busybox initramfs with no module tree. Extract those three modules from the
+kernels build veth, `sch_ingress`, `cls_bpf` and address translation as modules, and the
+guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with
 `ip link set lo up` for the loopback sockets of the socket proof tests and
