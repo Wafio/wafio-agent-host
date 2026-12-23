@@ -197,17 +197,22 @@ func (r *rig) startAgent(ctx context.Context) (lab.Startup, error) {
 func (r *rig) awaitStart(ctx context.Context, execNs int64) (lab.Startup, error) {
 	var st lab.Startup
 	var xdp, ready int64
+	// A probe of an agent that listens before it serves blocks until its timeout, so XDP is polled beside it.
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	defer stopPoll()
+	attached := stampWhen(pollCtx, xdpAttached)
 	deadline := time.Now().Add(startLimit)
 	for time.Now().Before(deadline) {
-		if xdp == 0 && xdpAttached() {
-			xdp = clock.Now()
-		}
 		if ready == 0 && r.api.Healthy(ctx) {
 			ready = clock.Now()
 		}
 		if ready != 0 {
 			var c cpadmin.Counts
 			if err := r.cp.Counts(ctx, &c); err == nil && c.FirstStateAckNs != 0 {
+				select {
+				case xdp = <-attached:
+				default:
+				}
 				if xdp != 0 {
 					st.XDPMs = clock.Ms(xdp - execNs)
 				}
@@ -222,6 +227,21 @@ func (r *rig) awaitStart(ctx context.Context, execNs int64) (lab.Startup, error)
 		time.Sleep(2 * time.Millisecond)
 	}
 	return st, errors.New("the agent did not come up with its first policy in time")
+}
+
+// stampWhen sends the time cond first holds.
+func stampWhen(ctx context.Context, cond func() bool) <-chan int64 {
+	at := make(chan int64, 1)
+	go func() {
+		for ctx.Err() == nil {
+			if cond() {
+				at <- clock.Now()
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	return at
 }
 
 func xdpAttached() bool {

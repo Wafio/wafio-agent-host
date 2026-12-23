@@ -5,7 +5,7 @@ use std::{convert::Infallible, io, net::SocketAddr, sync::Arc, time::Duration};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
-    header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderValue, SERVER, WWW_AUTHENTICATE},
+    header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE},
     server::conn::http1,
     service::service_fn,
 };
@@ -242,11 +242,10 @@ async fn blocking(handler: impl FnOnce() -> Answer + Send + 'static) -> Response
     answer.into_response()
 }
 
-/// Open to all, and with no name of the server.
+/// Open to all.
 fn health() -> Response<Body> {
     let mut response = Answer::untyped(StatusCode::OK, r#"{"ok":true}"#).into_response();
     let headers = response.headers_mut();
-    headers.remove(SERVER);
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     response
 }

@@ -18,6 +18,27 @@ use tracing_subscriber::{
 
 pub(crate) use zone::{LocalTime, Zone};
 
+/// Operators search by these marks. They go by the module that logs, so a library needs none in its messages.
+const MARKS: [(&str, &str); 6] = [
+    ("wafio_host_firewall", "[ebpf] "),
+    ("wafio_host_bpf::firewall_program", "[ebpf] "),
+    ("wafio_host_bpf::loader::firewall", "[ebpf] "),
+    ("wafio_host_bpf::loader::trace", "[trace] "),
+    ("wafio_host_bpf::trace_", "[trace] "),
+    ("wafio_host_enforce", "[trace] "),
+];
+
+/// Nothing for a message that carries its own mark.
+fn mark(target: &str, message: &str) -> &'static str {
+    if message.starts_with('[') {
+        return "";
+    }
+    MARKS
+        .iter()
+        .find(|(module, _)| target.starts_with(module))
+        .map_or("", |(_, mark)| mark)
+}
+
 /// The time and the message, without level or target: the messages say WARNING themselves.
 struct Plain(Zone);
 
@@ -32,9 +53,12 @@ where
         mut line: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        write!(line, "{} ", self.0.local(unix_now()))?;
-        context.field_format().format_fields(line.by_ref(), event)?;
-        writeln!(line)
+        let mut message = String::new();
+        context
+            .field_format()
+            .format_fields(Writer::new(&mut message), event)?;
+        let mark = mark(event.metadata().target(), &message);
+        writeln!(line, "{} {mark}{message}", self.0.local(unix_now()))
     }
 }
 

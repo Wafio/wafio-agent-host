@@ -212,6 +212,8 @@ fn conntrack_stays_on_while_allow_mode_is_live() {
     config.global.enable_geoblock = true;
     apply_to(&mut dataplane, ListChange::SetConfig(config.clone())).unwrap();
     config.global.enable_conntrack = false;
+    // A limit that is out of range too does not take the answer from the lockout.
+    config.port_scan.max_unique_ports = 100_000;
     match apply_to(&mut dataplane, ListChange::SetConfig(config)) {
         Err(LocalError::Refused(finding)) => assert_eq!(finding.code, GuardCode::ConntrackRequired),
         other => panic!("{other:?}"),

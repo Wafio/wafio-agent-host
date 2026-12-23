@@ -182,7 +182,7 @@ fn warn_full(row: &MapCapacity, sizes: &MapSizes) {
         .parse()
         .unwrap_or(sizes.scale);
     tracing::warn!(
-        "eBPF map {} is full ({} entries). Map scale {scale} ({}): raise WAFIO_EBPF_MAP_SCALE (at most 1) or look for \
+        "WARN: eBPF map {} is full ({} entries). Map scale {scale} ({}): raise WAFIO_EBPF_MAP_SCALE (at most 1) or look for \
          a flood",
         row.name,
         row.max_entries,
