@@ -42,6 +42,9 @@ func LastingStartError(err error) bool {
 		slices.ContainsFunc([]error{unix.EOPNOTSUPP, unix.ENOENT, unix.ERANGE, unix.EINVAL, kernelNotSupported}, is)
 }
 
+// ErrNotRunning: the firewall did not start or has stopped.
+var ErrNotRunning = errNotRunning
+
 // linkByName asks for one interface; net.InterfaceByName reads them all.
 func linkByName(name string) (*netlink.LinkAttrs, error) {
 	l, err := netlink.LinkByName(name)
