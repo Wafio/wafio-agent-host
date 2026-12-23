@@ -179,8 +179,8 @@ fn ranges(dataset: Option<Resolve<'_>>, codes: &[CountryCode]) -> Result<Vec<IpP
     let resolve = dataset.ok_or_else(|| {
         Failure::new(
             NO_DATASET,
-            "the block list needs the GeoIP country database on the host agent (security data geoip-country); none \
-             is loaded, so no country is blocked",
+            "no GeoIP country database is loaded on the host agent (security data geoip-country): the blocked \
+             countries are not blocked",
         )
     })?;
     let prefixes = resolve(codes).map_err(|error| {
