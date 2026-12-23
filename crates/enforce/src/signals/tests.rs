@@ -1,5 +1,6 @@
 use std::process::{Child, Command};
 
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 use wafio_host_protect::ProcessRef;
 
 use super::{KillOutcome, PidfdSignals, Signals, stat_start_ticks};
@@ -41,6 +42,22 @@ fn a_process_that_cannot_be_told_apart_is_left_alone() {
         assert!(child.try_wait().unwrap().is_none(), "still running");
     }
     child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_start_time_mismatch_of_a_process_that_ended_is_an_exit() {
+    let signals = PidfdSignals::detect();
+    let (mut child, start_ns) = sleeper();
+    child.kill().unwrap();
+    // Ended and not reaped: the id and its stat stay.
+    waitid(
+        WaitId::Pid(Pid::from_child(&child)),
+        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+    )
+    .unwrap();
+    let other = start_ns + 1_000_000_000;
+    assert_eq!(signals.kill(process(&child, other)), KillOutcome::Exited);
     child.wait().unwrap();
 }
 
