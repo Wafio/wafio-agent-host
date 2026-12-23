@@ -223,6 +223,9 @@ type ProtectedProcessSet struct {
 	comms map[string]struct{} // same names truncated to TASK_COMM_LEN-1
 	exes  map[string]struct{} // exact executable paths
 	units map[string]string   // exe path -> system unit it must run in
+	// untracedOnly: the paths the operator bound to a unit. A tracer can make
+	// such a process run code of its own.
+	untracedOnly map[string]bool
 
 	// leads is what the last refreshExeLeads found. Replaced as a whole.
 	leads atomic.Pointer[exeLeads]
@@ -345,6 +348,9 @@ type procIdentity struct {
 	// unprivileged user can run a genuine, non-setuid protected binary, but
 	// never as root.
 	rootUIDs tri
+	// untraced: no process traces this one. Read only for a path in
+	// untracedOnly.
+	untraced tri
 	// preload: the initial environment asks the dynamic loader to inject code
 	// (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH), which makes a genuine binary run
 	// foreign code in-process.
@@ -437,6 +443,9 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 		return false, ""
 	}
 	if unit, ok := s.units[exe]; ok && id.cgroup != "/system.slice/"+unit {
+		return false, ""
+	}
+	if s.untracedOnly[exe] && id.untraced != triYes {
 		return false, ""
 	}
 	if configured {
@@ -584,6 +593,9 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	id.hostMntNS = sameHostMountNS(procRoot, dir)
 	id.hostExe, id.untrusted, id.exeFile = hostExeCheck(procRoot, dir, link, s.walkOf(exe))
 	id.rootUIDs = rootUIDs(filepath.Join(dir, "status"))
+	if s.untracedOnly[exe] {
+		id.untraced = untraced(filepath.Join(dir, "status"))
+	}
 	if s.units[exe] != "" {
 		id.cgroup = unitCgroup(procRoot, dir, pid, s.units[exe])
 	}
@@ -831,6 +843,20 @@ func rootUIDs(statusPath string) tri {
 			}
 		}
 		return triYes
+	}
+	return triUnknown
+}
+
+// untraced reads the "TracerPid:" line of /proc/<pid>/status.
+func untraced(statusPath string) tri {
+	data, err := os.ReadFile(statusPath)
+	if err != nil {
+		return triUnknown
+	}
+	for line := range strings.Lines(string(data)) {
+		if pid, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+			return triOf(strings.TrimSpace(pid) == "0")
+		}
 	}
 	return triUnknown
 }

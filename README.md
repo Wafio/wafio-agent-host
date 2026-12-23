@@ -519,7 +519,13 @@ the children are marked at the next refresh and the agent logs how many were
 refused.
 
 Add daemons with `WAFIO_PROTECTED_PROCESSES` (basenames) and
-`WAFIO_PROTECTED_EXE_PATHS` (absolute paths); `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
+`WAFIO_PROTECTED_EXE_PATHS` (absolute paths). An exe path written
+`<path>@<name>.service` protects that binary only inside the cgroup
+`/system.slice/<name>.service` and only while no process traces it, so a user who
+starts the same binary by hand gets no protection from it. The unit name is at
+most 46 bytes, and an instance of a template unit cannot be named. A plain path
+protects the binary wherever and by whomever it runs, and the agent says so once
+at start. `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
 replaces the built-in names and the built-in unit-bound paths (WAF agent, systemd-networkd) instead of extending them. A
 shell or interpreter in the list is accepted with a warning, because every
 process running it would become unkillable: any user for a path, root for a name.
