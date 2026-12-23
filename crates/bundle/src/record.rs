@@ -18,7 +18,7 @@ pub(crate) struct Record {
     pub generation: i64,
     #[serde(default)]
     pub saved_at: Timestamp,
-    /// The pinned endpoints, to pin again at a start where the name does not resolve.
+    /// The endpoints that completed a handshake, pinned again at the next start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     control_plane: Vec<String>,
     /// The `ebpf_state` section as the control plane sent it.
@@ -30,14 +30,14 @@ impl Record {
     pub fn new(
         generation: i64,
         saved_at: Timestamp,
-        pinned: &[SocketAddr],
+        verified: &[SocketAddr],
         state: &str,
     ) -> serde_json::Result<Self> {
         Ok(Self {
             version: VERSION,
             generation,
             saved_at,
-            control_plane: texts(pinned),
+            control_plane: texts(verified),
             state: RawValue::from_string(compact(state))?,
         })
     }
@@ -69,8 +69,8 @@ impl Record {
     }
 
     /// `true` when this changes the record.
-    pub fn set_endpoints(&mut self, pinned: &[SocketAddr]) -> bool {
-        let next = texts(pinned);
+    pub fn set_endpoints(&mut self, verified: &[SocketAddr]) -> bool {
+        let next = texts(verified);
         let changed = self.control_plane != next;
         self.control_plane = next;
         changed

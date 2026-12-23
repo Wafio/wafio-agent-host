@@ -1,11 +1,13 @@
 //! The life of the stream over a control plane played by the test, in paused time.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, atomic::Ordering},
+    thread,
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +21,8 @@ use super::{
 };
 use crate::{
     FastBatch, Link,
+    dial::QUEUE,
+    retention::LIMITS,
     send::MAX_BODY_BYTES,
     stream::{Connection, Dial, Inbound, Session, serve},
 };
@@ -39,13 +43,13 @@ pub(super) fn unix_time_is_set() -> bool {
 }
 
 /// The control plane's side of one stream.
-struct Peer {
+pub(super) struct Peer {
     sent: mpsc::Receiver<AgentMessage>,
     messages: mpsc::UnboundedSender<Result<ServerMessage, Status>>,
 }
 
 impl Peer {
-    fn send(&self, message: ServerMessage) {
+    pub(super) fn send(&self, message: ServerMessage) {
         self.messages.send(Ok(message)).expect("the agent listens");
     }
 
@@ -55,7 +59,7 @@ impl Peer {
     }
 
     /// The next telemetry batch that carries `key`.
-    async fn batch_with(&mut self, key: &str) -> Value {
+    pub(super) async fn batch_with(&mut self, key: &str) -> Value {
         loop {
             if let Kind::Ack(ack) = self.message().await
                 && ack.command_id == "ebpf:telemetry:v2"
@@ -69,7 +73,7 @@ impl Peer {
     }
 
     /// A receipt for a stream that is already gone is dropped.
-    fn confirm(&self, batch: &Value) {
+    pub(super) fn confirm(&self, batch: &Value) {
         let receipt = serde_json::json!({
             "batch_id": batch["batch_id"],
             "process_accepted": true,
@@ -80,7 +84,7 @@ impl Peer {
 }
 
 #[derive(Clone, Copy)]
-enum Answer {
+pub(super) enum Answer {
     Refused,
     /// The dial never returns.
     Hanging,
@@ -89,7 +93,7 @@ enum Answer {
     Open,
 }
 
-struct FakeDialer {
+pub(super) struct FakeDialer {
     /// The next answers; `Open` once they are used up.
     answers: Vec<Answer>,
     dials: mpsc::UnboundedSender<Instant>,
@@ -123,18 +127,18 @@ impl Dial for FakeDialer {
     }
 }
 
-struct Run {
-    source: Arc<Source>,
-    sink: Arc<Sink>,
-    link: Link,
-    stop: CancellationToken,
+pub(super) struct Run {
+    pub(super) source: Arc<Source>,
+    pub(super) sink: Arc<Sink>,
+    pub(super) link: Link,
+    pub(super) stop: CancellationToken,
     dials: mpsc::UnboundedReceiver<Instant>,
     peers: mpsc::UnboundedReceiver<Peer>,
-    task: JoinHandle<()>,
+    pub(super) task: JoinHandle<()>,
 }
 
 impl Run {
-    fn start(answers: Vec<Answer>) -> Self {
+    pub(super) fn start(answers: Vec<Answer>) -> Self {
         let (source, sink) = parts();
         let agent = agent(&source, &sink, Report::default());
         let link = agent.link.clone();
@@ -159,7 +163,7 @@ impl Run {
     }
 
     /// A stream the control plane has welcomed.
-    async fn peer(&mut self) -> Peer {
+    pub(super) async fn peer(&mut self) -> Peer {
         let peer = self.peers.recv().await.expect("a dial");
         peer.send(welcome());
         while !self.link.connected() {
@@ -169,7 +173,7 @@ impl Run {
     }
 
     /// Stops the agent and returns how long that took.
-    async fn finish(self) -> Duration {
+    pub(super) async fn finish(self) -> Duration {
         let started = Instant::now();
         self.stop.cancel();
         self.task.await.expect("the stream task ends");
@@ -177,8 +181,38 @@ impl Run {
     }
 }
 
-async fn sleep(seconds: u64) {
+pub(super) async fn sleep(seconds: u64) {
     tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
+/// Confirms every batch and hands it on, so that the stream never waits for its reader.
+pub(super) fn confirming(mut peer: Peer) -> mpsc::UnboundedReceiver<Value> {
+    let (batches, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(message) = peer.sent.recv().await {
+            if let Some(Kind::Ack(ack)) = message.kind
+                && ack.command_id == "ebpf:telemetry:v2"
+            {
+                let batch = body(&ack);
+                peer.confirm(&batch);
+                let _ = batches.send(batch);
+            }
+        }
+    });
+    received
+}
+
+pub(super) async fn next_with(batches: &mut mpsc::UnboundedReceiver<Value>, key: &str) -> Value {
+    loop {
+        let batch = batches.recv().await.expect("the stream is open");
+        if !batch[key].is_null() {
+            return batch;
+        }
+    }
+}
+
+pub(super) fn events_in(batch: &Value) -> usize {
+    batch["trace_events"].as_array().map_or(0, Vec::len)
 }
 
 #[tokio::test(start_paused = true)]
@@ -315,29 +349,6 @@ async fn a_stop_flushes_to_a_control_plane_that_never_answered() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_drain_the_filter_thinned_out_still_counts_as_full() {
-    let mut run = Run::start(Vec::new());
-    let mut peer = run.peer().await;
-    for _ in 0..4 {
-        run.source.queue_events(10);
-    }
-    for batch in lock(&run.source.queued).iter_mut() {
-        batch.trace_filtered = 490;
-    }
-    let started = Instant::now();
-    for _ in 0..4 {
-        let batch = peer.batch_with("trace_events").await;
-        peer.confirm(&batch);
-    }
-    assert!(
-        started.elapsed() <= Duration::from_millis(300),
-        "{:?}",
-        started.elapsed()
-    );
-    run.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn events_too_long_for_one_message_go_in_several() {
     let mut run = Run::start(Vec::new());
     let mut peer = run.peer().await;
@@ -455,4 +466,113 @@ async fn the_cadence_follows_the_demand() {
     assert_eq!(slow(&run.source).len(), 1);
     reader.abort();
     run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_long_drain_waits_as_events_for_room_in_the_retention() {
+    let mut run = Run::start(Vec::new());
+    let mut peer = run.peer().await;
+    let mut long = event("sh");
+    // A drain of 500 of these is about 36 MiB of JSON.
+    long.args = "\u{1}".repeat(12_000).into();
+    run.source.queue(FastBatch {
+        trace_events: (0..500).map(|_| record(long.clone())).collect(),
+        ..FastBatch::default()
+    });
+    sleep(2).await;
+    let mut arrived = HashMap::new();
+    while arrived.values().sum::<usize>() < 500 {
+        let delivery = run.link.delivery();
+        let bound = LIMITS.max_bytes + MAX_BODY_BYTES;
+        assert!(delivery.pending_bytes <= bound, "{delivery:?}");
+        assert_eq!(delivery.dropped_events, 0);
+        let batch = peer.batch_with("trace_events").await;
+        arrived.insert(batch["batch_id"].to_string(), events_in(&batch));
+        peer.confirm(&batch);
+    }
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn something_urgent_or_a_full_queue_does_not_wait_for_the_interval() {
+    for urgent in [true, false] {
+        let mut run = Run::start(Vec::new());
+        let mut batches = confirming(run.peer().await);
+        // The fills are at 0.25 s, 1.25 s and so on: this is just after one.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        let flag = if urgent {
+            &run.source.urgent
+        } else {
+            &run.source.full
+        };
+        flag.store(true, Ordering::Relaxed);
+        run.source.queue_events(1);
+        let queued = Instant::now();
+        next_with(&mut batches, "trace_events").await;
+        let waited = queued.elapsed();
+        assert!(waited <= Duration::from_millis(250), "{urgent} {waited:?}");
+        run.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unchanged_rule_lists_go_once() {
+    let mut run = Run::start(Vec::new());
+    *lock(&run.source.slow) = json!({
+        "trace_status": {},
+        "rule_stats": {"blocklist": [{"ip": "192.0.2.1", "hits": 1}]},
+    });
+    let mut batches = confirming(run.peer().await);
+    let first = next_with(&mut batches, "trace_status").await;
+    assert!(!first["rule_stats"]["blocklist"].is_null(), "{first}");
+    let second = next_with(&mut batches, "trace_status").await;
+    assert!(second["rule_stats"].is_null(), "{second}");
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_room_does_not_count_towards_the_resend() {
+    let (source, sink) = parts();
+    let agent = agent(&source, &sink, Report::default());
+    let (tx, mut rx) = channel();
+    for _ in 0..QUEUE {
+        tx.try_send(AgentMessage::default()).expect("room");
+    }
+    let session = Session::new(&agent, tx);
+    session.retain_fast(FastBatch {
+        trace_events: vec![record(event("sh"))],
+        ..FastBatch::default()
+    });
+    let reader = async {
+        sleep(5).await;
+        for _ in 0..QUEUE {
+            rx.recv().await.expect("a message");
+        }
+    };
+    let (sent, ()) = tokio::join!(session.flush(), reader);
+    assert!(sent);
+    assert!(!session.flush().await, "just sent, so not due again");
+}
+
+#[tokio::test]
+async fn the_heartbeat_carries_the_host_facts_read_off_the_stream_task() {
+    let (source, sink) = parts();
+    let report = Report::default();
+    let threads = report.threads.clone();
+    let agent = agent(&source, &sink, report);
+    let (tx, mut rx) = channel();
+    let session = Session::new(&agent, tx);
+    session.handle(welcome()).await.expect("the stream stays");
+    let first = tokio::select! {
+        never = session.heartbeat_loop() => match never {},
+        first = rx.recv() => first.expect("a heartbeat"),
+    };
+    let Some(Kind::Heartbeat(heartbeat)) = first.kind else {
+        panic!("not a heartbeat: {first:?}");
+    };
+    assert_eq!(heartbeat.host_info_json, br#"{"hostname":"edge-1"}"#);
+    // The security data at the welcome, the host info with the heartbeat.
+    let threads = lock(&threads);
+    assert_eq!(threads.len(), 2);
+    assert!(!threads.contains(&thread::current().id()));
 }

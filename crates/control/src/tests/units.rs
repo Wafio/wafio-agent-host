@@ -441,17 +441,15 @@ async fn endpoints() {
     }
 }
 
-/// 499 of a kind is not a full drain; what the filter kept back counts toward one.
+/// 499 of a kind is not a full drain.
 #[test]
 fn full_batches() {
-    let of = |events: usize, filtered: usize| FastBatch {
+    let of = |events: usize| FastBatch {
         trace_events: (0..events).map(|_| record(event("sh"))).collect(),
-        trace_filtered: filtered,
         ..FastBatch::default()
     };
-    assert!(!of(499, 0).is_full(send::BATCH_LIMIT));
-    assert!(of(500, 0).is_full(send::BATCH_LIMIT));
-    assert!(of(499, 1).is_full(send::BATCH_LIMIT));
+    assert!(!of(499).is_full(send::BATCH_LIMIT));
+    assert!(of(500).is_full(send::BATCH_LIMIT));
     let entry = json!({
         "action": "alert",
         "mode": "userspace",

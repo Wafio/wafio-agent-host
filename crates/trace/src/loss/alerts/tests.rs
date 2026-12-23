@@ -205,9 +205,8 @@ fn the_event_of_an_alert_is_significant_and_dated_to_the_second() {
     );
 }
 
-/// The golden files of these events are filed with the control stream that carries them.
 fn golden<I: DeserializeOwned>(name: &str) -> Vec<Case<I>> {
-    load(&format!("../../../control/tests/golden/loss_alerts_{name}"))
+    load(&format!("loss_alerts_{name}"))
 }
 
 fn check_alert<I>(case: &Case<I>, alert: Option<Alert>) {

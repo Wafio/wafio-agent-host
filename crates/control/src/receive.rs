@@ -63,7 +63,8 @@ impl Session<'_> {
 
     /// Which data files the host has, for the dashboard.
     async fn report_security_data(&self) {
-        let status = self.agent.report.security_data();
+        let status = off_task(&self.agent.report, |report| report.security_data()).await;
+        let status = status.unwrap_or_default();
         if status.is_empty() {
             return;
         }
@@ -95,7 +96,7 @@ impl Session<'_> {
             }
             "ebpf:telemetry:receipt" => {
                 if let Ok(receipt) = serde_json::from_slice::<Receipt>(&update.bundle_json) {
-                    self.retention(|retention, _| {
+                    self.agent.retention(|retention, _| {
                         retention.receipt(&receipt.batch_id, receipt.process_accepted);
                     });
                 }
