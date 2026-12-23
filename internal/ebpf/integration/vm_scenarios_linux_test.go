@@ -272,8 +272,7 @@ func TestVMScenarioIngressDenyRestart(t *testing.T) {
 	pg.expectAlive(t, "state B")
 	env.sshAlive(t, "state B")
 
-	// Agent restart: Stop removes the pins, so conntrack starts empty; only
-	// the VM's mid-flow ACKs re-track the established flows.
+	// Agent restart: the sessions opened before it go on.
 	if err := fw.stop(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}

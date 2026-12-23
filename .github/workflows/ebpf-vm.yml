@@ -120,6 +120,9 @@ jobs:
           # Every scenario opens sockets, BPF maps and objects: the default 1024
           # ran out across scenarios ("too many open files" loading the object).
           ulimit -n 65536
+          # An agent that looks for containers would start Docker through its socket
+          # unit, and Docker drops the forwarded packets of the scenarios.
+          systemctl stop docker.socket docker.service 2>/dev/null || true
           cd /host
           # /host is a 9p mount served by the QEMU process on the runner, whose
           # own descriptor limit the slirp port-forward connections share: read
