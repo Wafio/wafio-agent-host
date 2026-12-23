@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 // Every refusal below happens before a map changes, on a host with no
@@ -28,6 +30,7 @@ func TestApplyEBPFBundleRefusals(t *testing.T) {
 		{"duplicate policy id", `{"trace_policies":[` + alert("5") + `,` + alert("5") + `]}`, "invalid or duplicate policy identity"},
 		{"policies without a trace manager", `{"trace_policies":[` + alert("5") + `]}`, "runtime tracing unavailable"},
 		{"policies are checked before the state", `{"trace_policies":[` + alert("5") + `],"ebpf_state":null}`, "runtime tracing unavailable"},
+		{"trace settings with nothing to take them", `{"ebpf_state":{"trace_config":{"enabled":true}}}`, "runtime tracing unavailable"},
 		{"null state", `{"ebpf_state":null}`, "ebpf_state must be an object"},
 		{"state not an object", `{"ebpf_state":[]}`, "STATE_INVALID"},
 		{"state that fails validation", `{"ebpf_state":{"blocklist":[{"ip":"10.0.0.0/33"}]}}`, "the previous firewall policy stays in force"},
@@ -46,5 +49,15 @@ func TestApplyEBPFBundleRefusals(t *testing.T) {
 func TestApplyEBPFBundleAcceptsAnEmptyState(t *testing.T) {
 	if err := applyEBPFBundleWith([]byte(`{"ebpf_state":{}}`), 0, false); err != nil {
 		t.Fatalf("an empty desired state with no managers: %v", err)
+	}
+}
+
+// A tracer that did not start must not keep the firewall policy from the host.
+func TestTraceSettingsWithoutTracingDoNotRefuseTheFirewall(t *testing.T) {
+	previous := ebpfGRPCEBPFMgr
+	t.Cleanup(func() { ebpfGRPCEBPFMgr = previous })
+	ebpfGRPCEBPFMgr = &wafebpf.Manager{}
+	if err := applyTraceConfig(&wafebpf.TraceConfigAPI{Enabled: true}); err != nil {
+		t.Fatalf("trace settings on a host without tracing: %v", err)
 	}
 }
