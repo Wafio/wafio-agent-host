@@ -442,7 +442,10 @@ is the `array`.
 Trace events the agent sends wait in a send queue of 32,768 events. When the
 control plane takes events more slowly than the host produces them, a full queue
 drops the oldest event of the most droppable class first: noise, then watched,
-then significant. The trace status counts the drops by class (`queue_dropped_*`).
+then significant. Within significant, HIGH and alerted events go after the
+others, and kills, kill outcomes and CRITICAL events last. The trace status
+counts the drops by class (`queue_dropped_*`).
+
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.
 
@@ -515,6 +518,10 @@ An event queued undecided keeps its strings, and a file event with a long workin
 directory path takes about 9 KiB, so a full queue of them holds about 290 MiB. The
 slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
+
+The enforcement log is bounded too: when it is full it gives up its oldest least
+severe entry, so kills and critical events stay longest. Clearing it through the
+local API empties what the API shows; entries not yet sent are still sent.
 
 ### Memory use and map sizes
 

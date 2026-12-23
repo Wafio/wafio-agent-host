@@ -815,6 +815,8 @@ type EnforcementLogEntry struct {
 	// awaitingSince is when a userspace kill entry began waiting for its
 	// signal outcome (RecordSignalOutcome); zero once it has one. Not sent.
 	awaitingSince time.Time
+	// cleared: hidden from GetEnforcementLog, still waiting to be sent.
+	cleared bool
 	// stepDenied: BPF-LSM refused the step that completed this correlation
 	// chain (its arm held it). Not sent; it turns "process exited before the
 	// kill" into the outcome blocked.

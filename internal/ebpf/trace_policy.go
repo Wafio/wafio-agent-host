@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,12 +379,7 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			entry.awaitingSince = time.Now()
 		}
 
-		pe.enforcementLog = append(pe.enforcementLog, entry)
-		if len(pe.enforcementLog) > pe.maxLogEntries {
-			drop := len(pe.enforcementLog) - pe.maxLogEntries
-			pe.droppedLogEntries += u64FromInt(drop)
-			pe.enforcementLog = pe.enforcementLog[drop:]
-		}
+		pe.appendLogLocked(entry)
 	}
 
 	return bestAction, bestPolicyID
@@ -442,12 +438,7 @@ func (pe *PolicyEngine) RecordKernelEnforcement(evt TraceEvent) {
 		}
 	}
 
-	pe.enforcementLog = append(pe.enforcementLog, entry)
-	if len(pe.enforcementLog) > pe.maxLogEntries {
-		drop := len(pe.enforcementLog) - pe.maxLogEntries
-		pe.droppedLogEntries += u64FromInt(drop)
-		pe.enforcementLog = pe.enforcementLog[drop:]
-	}
+	pe.appendLogLocked(entry)
 }
 
 // matchPolicy checks if an event matches a policy's criteria.
@@ -689,26 +680,53 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 	}
 }
 
-// GetEnforcementLog returns up to limit entries (all when limit <= 0), newest
-// first.
+// appendLogLocked adds e. A full log gives up the oldest entry of its lowest
+// rank (logRank), e included, so a flood of cheap entries pushes out its own
+// kind before a kill or a critical event.
+func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
+	pe.enforcementLog = append(pe.enforcementLog, e)
+	for len(pe.enforcementLog) > pe.maxLogEntries {
+		victim, rank := 0, pe.enforcementLog[0].logRank()
+		for i := 1; i < len(pe.enforcementLog) && rank > 0; i++ {
+			if r := pe.enforcementLog[i].logRank(); r < rank {
+				victim, rank = i, r
+			}
+		}
+		// Close the gap from the shorter side.
+		if victim < len(pe.enforcementLog)/2 {
+			copy(pe.enforcementLog[1:victim+1], pe.enforcementLog[:victim])
+			pe.enforcementLog[0] = EnforcementLogEntry{}
+			pe.enforcementLog = pe.enforcementLog[1:]
+		} else {
+			pe.enforcementLog = slices.Delete(pe.enforcementLog, victim, victim+1)
+		}
+		pe.droppedLogEntries++
+	}
+}
+
+// logRank orders entries for eviction: kills and critical events last, then
+// HIGH events.
+func (e *EnforcementLogEntry) logRank() int {
+	switch {
+	case e.Action == "kill" || e.Event.Severity >= SevCritical:
+		return 2
+	case e.Event.Severity >= SevHigh:
+		return 1
+	}
+	return 0
+}
+
+// GetEnforcementLog returns up to limit entries (all when limit <= 0) not yet
+// cleared, newest first.
 func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.RLock()
 	defer pe.mu.RUnlock()
 
-	n := len(pe.enforcementLog)
-	if n == 0 {
-		return []EnforcementLogEntry{}
-	}
-	if limit <= 0 || limit > n {
-		limit = n
-	}
-
-	start := n - limit
-	result := make([]EnforcementLogEntry, limit)
-	copy(result, pe.enforcementLog[start:])
-
-	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
-		result[i], result[j] = result[j], result[i]
+	result := []EnforcementLogEntry{}
+	for i := len(pe.enforcementLog) - 1; i >= 0 && (limit <= 0 || len(result) < limit); i-- {
+		if !pe.enforcementLog[i].cleared {
+			result = append(result, pe.enforcementLog[i])
+		}
 	}
 	return result
 }
@@ -821,10 +839,14 @@ func (pe *PolicyEngine) takeSentBeforeOutcomeLocked(k outcomeKey) (EnforcementLo
 	return e, true
 }
 
+// ClearEnforcementLog empties what GetEnforcementLog shows. Entries not yet
+// sent to the control plane are still sent.
 func (pe *PolicyEngine) ClearEnforcementLog() {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	pe.enforcementLog = nil
+	for i := range pe.enforcementLog {
+		pe.enforcementLog[i].cleared = true
+	}
 }
 
 // RecordCorrelationKill appends the enforcement entry of a correlation chain
@@ -836,14 +858,10 @@ func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent, step
 	evt.Severity, evt.SeverityName = SevCritical, severityName(SevCritical)
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
-	pe.enforcementLog = append(pe.enforcementLog, EnforcementLogEntry{
+	pe.appendLogLocked(EnforcementLogEntry{
 		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
 		Action: "kill", Mode: "correlation", Event: evt, awaitingSince: time.Now(), stepDenied: stepDenied,
 	})
-	if len(pe.enforcementLog) > pe.maxLogEntries {
-		pe.droppedLogEntries += u64FromInt(len(pe.enforcementLog) - pe.maxLogEntries)
-		pe.enforcementLog = pe.enforcementLog[len(pe.enforcementLog)-pe.maxLogEntries:]
-	}
 }
 
 // errProcessExited marks a kill that found its process gone (ESRCH).
@@ -903,11 +921,7 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		entry.Severity = p.Severity
 		entry.Tags = append([]string(nil), p.Tags...)
 	}
-	pe.enforcementLog = append(pe.enforcementLog, entry)
-	if len(pe.enforcementLog) > pe.maxLogEntries {
-		pe.droppedLogEntries += u64FromInt(len(pe.enforcementLog) - pe.maxLogEntries)
-		pe.enforcementLog = pe.enforcementLog[len(pe.enforcementLog)-pe.maxLogEntries:]
-	}
+	pe.appendLogLocked(entry)
 }
 
 func (pe *PolicyEngine) RecordSignalRequested(policyID uint32, evt TraceEvent) {

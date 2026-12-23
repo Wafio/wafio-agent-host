@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -27,11 +28,15 @@ import (
 //   significant  process, security, MEDIUM+, enforced events and kill
 //                outcomes, which ingest always stores.
 //
-// A full queue drops the oldest event of the most droppable class it holds,
+// Within significant, two groups drop after the rest: urgent events (HIGH, or
+// with an enforced action), and last of all kills, kill outcomes and CRITICAL.
+//
+// A full queue drops the oldest event of the most droppable group it holds,
 // or the new event when that is more droppable than everything queued. So a
-// flood of cheap reads cannot push out a read of /etc/pam.d/…, and a flood
-// of reads of commonly read sensitive files (/etc/passwd, nsswitch.conf)
-// cannot push out an exec, a setuid or an enforced event.
+// flood of cheap reads cannot push out a read of /etc/pam.d/…, a flood of
+// reads of commonly read sensitive files (/etc/passwd, nsswitch.conf) cannot
+// push out an exec, a setuid or an enforced event, and a flood of execs or of
+// HIGH events cannot push out a kill.
 
 // tracePushQueueCap bounds the push queue (all classes together) by event
 // count, not bytes. A queued event takes a 528-byte slot plus its strings, or
@@ -53,19 +58,31 @@ const tracePushInitialCap = 64
 // class drains empty, so a burst's memory does not stay with the agent.
 const tracePushShrinkAbove = 1024
 
-// traceDropOrder lists the classes from the first dropped to the last.
-var traceDropOrder = [traceClassCount]TraceClass{TraceClassNoise, TraceClassWatched, TraceClassSignificant}
+// The queue keeps one ring per class, and two more that split the urgent
+// events off the significant class.
+const (
+	pushRingUrgent   = int(traceClassCount) + iota // HIGH, or an enforced action
+	pushRingCritical                               // kills, kill outcomes, CRITICAL
+	pushRingCount
+)
 
-// traceDroppability ranks a class in traceDropOrder: higher drops first.
-func traceDroppability(c TraceClass) int {
-	switch c {
-	case TraceClassNoise:
-		return 2
-	case TraceClassWatched:
-		return 1
+// pushDropOrder lists the rings from the first dropped to the last.
+var pushDropOrder = [pushRingCount]int{int(TraceClassNoise), int(TraceClassWatched), int(TraceClassSignificant), pushRingUrgent, pushRingCritical}
+
+// pushRing is the ring of an event of class. An urgent event is never noise or
+// watched, so only the significant class splits.
+func pushRing(class TraceClass, evt *TraceEvent) int {
+	switch {
+	case class != TraceClassSignificant || !traceEventUrgent(evt):
+		return int(class)
+	case evt.Action == ActionKill || evt.OutcomeUpdate || evt.Severity >= SevCritical:
+		return pushRingCritical
 	}
-	return 0
+	return pushRingUrgent
 }
+
+// pushDropRank is the position of ring in pushDropOrder: lower drops first.
+func pushDropRank(ring int) int { return slices.Index(pushDropOrder[:], ring) }
 
 type queuedTraceEvent struct {
 	seq uint64
@@ -74,7 +91,6 @@ type queuedTraceEvent struct {
 	// evt then holds only its class, so the queue keeps the bytes in place of
 	// the event's strings.
 	encoded []byte
-	urgent  bool // traceEventUrgent at push
 }
 
 // QueuedTraceEvent is one event drained for sending. Encoded, when set, is
@@ -145,10 +161,8 @@ type tracePushQueue struct {
 	mu    sync.Mutex
 	max   int
 	seq   uint64
-	rings [traceClassCount]tracePushRing
+	rings [pushRingCount]tracePushRing
 	lost  [traceClassCount]uint64
-	// urgent counts the queued events traceEventUrgent marks.
-	urgent int
 	// depth is total() for readers that must not take mu: the ring reader
 	// asks the queue's depth for every event it records. Written under mu.
 	depth atomic.Int64
@@ -187,7 +201,7 @@ func (q *tracePushQueue) total() int {
 }
 
 // push queues evt. With the queue full it drops the oldest event of the most
-// droppable class queued when that class is at least as droppable as evt's,
+// droppable ring queued when that ring is at least as droppable as evt's,
 // else evt itself.
 func (q *tracePushQueue) push(evt TraceEvent) { q.pushEncoded(evt, nil) }
 
@@ -196,35 +210,27 @@ func (q *tracePushQueue) push(evt TraceEvent) { q.pushEncoded(evt, nil) }
 func (q *tracePushQueue) pushEncoded(evt TraceEvent, encoded []byte) {
 	class := q.classOf(&evt)
 	evt.QueuedClass = class
-	urgent := traceEventUrgent(&evt)
+	ring := pushRing(class, &evt)
 	if encoded != nil {
 		evt = TraceEvent{QueuedClass: class}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.total() >= q.max {
-		victim := class
-		for _, c := range traceDropOrder {
-			if q.rings[c].n > 0 {
-				victim = c
-				break
+		for _, victim := range pushDropOrder {
+			if q.rings[victim].n == 0 {
+				continue
 			}
+			if pushDropRank(victim) > pushDropRank(ring) {
+				q.lost[class]++
+				return
+			}
+			q.lost[q.rings[victim].pop().evt.QueuedClass]++
+			break
 		}
-		if q.rings[victim].n == 0 || traceDroppability(victim) < traceDroppability(class) {
-			q.lost[class]++
-			return
-		}
-		if q.rings[victim].pop().urgent {
-			q.urgent--
-		}
-		q.lost[victim]++
 	}
 	q.seq++
-	item := queuedTraceEvent{seq: q.seq, evt: evt, encoded: encoded, urgent: urgent}
-	if item.urgent {
-		q.urgent++
-	}
-	q.rings[class].push(item, q.max)
+	q.rings[ring].push(queuedTraceEvent{seq: q.seq, evt: evt, encoded: encoded}, q.max)
 	q.depth.Store(int64(q.total()))
 }
 
@@ -265,9 +271,6 @@ func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 			}
 		}
 		item := from.pop()
-		if item.urgent {
-			q.urgent--
-		}
 		out = append(out, QueuedTraceEvent{Class: item.evt.QueuedClass, Event: item.evt, Encoded: item.encoded})
 	}
 	q.depth.Store(int64(q.total()))
@@ -278,7 +281,7 @@ func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 func (q *tracePushQueue) hasUrgent() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.urgent > 0
+	return q.rings[pushRingUrgent].n > 0 || q.rings[pushRingCritical].n > 0
 }
 
 // len returns the current queue depth, without taking the queue's lock.
