@@ -1,7 +1,7 @@
 use std::sync::{Arc, PoisonError, atomic::Ordering};
 
 use tracing::{info, warn};
-use wafio_host_bpf::{RingReader, RuntimeMaps, TraceLinks, abi};
+use wafio_host_bpf::{MapError, RingReader, RuntimeMaps, TraceLinks, abi};
 use wafio_host_enforce::Enforcer;
 use wafio_host_enrich::Containers;
 use wafio_host_model::trace::{ClassCounts, TraceConfig};
@@ -20,6 +20,20 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+/// Writes the start config again, for a caller that did not prepare it, and returns what the kernel holds.
+fn start_config(maps: &mut RuntimeMaps, agent_pid: u32) -> TraceConfig {
+    // The rules the kernel enforces work without it, so a failed write is a warning.
+    let kernel = match TraceRuntime::prepare(maps, agent_pid) {
+        Ok(()) => config::for_kernel(&config::initial(), agent_pid),
+        Err(error) => {
+            warn!("[trace] warning: failed to write default trace config: {error}");
+            // What the kernel holds instead.
+            abi::TraceConfig::default()
+        }
+    };
+    config::from_kernel(&kernel)
+}
+
 /// The running pipeline. Clones share it.
 #[derive(Clone)]
 pub struct TraceRuntime {
@@ -27,6 +41,13 @@ pub struct TraceRuntime {
 }
 
 impl TraceRuntime {
+    /// Writes the start config. Call between `take_maps` and `TraceProgram::attach`: until it is written the programs
+    /// report nothing, and nothing counts what they skip.
+    pub fn prepare(maps: &mut RuntimeMaps, agent_pid: u32) -> Result<(), MapError> {
+        let kernel = config::for_kernel(&config::initial(), agent_pid);
+        maps.config.insert(&0, &kernel)
+    }
+
     /// Writes the default config, then starts one thread for each ring.
     pub fn start(
         links: TraceLinks,
@@ -37,15 +58,7 @@ impl TraceRuntime {
         containers: Containers,
         settings: TraceSettings,
     ) -> Result<(Self, Readers), StartError> {
-        let config = config::initial();
-        let kernel = config::for_kernel(&config, settings.agent_pid);
-        let mut config = config::from_kernel(&kernel);
-        // The rules the kernel enforces work without it, so the start goes on.
-        if let Err(error) = maps.config.insert(&0, &kernel) {
-            warn!("[trace] warning: failed to write default trace config: {error}");
-            // What the kernel holds instead.
-            config = config::from_kernel(&abi::TraceConfig::default());
-        }
+        let config = start_config(&mut maps, settings.agent_pid);
         let open_results = open_results::arm(&mut maps, settings.attach.open_results);
         check_protection(&protect, settings.attach.protection_inherited);
         let parts = Parts {

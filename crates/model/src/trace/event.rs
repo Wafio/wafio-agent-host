@@ -146,9 +146,17 @@ impl<S: SerializeStruct> Fields<S> {
         }
         self.some("signal_outcome", event.signal_outcome)?;
         self.some("signal_error", event.signal_error)?;
-        self.always("activity_outcome", &event.activity_outcome)?;
+        // A report of the agent itself is no operation: it has no outcome, kernel time or action.
+        match event.kind {
+            0 => self.always("activity_outcome", "")?,
+            _ => self.always("activity_outcome", &event.activity_outcome)?,
+        }
         self.always("timestamp", &event.timestamp)?;
-        self.always("timestamp_ns", &event.timestamp.unix_nanos())?;
+        let nanos = match event.kind {
+            0 => 0,
+            _ => event.timestamp.unix_nanos(),
+        };
+        self.always("timestamp_ns", &nanos)?;
         self.always("cgroup_id", &event.cgroup_id)?;
         self.always("pid", &event.pid)?;
         self.always("tid", &event.tid)?;
@@ -178,7 +186,10 @@ impl<S: SerializeStruct> Fields<S> {
         self.some("addr", event.address)?;
         self.some("description", &*event.description)?;
         self.always("action", &event.action.number())?;
-        self.always("action_name", event.action.name())?;
+        match event.kind {
+            0 => self.always("action_name", "")?,
+            _ => self.always("action_name", event.action.name())?,
+        }
         self.some("policy_id", event.policy_id)?;
         self.some("parent_comm", &*event.parent_comm)?;
         self.some("grandparent_comm", &*event.grandparent_comm)

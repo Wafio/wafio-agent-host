@@ -251,3 +251,14 @@ fn the_kinds_with_a_path_are_those_whose_hook_writes_one() {
         assert_eq!(writes_filename(id), writes, "kind {id}");
     }
 }
+
+#[test]
+fn an_id_holds_the_prefix_whole_whatever_its_length() {
+    for prefix in ["boot".to_owned(), "b".repeat(200)] {
+        let dirs = Box::new(FakeDirs::default());
+        let decoder = Decoder::new(0, prefix.as_str().into(), dirs);
+        let record = Record::new(1);
+        let event = decoder.decode(record.bytes()).expect("a whole record");
+        assert_eq!(&*event.id, format!("{prefix}:1:4242:1"));
+    }
+}

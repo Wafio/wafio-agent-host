@@ -1,6 +1,12 @@
-use std::sync::atomic::Ordering;
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
-use wafio_host_bpf::{PerCpu, fake::FakeMap};
+use wafio_host_bpf::{BoxMap, Map, MapError, PerCpu, fake::FakeMap};
 use wafio_host_model::trace::{Action, EventKind, QueueClass, Severity};
 use wafio_host_trace_rules::StreamFilter;
 
@@ -144,4 +150,64 @@ async fn a_loss_in_the_kernel_becomes_an_event_and_is_booked() {
             Some(now)
         )
     );
+}
+
+/// A counter map whose reads can be made to fail.
+struct Flaky {
+    map: BoxMap<u32, PerCpu<u64>>,
+    broken: Arc<AtomicBool>,
+}
+
+impl Map<u32, PerCpu<u64>> for Flaky {
+    fn get(&self, key: &u32) -> Result<Option<PerCpu<u64>>, MapError> {
+        if self.broken.load(Ordering::Relaxed) {
+            return Err(io::Error::other("read failed by the test").into());
+        }
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: &u32, value: &PerCpu<u64>) -> Result<(), MapError> {
+        self.map.insert(key, value)
+    }
+
+    fn insert_new(&mut self, key: &u32, value: &PerCpu<u64>) -> Result<bool, MapError> {
+        self.map.insert_new(key, value)
+    }
+
+    fn remove(&mut self, key: &u32) -> Result<bool, MapError> {
+        self.map.remove(key)
+    }
+
+    fn for_each(&self, visit: &mut dyn FnMut(&u32, &PerCpu<u64>)) -> Result<(), MapError> {
+        self.map.for_each(visit)
+    }
+
+    fn capacity(&self) -> u32 {
+        self.map.capacity()
+    }
+}
+
+#[tokio::test]
+async fn a_counter_that_cannot_be_read_is_not_taken_for_new_loss() {
+    let (mut parts, _background) = parts();
+    let dropped = FakeMap::<u32, PerCpu<u64>>::array(32);
+    dropped
+        .boxed()
+        .insert(&0, &PerCpu(vec![1000]))
+        .expect("a slot");
+    let broken = Arc::new(AtomicBool::new(true));
+    parts.maps.dropped = Box::new(Flaky {
+        map: dropped.boxed(),
+        broken: Arc::clone(&broken),
+    });
+    let pipeline = pipeline_of(parts);
+    // Unreadable at the start and again between two good reads: neither time is the count taken for 0.
+    let mut watch = pipeline.watch();
+    let now = Timestamp::from_unix_nanos(1_000_000_000_000);
+    for fails in [true, false, true, false] {
+        broken.store(fails, Ordering::Relaxed);
+        pipeline.check_losses(&mut watch, "boot", now);
+    }
+    assert!(recent(&pipeline).is_empty());
+    assert_eq!(lock(&pipeline.history).recent(now).0.significant, 1000);
 }

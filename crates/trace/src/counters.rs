@@ -6,35 +6,36 @@ use crate::loss::{ByKind, RingLoss};
 
 pub(crate) type Counters = dyn Map<u32, PerCpu<u64>>;
 
-/// Over every CPU; 0 for a slot that cannot be read.
-pub(crate) fn sum(map: &Counters, slot: u32) -> u64 {
-    let Ok(Some(per_cpu)) = map.get(&slot) else {
-        return 0;
-    };
-    per_cpu.0.iter().copied().fold(0, u64::saturating_add)
+/// Over every CPU; a slot nothing wrote is 0. `None` when the slot cannot be read: taken as 0, the next good read
+/// would look like new loss.
+pub(crate) fn sum(map: &Counters, slot: u32) -> Option<u64> {
+    let per_cpu = map.get(&slot).ok()?;
+    let values = per_cpu.map(|per_cpu| per_cpu.0).unwrap_or_default();
+    Some(values.into_iter().fold(0, u64::saturating_add))
 }
 
 /// One counter for each kind, by its id.
-pub(crate) fn by_kind(map: &Counters) -> ByKind {
+pub(crate) fn by_kind(map: &Counters) -> Option<ByKind> {
     let mut counts = ByKind::default();
     for (slot, count) in (0..).zip(&mut counts).skip(1) {
-        *count = sum(map, slot);
+        *count = sum(map, slot)?;
     }
-    counts
+    Some(counts)
 }
 
-pub(crate) fn ring_loss(maps: &RuntimeMaps) -> RingLoss {
+pub(crate) fn ring_loss(maps: &RuntimeMaps) -> Option<RingLoss> {
     let priority = |slot| {
         let stats = maps.priority_stats.as_deref();
-        stats.map_or(0, |stats| sum(stats, slot))
+        stats.map_or(Some(0), |stats| sum(stats, slot))
     };
-    RingLoss {
-        dropped: sum(maps.dropped.as_ref(), 0),
-        priority_full: priority(abi::PRIORITY_FULL),
-        priority_lost: priority(abi::PRIORITY_LOST),
-    }
+    Some(RingLoss {
+        dropped: sum(maps.dropped.as_ref(), 0)?,
+        priority_full: priority(abi::PRIORITY_FULL)?,
+        priority_lost: priority(abi::PRIORITY_LOST)?,
+    })
 }
 
-pub(crate) fn shed(maps: &RuntimeMaps) -> ByKind {
-    maps.shed.as_deref().map_or_else(ByKind::default, by_kind)
+pub(crate) fn shed(maps: &RuntimeMaps) -> Option<ByKind> {
+    let map = maps.shed.as_deref();
+    map.map_or_else(|| Some(ByKind::default()), by_kind)
 }

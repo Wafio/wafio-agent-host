@@ -61,17 +61,20 @@ impl Usage {
         let pending = pending_row(maps, sizes).map(|mut row| {
             row.entries = entries(maps);
             let stats = maps.open_stats.as_deref();
-            let refused = stats.map_or(0, |stats| sum(stats, OPEN_NO_FULL));
+            let refused = stats.map_or(Some(0), |stats| sum(stats, OPEN_NO_FULL));
             (row, refused)
         });
         let events = events_row(sizes).map(|row| (row, sum(maps.dropped.as_ref(), 0)));
+        // An unread count is left out: noted as 0, the next read would say the map had been full.
         let mut sample = Vec::with_capacity(2);
         for (mut row, refused) in pending.into_iter().chain(events) {
-            row.full_count = Some(refused);
-            let note = self.tracker.note_refused(row.name, now, refused);
-            row.last_full_at = note.last_full;
-            if note.warn {
-                warn_full(&row, sizes);
+            if let Some(refused) = refused {
+                row.full_count = Some(refused);
+                let note = self.tracker.note_refused(row.name, now, refused);
+                row.last_full_at = note.last_full;
+                if note.warn {
+                    warn_full(&row, sizes);
+                }
             }
             sample.push(row);
         }

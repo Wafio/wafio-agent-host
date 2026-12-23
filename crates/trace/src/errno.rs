@@ -1,4 +1,4 @@
-//! The words for an errno, as the Go agent wrote them.
+//! The words for an errno in an event description.
 
 use std::borrow::Cow;
 

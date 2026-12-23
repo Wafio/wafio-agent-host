@@ -9,15 +9,18 @@ use crate::pipeline::Pipeline;
 
 /// How often the results of kills are collected.
 const TICK: Duration = Duration::from_millis(50);
-const LOSS_CHECK: Duration = Duration::from_secs(10);
+pub(crate) const LOSS_CHECK: Duration = Duration::from_secs(10);
 const MAP_SAMPLE: Duration = Duration::from_secs(30);
 
-/// Returns when `stop` gets a message or its sender drops.
-pub(crate) fn run(pipeline: &Pipeline, id_prefix: &str, stop: &Receiver<()>) {
+#[cfg(test)]
+mod tests;
+
+/// Returns when `stop` gets a message or its sender drops. The binary looks for loss every [`LOSS_CHECK`].
+pub(crate) fn run(pipeline: &Pipeline, id_prefix: &str, stop: &Receiver<()>, loss_check: Duration) {
     let mut watch = pipeline.watch();
     let mut outcomes = Vec::new();
     let started = Instant::now();
-    let (mut check_at, mut sample_at) = (started + LOSS_CHECK, started + MAP_SAMPLE);
+    let (mut check_at, mut sample_at) = (started + loss_check, started + MAP_SAMPLE);
     while stop.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
         pipeline.collect_outcomes(&mut outcomes);
         let now = Instant::now();
@@ -27,7 +30,7 @@ pub(crate) fn run(pipeline: &Pipeline, id_prefix: &str, stop: &Receiver<()>) {
         }
         if now >= check_at {
             pipeline.check_losses(&mut watch, id_prefix, SystemTime::now().into());
-            check_at = now + LOSS_CHECK;
+            check_at = now + loss_check;
         }
     }
 }

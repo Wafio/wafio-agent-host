@@ -1,11 +1,15 @@
 //! Puts the status and the statistics of the pipeline together.
 
-use std::{collections::BTreeMap, sync::atomic::Ordering, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, atomic::Ordering},
+    time::SystemTime,
+};
 
 use wafio_host_bpf::{RuntimeMaps, abi};
 use wafio_host_model::{
     Timestamp,
-    trace::{TraceEvent, event_kind},
+    trace::{Category, TraceEvent, event_kind},
 };
 
 use crate::{
@@ -39,9 +43,10 @@ fn open_counts(maps: &RuntimeMaps) -> (u64, u64) {
         abi::OPEN_NO_EXIT,
         abi::OPEN_NO_RESTART,
     ];
-    let unknown = unknown.into_iter().map(|slot| sum(stats, slot));
+    let count = |slot| sum(stats, slot).unwrap_or(0);
+    let unknown = unknown.into_iter().map(count);
     (
-        sum(stats, abi::OPEN_RESULT),
+        count(abi::OPEN_RESULT),
         unknown.fold(0, u64::saturating_add),
     )
 }
@@ -59,10 +64,10 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
     let delivery_lost = *lock(&pipeline.delivery_lost);
     let running = pipeline.running.load(Ordering::Relaxed);
     let maps = lock(&pipeline.maps);
-    let ring = counters::ring_loss(&maps);
+    let ring = counters::ring_loss(&maps).unwrap_or_default();
     let routed = maps.priority_stats.as_deref();
     let (open_result_known, open_result_unknown) = open_counts(&maps);
-    let shed = counters::shed(&maps).into_iter();
+    let shed = counters::shed(&maps).unwrap_or_default().into_iter();
     let map_sizing = running
         .then(|| lock(&pipeline.map_usage).sizing(&maps, &pipeline.settings.sizes))
         .flatten();
@@ -93,8 +98,7 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         events_dropped: pipeline.undecodable.load(Ordering::Relaxed),
         uptime_ms: if running { uptime_ms(pipeline) } else { 0 },
         ringbuf_size_mb: ring_bytes(&pipeline.settings.sizes) >> 20,
-        // The enforcer does not say whether the kernel takes rules; every object of a running agent does.
-        enforcement: running,
+        enforcement: enforce.kernel_enforces,
         policies_total: enforce.policies,
         lsm_state: enforce.lsm,
         lsm_policies: enforce.lsm_policies.len(),
@@ -110,7 +114,9 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         protected_tgids: pipeline.protect.kernel_entries(),
         protected_fork_refused: pipeline.protect.refused_forks(),
         priority_ring: pipeline.arranged.priority_ring,
-        priority_events_routed: routed.map_or(0, |map| sum(map, abi::PRIORITY_ROUTED)),
+        priority_events_routed: routed
+            .and_then(|map| sum(map, abi::PRIORITY_ROUTED))
+            .unwrap_or(0),
         priority_events_full: ring.priority_full,
         priority_events_lost: ring.priority_lost,
         kernel_events_shed: shed.fold(0, u64::saturating_add),
@@ -143,18 +149,15 @@ pub(crate) fn stats(pipeline: &Pipeline) -> TraceStats {
     }
     let everything = RecentQuery::default();
     let recent = lock(&pipeline.recent).page(&everything).records;
-    let mut by_severity = BTreeMap::new();
-    let mut by_category = BTreeMap::new();
-    for event in &recent {
-        count(event, &mut by_severity, &mut by_category);
-    }
+    let (by_severity, by_category) = tally(&recent);
     let maps = lock(&pipeline.maps);
+    let submitted = counters::by_kind(maps.dropped.as_ref());
     TraceStats {
-        kernel_events_dropped: sum(maps.dropped.as_ref(), 0),
-        events_shed: by_name(&counters::shed(&maps)),
+        kernel_events_dropped: sum(maps.dropped.as_ref(), 0).unwrap_or(0),
+        events_shed: by_name(&counters::shed(&maps).unwrap_or_default()),
         total_events,
         // Slot 0 counts what the ring refused; the others what was submitted, by kind.
-        event_counts: by_name(&counters::by_kind(maps.dropped.as_ref())),
+        event_counts: by_name(&submitted.unwrap_or_default()),
         by_severity,
         by_category,
         buffer_used: recent.len() as u64,
@@ -163,18 +166,22 @@ pub(crate) fn stats(pipeline: &Pipeline) -> TraceStats {
     }
 }
 
-fn count(
-    event: &TraceEvent,
-    by_severity: &mut BTreeMap<&'static str, u64>,
-    by_category: &mut BTreeMap<String, u64>,
-) {
-    *by_severity.entry(event.severity.name()).or_default() += 1;
-    for category in event.category.to_string().split(',') {
-        match by_category.get_mut(category) {
-            Some(counted) => *counted += 1,
-            None => {
-                by_category.insert(category.to_owned(), 1);
-            }
+type Tally = (BTreeMap<&'static str, u64>, BTreeMap<String, u64>);
+
+/// By severity and by category. A name is built for each set of categories, not for each event: the ring thread shares
+/// the heap.
+fn tally(events: &[Arc<TraceEvent>]) -> Tally {
+    let mut by_severity = BTreeMap::new();
+    let mut sets = HashMap::<Category, u64>::new();
+    for event in events {
+        *by_severity.entry(event.severity.name()).or_default() += 1;
+        *sets.entry(event.category).or_default() += 1;
+    }
+    let mut by_category = BTreeMap::new();
+    for (set, count) in sets {
+        for name in set.to_string().split(',') {
+            *by_category.entry(name.to_owned()).or_default() += count;
         }
     }
+    (by_severity, by_category)
 }

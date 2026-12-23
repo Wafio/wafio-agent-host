@@ -1,8 +1,9 @@
 //! The threads that read the rings.
 
 use std::{
+    fmt::Display,
     io,
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::Ordering, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -19,6 +20,26 @@ const LINGER: Duration = Duration::from_millis(2);
 const SHARED: &str = "trace-ring";
 const PRIORITY: &str = "trace-prio";
 const JOBS: &str = "trace-jobs";
+
+#[cfg(test)]
+mod tests;
+
+/// A chain that can end in a denial needs each event at once.
+fn ring_wait(chains_can_arm: bool, enforcer_can_arm: bool) -> Duration {
+    if chains_can_arm && enforcer_can_arm {
+        Duration::ZERO
+    } else {
+        LINGER
+    }
+}
+
+/// The body of a ring thread. A ring that cannot be read ends it, and the status says that tracing does not run.
+fn read_ring<E: Display>(name: &str, pipeline: &Pipeline, read: impl FnOnce() -> Result<(), E>) {
+    if let Err(error) = read() {
+        pipeline.running.store(false, Ordering::Relaxed);
+        error!("[trace] ringbuf read error, {name} ends: {error}");
+    }
+}
 
 /// Held by the caller, so that only [`TraceRuntime::stop`](crate::TraceRuntime::stop) can end the threads.
 pub struct Readers {
@@ -46,8 +67,7 @@ impl Readers {
         };
         let started = (|| {
             let shared_linger = |pipeline: &Pipeline| {
-                let armed = pipeline.chains.can_arm() && pipeline.enforcer.can_arm();
-                if armed { Duration::ZERO } else { LINGER }
+                ring_wait(pipeline.chains.can_arm(), pipeline.enforcer.can_arm())
             };
             readers.read(SHARED, shared, pipeline, boot, shared_linger)?;
             if let Some(priority) = priority {
@@ -56,7 +76,8 @@ impl Readers {
             let pipeline = Arc::clone(pipeline);
             let prefix = boot.id_prefix.clone();
             let thread = thread::Builder::new().name(JOBS.into());
-            let jobs = thread.spawn(move || jobs::run(&pipeline, &prefix, &stopped))?;
+            let jobs =
+                thread.spawn(move || jobs::run(&pipeline, &prefix, &stopped, jobs::LOSS_CHECK))?;
             readers.threads.push((JOBS, jobs));
             Ok::<_, io::Error>(())
         })();
@@ -81,15 +102,19 @@ impl Readers {
         let decoder = Decoder::new(boot.offset_ns, boot.id_prefix.clone(), Box::new(Proc));
         let stop = self.stop.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let read = ring.run(&stop, &|| linger(&pipeline), &mut |record| {
-                pipeline.ingest(&decoder, record);
+            read_ring(name, &pipeline, || {
+                ring.run(&stop, &|| linger(&pipeline), &mut |record| {
+                    pipeline.ingest(&decoder, record);
+                })
             });
-            if let Err(error) = read {
-                error!("[trace] ringbuf read error, {name} ends: {error}");
-            }
         })?;
         self.threads.push((name, thread));
         Ok(())
+    }
+
+    /// A thread ended by itself, so part of the tracing is gone. The binary polls this and exits, to be restarted.
+    pub fn failed(&self) -> bool {
+        self.threads.iter().any(|(_, thread)| thread.is_finished())
     }
 
     /// Ends the threads, waits for them, and detaches the programs.

@@ -38,6 +38,8 @@ pub(crate) struct Inner {
     pub protect: ProtectedSet,
     pub signals: Arc<dyn Signals>,
     pub settings: EnforceSettings,
+    /// Fixed by the object, and kept here so that the status does not wait for the kernel lock.
+    kernel_enforces: bool,
     pub chain_kills: AtomicU64,
     pub chain_arms: AtomicU64,
 }
@@ -93,6 +95,7 @@ impl Enforcer {
         signals: Arc<dyn Signals>,
         settings: EnforceSettings,
     ) -> Self {
+        let kernel_enforces = maps.rules.capacity() > 0;
         let kernel = Kernel {
             rules: maps.rules,
             written: Rules::new(),
@@ -114,6 +117,7 @@ impl Enforcer {
                 protect,
                 signals,
                 settings,
+                kernel_enforces,
                 chain_kills: AtomicU64::new(0),
                 chain_arms: AtomicU64::new(0),
             }),
@@ -330,6 +334,7 @@ impl Enforcer {
                 (false, false) => "unsupported",
             },
             can_kill: pidfd || deferred,
+            kernel_enforces: self.inner.kernel_enforces,
             lsm: self.inner.settings.lsm,
             lsm_policies,
             lsm_denied: denials.policy,

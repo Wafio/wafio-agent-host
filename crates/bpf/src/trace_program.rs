@@ -151,7 +151,8 @@ impl TraceProgram {
         }
     }
 
-    /// Call from `spawn_blocking`, never from an async task: it loads and attaches every probe.
+    /// Call from `spawn_blocking`, never from an async task: it loads and attaches every probe. Until the config map
+    /// is written the programs report nothing.
     pub fn attach(&mut self) -> Result<(TraceLinks, TraceAttachReport), AttachError> {
         let (links, report) = attach::probes(&mut self.trace, &self.twins, &self.dropped);
         if report.attached.is_empty() {

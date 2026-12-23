@@ -24,7 +24,7 @@ use crate::{
     counters,
     decode::Decoder,
     forward::Forward,
-    loss::{History, Totals, Watch},
+    loss::{ByKind, History, RingLoss, Totals, Watch},
     map_usage::Usage,
     queue::{Queued, SendQueue},
     recent::Recent,
@@ -202,22 +202,25 @@ impl Pipeline {
         }
     }
 
-    /// The counts to compare the first check with.
-    pub(crate) fn watch(&self) -> Watch {
-        let (ring, shed) = {
-            let maps = lock(&self.maps);
-            (counters::ring_loss(&maps), counters::shed(&maps))
-        };
-        Watch::from(ring, self.loss_totals(ring.dropped), shed)
+    fn kernel_losses(&self) -> Option<(RingLoss, ByKind)> {
+        let maps = lock(&self.maps);
+        Some((counters::ring_loss(&maps)?, counters::shed(&maps)?))
     }
 
-    /// Reports what was lost since the last check as events, and books it on this minute.
-    pub(crate) fn check_losses(&self, watch: &mut Watch, id_prefix: &str, now: Timestamp) {
-        let (ring, shed) = {
-            let maps = lock(&self.maps);
-            (counters::ring_loss(&maps), counters::shed(&maps))
+    /// The counts to compare the first check with; `None` when the kernel's cannot be read yet.
+    pub(crate) fn watch(&self) -> Option<Watch> {
+        let (ring, shed) = self.kernel_losses()?;
+        Some(Watch::from(ring, self.loss_totals(ring.dropped), shed))
+    }
+
+    /// Reports what was lost since the last check as events, and books it on this minute. A check that cannot read the
+    /// kernel's counters changes nothing.
+    pub(crate) fn check_losses(&self, watch: &mut Option<Watch>, id_prefix: &str, now: Timestamp) {
+        let Some((ring, shed)) = self.kernel_losses() else {
+            return;
         };
         let totals = self.loss_totals(ring.dropped);
+        let watch = watch.get_or_insert_with(|| Watch::from(ring, totals, shed));
         for alert in watch.check(ring, totals, &shed) {
             warn!("[trace] WARNING: {}", alert.description);
             self.store(alert.event(id_prefix, self.settings.agent_pid, now));

@@ -26,6 +26,8 @@ pub struct EnforceStatus {
     /// How a kill of the agent reaches its process.
     pub termination_mode: &'static str,
     pub can_kill: bool,
+    /// The loaded object can enforce rules in the kernel.
+    pub kernel_enforces: bool,
     pub lsm: LsmState,
     /// The kill policies that deny on this host.
     pub lsm_policies: Vec<u32>,

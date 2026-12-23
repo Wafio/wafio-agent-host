@@ -218,10 +218,6 @@ fn check_alert<I>(case: &Case<I>, alert: Option<Alert>) {
     let mut event = serde_json::to_value(alert.event("boot", 0, at)).expect("an event");
     let fields = event.as_object_mut().expect("an object");
     fields.remove("event_id");
-    // The golden events leave these empty, which the model cannot say of an event.
-    fields.insert("timestamp_ns".into(), 0.into());
-    fields.insert("action_name".into(), "".into());
-    fields.insert("activity_outcome".into(), "".into());
     case.check(&event);
 }
 

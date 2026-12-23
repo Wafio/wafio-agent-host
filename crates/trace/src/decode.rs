@@ -1,11 +1,10 @@
 //! Turns a ring record into an event.
 //!
 //! An IPv4 address is always reported, `0.0.0.0` too; an all-zero IPv6 address is left out, and a mapped one becomes
-//! IPv4. An unknown severity counts as info and an unknown action as monitor. The Go agent passes those two numbers
-//! on; the golden case holds both results.
+//! IPv4. An unknown severity counts as info and an unknown action as monitor.
 
 use std::{
-    fmt::Write,
+    io::Write,
     mem::{offset_of, size_of},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
@@ -124,14 +123,20 @@ impl Decoder {
 
     /// `<prefix>:<monotonic ns>:<tid>:<kind>`
     fn id(&self, raw: &WafioEvent) -> Box<str> {
-        let mut id = String::with_capacity(self.id_prefix.len() + 40);
-        // Writing to a string does not fail.
-        let _ = write!(
-            id,
+        let parts = format_args!(
             "{}:{}:{}:{}",
             self.id_prefix, raw.timestamp_ns, raw.tid, raw.event_type
         );
-        id.into()
+        // Built on the stack so that an event costs one allocation. A boot id and three numbers fit.
+        let mut buffer = [0; 96];
+        let mut rest = &mut buffer[..];
+        let written = rest.write_fmt(parts);
+        let free = rest.len();
+        let fitted = written.ok().and_then(|()| buffer.get(..buffer.len() - free));
+        match fitted.and_then(|id| str::from_utf8(id).ok()) {
+            Some(id) => id.into(),
+            None => parts.to_string().into(),
+        }
     }
 }
 

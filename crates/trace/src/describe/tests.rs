@@ -285,3 +285,19 @@ fn a_kind_without_words_of_its_own_uses_the_table_and_an_unknown_one_says_nothin
     assert!(!describe(&event(EventKind::SENDTO)).is_empty());
     assert_eq!(describe(&event(0xffff)), "");
 }
+
+/// A description that has to grow costs the ring thread a second allocation.
+#[test]
+fn a_description_gets_its_room_at_once() {
+    let path = "/var/lib/application/releases/current/cache/templates/index.compiled";
+    let mut open = event(EventKind::OPENAT);
+    open.filename = path.into();
+    let mut exec = event(EventKind::EXECVE);
+    (exec.filename, exec.args) = (path.into(), path.into());
+    for event in [open, exec] {
+        let Cow::Owned(text) = describe(&event) else {
+            panic!("a built description");
+        };
+        assert_eq!(text.capacity(), text.len(), "{text}");
+    }
+}

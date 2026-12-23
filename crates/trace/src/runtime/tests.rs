@@ -1,4 +1,7 @@
-use wafio_host_bpf::{PerCpu, abi, fake::FakeMap};
+use wafio_host_bpf::{
+    PerCpu, abi,
+    fake::{FakeMap, trace_maps},
+};
 use wafio_host_model::trace::EventKind;
 
 use super::*;
@@ -12,6 +15,27 @@ fn without_rings(parts: Parts) -> TraceRuntime {
         parts.containers,
         parts.settings,
     )
+}
+
+#[test]
+fn the_start_config_is_written_before_any_thread_runs() {
+    let mut maps = trace_maps().runtime;
+    let kernel = FakeMap::<u32, abi::TraceConfig>::array(1);
+    maps.config = kernel.boxed();
+    TraceRuntime::prepare(&mut maps, 4242).expect("a write");
+    let written = kernel.entries()[0].1;
+    assert_eq!((written.enabled, written.agent_pid), (1, 4242));
+    assert!(start_config(&mut maps, 4242).enabled);
+}
+
+#[test]
+fn a_start_config_the_kernel_refuses_leaves_tracing_off() {
+    let mut maps = trace_maps().runtime;
+    let kernel = FakeMap::<u32, abi::TraceConfig>::array(1);
+    kernel.fail_after(0);
+    maps.config = kernel.boxed();
+    assert!(TraceRuntime::prepare(&mut maps, 4242).is_err());
+    assert!(!start_config(&mut maps, 4242).enabled);
 }
 
 #[tokio::test]

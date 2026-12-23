@@ -59,6 +59,19 @@ async fn a_new_list_keeps_the_hits_and_a_refused_one_changes_nothing() {
     assert!(host.enforcer.policies().is_empty());
 }
 
+/// An object without a rule map takes no rule, and the status must say so.
+#[tokio::test]
+async fn the_status_says_whether_the_object_enforces_in_the_kernel() {
+    for (rules_capacity, enforces) in [(64, true), (0, false)] {
+        let setup = Setup {
+            rules_capacity,
+            ..Setup::default()
+        };
+        let host = setup.start().await;
+        assert_eq!(host.enforcer.status().kernel_enforces, enforces);
+    }
+}
+
 #[tokio::test]
 async fn a_failed_write_of_the_kernel_rules_keeps_the_old_policies_and_rules() {
     let setup = Setup {

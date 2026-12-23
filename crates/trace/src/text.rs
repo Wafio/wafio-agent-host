@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-/// Bytes that are not UTF-8 become one replacement character each, as in the JSON of the Go agent.
+/// Bytes that are not UTF-8 become one replacement character each.
 pub(crate) fn lossy(bytes: &[u8]) -> Cow<'_, str> {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return Cow::Borrowed(text);
