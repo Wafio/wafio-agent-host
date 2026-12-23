@@ -552,13 +552,32 @@ func (s *ProtectedProcessSet) readProcLinks(procRoot string, pid uint32) (id pro
 	return id, link
 }
 
+// identityReads is how often a process is read that runs another program each time.
+const identityReads = 3
+
 // readProcIdentity reads a process's identity under procRoot. The verification
 // fields are filled only for protected-binary candidates, and reading them can
 // wait for the process or for a file system.
 func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) procIdentity {
-	id, link := s.readProcLinks(procRoot, pid)
+	for n := 1; ; n++ {
+		id, link := s.readProcIdentityOnce(procRoot, pid)
+		if ok, _ := s.matchIdentity(id); ok || link == "" || n == identityReads {
+			return id
+		}
+		// An exec between two of the reads mixes the old program with the new one,
+		// and the mix matches neither.
+		if now, err := os.Readlink(filepath.Join(procDir(procRoot, pid), "exe")); err != nil || now == link {
+			return id
+		}
+	}
+}
+
+// readProcIdentityOnce is one pass of readProcIdentity. link is what
+// /proc/<pid>/exe said, "" for a process that is no candidate.
+func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) (id procIdentity, link string) {
+	id, link = s.readProcLinks(procRoot, pid)
 	if s == nil || id.exe == "" || !s.isCandidate(id.exe) {
-		return id
+		return id, ""
 	}
 	dir := procDir(procRoot, pid)
 	exe, _ := protectedExeCandidate(id.exe)
@@ -573,7 +592,7 @@ func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) proc
 	if ok, _ := s.matchIdentity(id); ok {
 		id.preload = loaderInjection(filepath.Join(dir, "environ"))
 	}
-	return id
+	return id, link
 }
 
 // hostCgroupRoots are the places, inside PID 1's root, where the hierarchy
