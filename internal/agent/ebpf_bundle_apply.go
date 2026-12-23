@@ -63,6 +63,7 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 		if mgr := ebpfGRPCEBPFMgr; mgr != nil {
 			mgr.SetAllowlistScopedSkipped(scopedSkipped)
+			mgr.RearmXDP()
 		}
 		if save {
 			saveLastGoodFirewall(keys["ebpf_state"], generation)

@@ -380,24 +380,41 @@ func (m *Manager) loadXDP() error {
 
 	// Populate the tail-call PROG_ARRAY: entry dispatches to per-family
 	// sub-programs. Each gets its own verifier budget (kernel 5.15).
-	m.xdpUnfiltered = nil
-	if progArray := coll.Maps["wafio_xdp_progs"]; progArray != nil {
-		m.xdpUnfiltered = armXDPDispatch(func(slot uint32, name string) error {
-			prog := coll.Programs[name]
-			if prog == nil {
-				return errors.New("the object has no such program")
-			}
-			return progArray.Update(slot, u32FromInt(prog.FD()), ebpf.UpdateAny)
-		})
-		for _, w := range m.xdpUnfiltered {
-			m.log.Printf("ERROR: %s", w)
-		}
-		if len(m.xdpUnfiltered) == 0 {
-			m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
-		}
-	}
+	m.armXDPFamilies(coll)
 
 	return nil
+}
+
+// armXDPFamilies arms the dispatch array of coll and notes what it could not.
+func (m *Manager) armXDPFamilies(coll *ebpf.Collection) {
+	m.xdpUnfiltered = nil
+	progArray := coll.Maps["wafio_xdp_progs"]
+	if progArray == nil {
+		return
+	}
+	m.xdpUnfiltered = armXDPDispatch(func(slot uint32, name string) error {
+		prog := coll.Programs[name]
+		if prog == nil {
+			return errors.New("the object has no such program")
+		}
+		return progArray.Update(slot, u32FromInt(prog.FD()), ebpf.UpdateAny)
+	})
+	for _, w := range m.xdpUnfiltered {
+		m.log.Printf("ERROR: %s", w)
+	}
+	if len(m.xdpUnfiltered) == 0 {
+		m.log.Printf("XDP tail-call dispatch armed (v4=idx0, v6=idx1)")
+	}
+}
+
+// RearmXDP tries again to arm an address family that could not be armed; the
+// agent calls it with every policy it applies.
+func (m *Manager) RearmXDP() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.xdpUnfiltered) > 0 && m.xdpColl != nil {
+		m.armXDPFamilies(m.xdpColl)
+	}
 }
 
 // armXDPDispatch fills both slots of the dispatch array with set. The entry

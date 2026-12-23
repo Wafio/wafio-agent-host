@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cilium/ebpf"
 )
 
 func TestArmXDPDispatchNamesTheUnfilteredFamily(t *testing.T) {
@@ -29,6 +31,21 @@ func TestArmXDPDispatchNamesTheUnfilteredFamily(t *testing.T) {
 	m.xdpUnfiltered = w
 	if got := m.Status().CoverageWarnings; !strings.Contains(strings.Join(got, "\n"), w[0]) {
 		t.Fatalf("status warnings %q do not name the unfiltered family", got)
+	}
+}
+
+func TestRearmXDPTriesTheUnfilteredFamilyAgain(t *testing.T) {
+	m := statusTestManager()
+	// An object with the dispatch array and no programs: every try names both.
+	m.xdpColl = &ebpf.Collection{Maps: map[string]*ebpf.Map{"wafio_xdp_progs": {}}}
+	m.RearmXDP()
+	if len(m.xdpUnfiltered) != 0 {
+		t.Fatalf("armed already, yet tried again: %q", m.xdpUnfiltered)
+	}
+	m.xdpUnfiltered = []string{"from an earlier try"}
+	m.RearmXDP()
+	if len(m.xdpUnfiltered) != 2 {
+		t.Fatalf("warnings %q, want those of a new try", m.xdpUnfiltered)
 	}
 }
 
