@@ -4,7 +4,5 @@ repo: Wafio/wafio-cp-backend
 version: shared/v0.5.0
 commit: 6269dad41e6eb26f782568d9882c066161c46ffb
 path: shared/testdata/hostagent/geo
-file: countries.json 521bc679c7334c99ca342a4fd5d39bafa79c6858aea24bfc5c41f38d969e9dd0
-file: country_lookups.json 1bead561f0e98c5685db1ae5a7685533ac0592b43a263776dc1baebb2498ee12
 file: fetch_defaults.json af0569e42fc8ff9cab5826af273eb5f167615b3886ad1226b8c2b3b98d44ca04
 file: fetch.json 3d331065d815ac3f6b9b04165fa547fe425437a8eab41b2fa1b376780707ab09
