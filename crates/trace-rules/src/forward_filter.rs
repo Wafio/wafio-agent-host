@@ -158,6 +158,7 @@ impl ForwardFilter {
         &self.digest
     }
 
+    /// `None` states that the event belongs to no container: an event whose container is not known yet is not decided.
     pub fn decide(&self, event: &TraceEvent, container: Option<&ContainerInfo>) -> Verdict {
         // It completes an event that was sent before.
         if event.outcome_update {

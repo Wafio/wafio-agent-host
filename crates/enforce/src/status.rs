@@ -44,7 +44,4 @@ pub struct ReplaceReport {
     pub policies: usize,
     pub kernel_rules: usize,
     pub lsm_policies: usize,
-    /// Stays empty: a kill without a narrowing match that nobody confirmed is refused here, and the policy bundle
-    /// turns it into an alert before.
-    pub kills_downgraded: Vec<u32>,
 }

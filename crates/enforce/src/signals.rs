@@ -1,7 +1,9 @@
 //! Kills through a pidfd, so a reused process id is never hit.
 
 use std::fs;
+use std::os::fd::OwnedFd;
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{
     Pid, PidfdFlags, Signal, getpid, pidfd_open, pidfd_send_signal, test_kill_process,
@@ -70,6 +72,8 @@ impl Signals for PidfdSignals {
         };
         match stat_start_ticks(&stat) {
             Some(ticks) if ticks == start_ticks(process.start_ns) => {}
+            // The stat may be that of a later process with the id.
+            Some(_) if ended(&held) => return KillOutcome::Exited,
             Some(_) => {
                 return KillOutcome::Unverified(
                     "process start time mismatch (pid reused or process exited)".into(),
@@ -87,6 +91,12 @@ impl Signals for PidfdSignals {
     fn supported(&self) -> bool {
         self.supported
     }
+}
+
+/// A pidfd reads as ready once its process has ended.
+fn ended(held: &OwnedFd) -> bool {
+    let mut fds = [PollFd::new(held, PollFlags::IN)];
+    matches!(poll(&mut fds, Some(&Timespec::default())), Ok(1))
 }
 
 /// The name before the fields may hold spaces and parentheses, so they are counted from the last `)`.

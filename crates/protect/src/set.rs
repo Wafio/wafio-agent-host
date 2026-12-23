@@ -4,6 +4,7 @@ use std::{
     collections::BTreeSet,
     fs::read_link,
     io,
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, atomic::Ordering},
 };
 
@@ -20,6 +21,7 @@ use crate::{
     leads::Leads,
     roster::{Roster, risky_warning},
     scan::scan,
+    seen::Seen,
     watch::Watch,
 };
 
@@ -33,6 +35,7 @@ struct Inner {
     core: Core,
     /// Replaced as a whole, so a check at kill time never waits for a scan.
     leads: RwLock<Arc<Leads>>,
+    seen: Seen,
     kernel: Mutex<KernelSet>,
     counts: Counts,
     kernel_set: bool,
@@ -78,6 +81,7 @@ impl ProtectedSet {
                     agent_pid,
                 },
                 leads: RwLock::default(),
+                seen: Seen::default(),
                 kernel: Mutex::new(KernelSet::new(maps)),
                 counts: Counts::default(),
                 kernel_set,
@@ -91,6 +95,13 @@ impl ProtectedSet {
     fn prime(&self) {
         let roster = &self.inner.core.roster;
         info!("[trace] protected-process set: {}", roster.summary());
+        for path in roster.unbound_paths() {
+            warn!(
+                "[trace] WARNING protected executable {} has no unit: every user who can run it is exempt from Kill \
+                 enforcement",
+                Path::new(path).display()
+            );
+        }
         // The walk names a risky target of a configured link.
         if let Some(warning) = risky_warning(&roster.risky(&self.refresh_leads())) {
             warn!("[trace] {warning}");
@@ -129,7 +140,7 @@ impl ProtectedSet {
         Some(Protection { reason })
     }
 
-    /// Syncs the kernel set and reports what is covered.
+    /// Syncs the kernel set and reports what is covered. Waits for a scan of /proc, so not for an async task.
     pub fn self_check(&self) -> SelfCheck {
         let core = &self.inner.core;
         let leads = self.refresh_leads();
@@ -174,7 +185,7 @@ impl ProtectedSet {
     }
 
     /// Lets forked children of a protected process inherit its entry. Only when the exec and exit programs run:
-    /// without them a child would keep the entry through any exec.
+    /// without them a child would keep the entry through any exec. Waits for a running scan.
     pub fn allow_inheritance(&self) {
         self.kernel().allow_inheritance(&self.inner.counts);
     }
@@ -194,7 +205,9 @@ impl ProtectedSet {
     }
 
     fn refresh_leads(&self) -> Arc<Leads> {
-        let leads = Arc::new(Leads::walk(&self.inner.core.host, &self.inner.core.roster));
+        let mut leads = Leads::walk(&self.inner.core.host, &self.inner.core.roster);
+        leads.seen = self.inner.seen.clone();
+        let leads = Arc::new(leads);
         *self
             .inner
             .leads

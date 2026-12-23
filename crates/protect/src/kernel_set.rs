@@ -24,7 +24,7 @@ use crate::{
     images::kernel_images,
     leads::Leads,
     roster::Roster,
-    scan::{Scan, Verified, scan, still_runs},
+    scan::{Scan, Verified, keep_first, scan, still_runs},
     self_check::untrusted_hint,
     start_ticks,
 };
@@ -33,6 +33,8 @@ use crate::{
 pub(crate) const MAX_ENTRIES: usize = 1024;
 /// The kernel stops inheriting before the set holds this many, so the verified inserts always fit.
 pub(crate) const MAX_INHERITED_FILL: usize = MAX_ENTRIES * 3 / 4;
+/// The most entries configured paths without a unit take, which leaves room for forked children.
+pub(crate) const MAX_CONFIGURED: usize = MAX_ENTRIES / 2;
 
 /// What the scans need besides the kernel maps.
 pub(crate) struct Core {
@@ -87,17 +89,21 @@ impl KernelSet {
     pub fn sync(&mut self, core: &Core, leads: &Leads, counts: &Counts) -> io::Result<usize> {
         // Before the scan: an entry the kernel inherits for a process that starts later may be missing from it.
         let scan_started = boot_ticks();
-        let Scan { found, untrusted } = scan(&core.host, &core.roster, leads, core.agent_pid)?;
+        let Scan {
+            mut found,
+            untrusted,
+        } = scan(&core.host, &core.roster, leads, core.agent_pid)?;
         self.note_untrusted(untrusted);
         let matched = found.len();
+        keep_first(&mut found, MAX_ENTRIES, MAX_CONFIGURED);
         self.verified = found;
         // Images first: an entry written below must not meet an exec whose image the kernel does not know yet.
         self.sync_images(core);
-        if matched > MAX_ENTRIES && !self.overflow_logged {
+        if matched > self.verified.len() && !self.overflow_logged {
             self.overflow_logged = true;
             warn!(
-                "[trace] protected-process set has {matched} entries, kernel map holds {MAX_ENTRIES}; extra \
-                 entries rely on the userspace guard"
+                "[trace] protected-process set has {matched} entries, kernel map holds {MAX_ENTRIES} and at most \
+                 {MAX_CONFIGURED} from configured paths; extra entries rely on the userspace guard"
             );
         }
         self.sync_entries(&core.host, scan_started);
@@ -141,7 +147,6 @@ impl KernelSet {
         let listed: BTreeMap<u32, &Verified> = self
             .verified
             .iter()
-            .take(MAX_ENTRIES)
             .map(|process| (process.tgid, process))
             .collect();
         let want = listed

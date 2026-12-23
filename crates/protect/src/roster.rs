@@ -70,6 +70,12 @@ impl Roster {
         }
     }
 
+    /// Configured paths bound to no unit: whoever can run one is exempt from Kill.
+    pub fn unbound_paths(&self) -> impl Iterator<Item = &OsStr> {
+        let paths = self.exes.iter().map(OsString::as_os_str);
+        paths.filter(|&path| !self.units.contains_key(path))
+    }
+
     pub fn has_comm(&self, comm: &[u8]) -> bool {
         !comm.is_empty() && self.comms.contains(comm)
     }
@@ -102,7 +108,8 @@ impl Roster {
         if !configured && !self.is_daemon_path(&path) || identity.preload {
             return None;
         }
-        // Only root can trace a root process. Any other may be traced by the account it runs as.
+        // Only root can trace a root process; any other may be traced by its account. Only a tracer attached now shows,
+        // and one that root attaches to a service account counts too.
         if identity.traced && identity.root_uids != Check::Yes {
             return None;
         }

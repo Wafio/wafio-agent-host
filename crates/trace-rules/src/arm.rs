@@ -38,6 +38,7 @@ impl ArmPlan {
     /// `per_process`: the chain follows one process. A cgroup holds many, so their properties cannot be judged early.
     pub(crate) fn new(per_process: bool, last_stage: &[Option<ConditionSpec>]) -> Option<Self> {
         let mut event_names: Vec<String> = Vec::new();
+        let mut named_before = false;
         let mut public_only = false;
         let mut of_process = Vec::new();
         for condition in last_stage.iter().flatten() {
@@ -49,6 +50,12 @@ impl ArmPlan {
                         "in" => list_operand(value).unwrap_or_default(),
                         _ => return None,
                     };
+                    // All conditions must hold, so only a name that each of them allows completes the chain.
+                    if named_before {
+                        event_names.retain(|one| named.contains(&one.as_str()));
+                        continue;
+                    }
+                    named_before = true;
                     for name in named {
                         if DENIABLE.contains(&name) && !event_names.iter().any(|one| one == name) {
                             event_names.push(name.to_owned());

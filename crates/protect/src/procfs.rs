@@ -85,7 +85,7 @@ pub(crate) fn root_uids(dir: &Path) -> Check {
     uids.all(|uid| uid == "0").into()
 }
 
-/// Whoever traces a process can make it run anything. A status that cannot be read counts as traced.
+/// Whether a tracer is attached now. A status that cannot be read counts as traced.
 pub(crate) fn traced(dir: &Path) -> bool {
     if head(&dir.join("status"), SMALL).is_err() {
         return true;

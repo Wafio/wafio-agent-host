@@ -12,6 +12,7 @@ use crate::{
     exe_link::{ExeLink, marked_deleted},
     host::Host,
     roster::Roster,
+    seen::Seen,
     trust::FileInfo,
     trusted_path::{WalkError, walk},
 };
@@ -46,6 +47,8 @@ pub(crate) struct Leads {
     /// What stopped the walk of a path with something at its end: no lead and no image for it.
     pub untrusted: BTreeSet<OsString>,
     pub walked: BTreeMap<OsString, ExeWalk>,
+    /// Shared by the walks of one set.
+    pub seen: Seen,
 }
 
 impl Leads {

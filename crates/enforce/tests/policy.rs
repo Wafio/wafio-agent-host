@@ -61,23 +61,135 @@ async fn a_new_list_keeps_the_hits_and_a_refused_one_changes_nothing() {
 
 #[tokio::test]
 async fn a_failed_write_of_the_kernel_rules_keeps_the_old_policies_and_rules() {
-    let host = host().await;
-    host.replace(vec![kernel_rule_policy(1, "alert")]);
+    let setup = Setup {
+        rules_capacity: 2,
+        ..Setup::default()
+    };
+    let host = setup.start().await;
+    let on = |id, action, kinds: &[&str]| EnforcementPolicy {
+        event_types: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+        ..kernel_rule_policy(id, action)
+    };
+    host.replace(vec![on(1, "alert", &["execve", "openat"])]);
     let before = host.rules.entries();
-    assert_eq!(before.len(), 1);
+    assert_eq!(before.len(), 2);
 
-    // The removals of the other kinds go through, the write of the rule does not.
-    host.rules.fail_after(30);
-    let refused = host
-        .enforcer
-        .replace_policies(vec![kernel_rule_policy(2, "kill")]);
+    // The third rule finds no room after the two before it were rewritten.
+    let refused =
+        host.enforcer
+            .replace_policies(vec![on(2, "kill", &["execve", "openat", "unlink"])]);
     assert!(
         matches!(refused, Err(ReplaceError::Kernel(_))),
         "{refused:?}"
     );
-    host.rules.heal();
     assert_eq!(host.enforcer.policies()[0].id, 1);
     assert_eq!(host.rules.entries(), before);
+}
+
+#[tokio::test]
+async fn a_kill_policy_only_alerts_on_the_new_name_of_a_rename() {
+    let host = host().await;
+    host.replace(vec![EnforcementPolicy {
+        event_types: vec!["rename".into()],
+        match_filename: "/etc/shadow".into(),
+        ..policy(1, "kill")
+    }]);
+    let renaming = |from: &str, to: &str| TraceEvent {
+        filename: from.into(),
+        args: to.into(),
+        ..event("rename")
+    };
+    // A password tool replaces the file this way.
+    let mut replacing = renaming("/etc/nshadow", "/etc/shadow");
+    host.enforcer.on_event(&mut replacing);
+    assert_eq!((replacing.action, replacing.policy_id), (Action::Alert, 1));
+    assert!(host.signals.killed().is_empty());
+    assert!(host.deferred.entries().is_empty());
+    let row = host.enforcer.recent_log(1).remove(0);
+    assert_eq!((row.action, row.success), (Action::Alert, true));
+    assert_eq!(
+        row.failure_reason,
+        "alert only, no kill: the match is on a rename target, or a path or argument that is not certain"
+    );
+    assert_eq!(host.enforcer.policy_hits()[0].hit_count, 1);
+
+    let mut taking = renaming("/etc/shadow", "/tmp/x");
+    host.enforcer.on_event(&mut taking);
+    assert_eq!(taking.action, Action::Kill);
+    assert_eq!(host.signals.killed().len(), 1);
+}
+
+#[tokio::test]
+async fn every_field_that_narrows_a_kill_is_compared() {
+    // A new `match_` field belongs in `narrows`, in the matcher and in the samples below.
+    let shown = format!("{:#?}", EnforcementPolicy::default());
+    let fields: Vec<&str> = (shown.lines())
+        .filter_map(|line| line.trim().split(':').next())
+        .filter(|name| name.starts_with("match_"))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "match_comm",
+            "match_comm_mode",
+            "match_filename",
+            "match_uid",
+            "match_dest_port",
+            "match_dest_ip"
+        ]
+    );
+
+    let samples = |hit: bool| {
+        let pick =
+            |matching: &str, missing: &str| String::from(if hit { matching } else { missing });
+        let none = EnforcementPolicy::default;
+        [
+            EnforcementPolicy {
+                match_comm: pick("curl", "wget"),
+                ..none()
+            },
+            EnforcementPolicy {
+                match_filename: pick("/usr/bin/curl", "/dev/shm/"),
+                ..none()
+            },
+            EnforcementPolicy {
+                match_uid: Some(if hit { 1000 } else { 1001 }),
+                ..none()
+            },
+            EnforcementPolicy {
+                match_dest_port: pick("443", "4444"),
+                ..none()
+            },
+            EnforcementPolicy {
+                match_dest_ip: pick("198.51.100.7", "203.0.113.9"),
+                ..none()
+            },
+        ]
+    };
+    let host = host().await;
+    for (hit, expected) in [(true, Action::Kill), (false, Action::Monitor)] {
+        for criterion in samples(hit) {
+            let narrowed = EnforcementPolicy {
+                id: 1,
+                name: "narrowed".into(),
+                enabled: true,
+                action: "kill".into(),
+                ..criterion
+            };
+            assert!(narrowed.narrows(), "{narrowed:?}");
+            host.replace(vec![narrowed.clone()]);
+            let mut seen = TraceEvent {
+                comm: "curl".into(),
+                filename: "/usr/bin/curl".into(),
+                uid: 1000,
+                address: "198.51.100.7".parse().ok(),
+                port: 443,
+                ..event("connect")
+            };
+            host.enforcer.on_event(&mut seen);
+            assert_eq!(seen.action, expected, "{narrowed:?}");
+        }
+    }
 }
 
 #[tokio::test]

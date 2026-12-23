@@ -304,8 +304,10 @@ impl NumberTest {
         };
         let mask = || {
             let has_bits = matches!(field, NumberField::Flags | NumberField::Detail);
-            // The cast saturates.
-            one().filter(|_| has_bits).map(|number| number as i64)
+            // From 2^63 on the operand is no mask: the cast would make another one of it.
+            one()
+                .filter(|&number| has_bits && number < 9_223_372_036_854_775_808.0)
+                .map(|number| number as i64)
         };
         match op {
             "eq" => one().map(Self::Is),
