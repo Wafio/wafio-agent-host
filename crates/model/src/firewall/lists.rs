@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Timestamp, wire};
 
-pub use capacity::check_egress_capacity;
+pub use capacity::{
+    ALLOWLIST_CAPACITY, BLOCKLIST_CAPACITY, EGRESS_BLOCKLIST_CAPACITY, check_egress_capacity,
+    count_list_prefixes,
+};
 pub use nesting::check_nesting;
 pub(super) use nesting::{check_allow_nesting, check_block_nesting};
 pub(super) use scopes::check_allowlist_ports;

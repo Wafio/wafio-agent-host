@@ -80,13 +80,11 @@ pub(super) fn escape(allow: &[&AllowlistEntry], family: Family, host: &HostFacts
     let assumed = host.assumes_ssh_port();
     let mut scoped_on_assumed_port = None;
     for entry in allow {
-        // The agent drops scoped entries that the loaded object cannot match.
-        let dropped = !entry.ports.is_empty() && !host.features.allowlist_ports;
         let of_family = || {
             IpPrefix::cover(&entry.ip)
                 .is_ok_and(|p| p.first().is_some_and(|&p| Family::of(p) == family))
         };
-        if dropped || !lockout_escape(entry, &host.ssh_ports) || !of_family() {
+        if !lockout_escape(entry, &host.ssh_ports) || !of_family() {
             continue;
         }
         if entry.ports.is_empty() || !assumed {

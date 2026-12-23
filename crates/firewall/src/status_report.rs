@@ -1,0 +1,181 @@
+//! Builds the status from what was attached and what the maps hold.
+
+use std::fs;
+
+use wafio_host_bpf::MapSizes;
+use wafio_host_model::{Timestamp, firewall::FeatureSet};
+
+use crate::{
+    FirewallStatus, Settings, clock::Now, config, dataplane::Dataplane, events::Counters, geo_sync,
+    jail, listing, map_usage::Usage,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The jailed addresses a status carries; it goes to the control plane every few seconds.
+const JAIL_ROWS: usize = 100;
+
+/// What no version of the dataplane covers.
+const BASELINE_NOTES: [&str; 3] = [
+    "fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement \
+     rejects these packets",
+    "return-flow cache does not validate TCP sequence numbers",
+    "detection state capacity exhaustion and idle cleanup races can reduce coverage",
+];
+
+/// The programs on the interface.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Attached {
+    pub interface_index: u32,
+    pub started_at: Timestamp,
+}
+
+/// The parts of the status that are not in the maps.
+pub(crate) struct Surroundings<'a> {
+    pub settings: &'a Settings,
+    pub sizes: &'a MapSizes,
+    /// `None` when nothing was ever attached.
+    pub attached: Option<Attached>,
+    pub running: bool,
+    /// What the loaded objects can do.
+    pub features: FeatureSet,
+    pub counters: Counters,
+    pub queue_depth: usize,
+}
+
+pub(crate) fn report(
+    dataplane: &mut Dataplane,
+    around: &Surroundings<'_>,
+    usage: &Usage,
+    now: Now,
+) -> FirewallStatus {
+    let Surroundings {
+        settings,
+        running,
+        features,
+        ..
+    } = *around;
+    let mut status = FirewallStatus {
+        perf_lost_samples: around.counters.lost,
+        decode_failures: around.counters.decode_failures,
+        queue_dropped: around.counters.dropped,
+        queue_depth: around.queue_depth,
+        egress_ipv6_supported: running && features.egress_ipv6,
+        running,
+        xdp_attached: running,
+        tc_ingress_attached: running,
+        tc_egress_attached: running,
+        xdp_mode: xdp_mode_name(settings.xdp_mode),
+        pin_path: settings.pin_dir.display().to_string(),
+        kernel_version: kernel_version().unwrap_or_default(),
+        lockout_exemptions: running && features.lockout_exemptions,
+        geo_allow_supported: features.geo_allow,
+        allowlist_ports_supported: features.allowlist_ports,
+        allowlist_scoped_skipped: dataplane.scoped_skipped,
+        ..FirewallStatus::default()
+    };
+    if let Some(attached) = around.attached {
+        status.interface.clone_from(&settings.interface);
+        status.interface_idx = attached.interface_index;
+    }
+    let lists_missing = dataplane.maps.allow4.is_none() || dataplane.maps.block4.is_none();
+    status.coverage_warnings = coverage_warnings(&status, lists_missing);
+    if !running {
+        return status;
+    }
+
+    live_sections(&mut status, dataplane, around, usage, now);
+    status
+}
+
+/// The parts read from the maps of attached programs.
+fn live_sections(
+    status: &mut FirewallStatus,
+    dataplane: &Dataplane,
+    around: &Surroundings<'_>,
+    usage: &Usage,
+    now: Now,
+) {
+    let maps = &dataplane.maps;
+    status.geo_mode = geo_sync::live_mode(maps).as_str();
+    status.geo_ranges_v4 = dataplane.geo.ranges_v4;
+    status.geo_ranges_v6 = dataplane.geo.ranges_v6;
+    if let Some(degraded) = &dataplane.geo_degraded {
+        status.geo_degraded_code = degraded.code;
+        status.geo_degraded_state = degraded.state;
+        status.geo_degraded_message.clone_from(&degraded.message);
+    }
+    status.map_sizing = usage.sizing(maps, around.sizes);
+    let full = status
+        .map_sizing
+        .as_ref()
+        .and_then(|sizing| sizing.full_warning(now.wall));
+    status.coverage_warnings.extend(full);
+    if let Some(attached) = around.attached {
+        status.started_at = attached.started_at;
+        status.uptime_seconds = now.wall.saturating_since(attached.started_at).as_secs_f64();
+    }
+    // The port scan limits are not part of the status.
+    status.config = config::read(maps).ok().map(|mut config| {
+        config.port_scan = Default::default();
+        config
+    });
+    status.port_policies = listing::port_policies(maps, now)
+        .ok()
+        .map(listing::without_stamps);
+    if let Ok((entries, total)) = jail::listing(maps, now, JAIL_ROWS) {
+        status.jail = entries;
+        status.jail_count = total;
+    }
+}
+
+/// What the objects and hooks cannot do, from the baseline notes down to the hooks that are not attached.
+fn coverage_warnings(status: &FirewallStatus, lists_missing: bool) -> Vec<String> {
+    let mut warnings: Vec<String> = BASELINE_NOTES.map(str::to_owned).to_vec();
+    let mut add = |applies: bool, warning: &str| {
+        if applies {
+            warnings.push(warning.to_owned());
+        }
+    };
+    add(
+        !status.egress_ipv6_supported,
+        "IPv6 egress filtering unavailable on attached object",
+    );
+    add(
+        !status.lockout_exemptions,
+        "attached objects lack the reply and control-plane exemptions; egress Deny All and wildcard blocklists are \
+         refused",
+    );
+    add(
+        lists_missing,
+        "attached XDP object predates prefix IP lists; allowlist and blocklist changes are refused until the eBPF \
+         objects are updated",
+    );
+    let skipped = status.allowlist_scoped_skipped;
+    add(
+        skipped > 0,
+        &format!(
+            "{skipped} port-scoped allowlist entries are not enforced: the attached XDP object predates allowlist \
+             port scopes; update the eBPF objects with the agent"
+        ),
+    );
+    add(!status.tc_ingress_attached, "TC ingress is not attached");
+    add(!status.tc_egress_attached, "TC egress is not attached");
+    warnings
+}
+
+pub(crate) fn xdp_mode_name(mode: wafio_host_bpf::XdpMode) -> &'static str {
+    match mode {
+        wafio_host_bpf::XdpMode::Auto => "auto",
+        wafio_host_bpf::XdpMode::Generic => "skb",
+        wafio_host_bpf::XdpMode::Driver => "driver",
+        wafio_host_bpf::XdpMode::Offload => "hw",
+    }
+}
+
+fn kernel_version() -> Option<String> {
+    // "Linux version X.Y.Z ..."
+    let text = fs::read_to_string("/proc/version").ok()?;
+    text.split_whitespace().nth(2).map(str::to_owned)
+}

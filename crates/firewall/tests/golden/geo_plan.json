@@ -357,6 +357,32 @@
    "status_code": "",
    "status_state": "",
    "status_reason": ""
+  },
+  "differs": {
+   "reason": "Only the addresses looked up in the GeoIP country database reach the blocked-country map, so without a database no country is blocked. The status says so instead of reporting success.",
+   "expected": {
+    "apply": true,
+    "mode": "block",
+    "blocked": [
+     "ID",
+     "SG"
+    ],
+    "codes": [
+     "ID",
+     "SG"
+    ],
+    "prefixes": [],
+    "degraded_code": "GEO_NO_DATASET",
+    "writes": [
+     "unblock CN",
+     "block ID",
+     "block SG",
+     "ranges block  0"
+    ],
+    "status_code": "GEO_NO_DATASET",
+    "status_state": "ranges_cleared",
+    "status_reason": "the block list needs the GeoIP country database on the host agent (security data geoip-country); none is loaded, so no country is blocked"
+   }
   }
  },
  {

@@ -5,22 +5,37 @@
 
 mod apply;
 mod background;
+mod clock;
+mod config;
+mod dataplane;
 mod endpoints;
 mod error;
 mod events;
+mod geo_apply;
+mod geo_maps;
+mod geo_plan;
+mod geo_sync;
 mod handle;
 mod ip_lists;
+mod jail;
 mod keys;
+mod list_maps;
+mod listing;
 mod local_change;
 mod map_usage;
 mod metrics;
 mod port_rules;
+mod prepare;
+mod prune;
 mod ranges;
 mod reads;
 mod settings;
 mod snapshot;
 mod ssh_ports;
 mod status;
+mod status_report;
+mod subnets;
+mod tries;
 
 pub use background::Background;
 pub use error::{ApplyError, LocalError, StartError, StopError};
@@ -28,3 +43,6 @@ pub use handle::Firewall;
 pub use reads::{BandwidthRow, Connection, GeoPolicy, RuleHits};
 pub use settings::Settings;
 pub use status::FirewallStatus;
+
+#[cfg(test)]
+mod test_support;
