@@ -51,6 +51,15 @@ impl Session<'_> {
                     welcome.agent_id,
                     welcome.heartbeat_seconds
                 );
+                let proof = self
+                    .welcome
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(proof) = proof {
+                    // Nothing waits for it in a test that drives a session by hand.
+                    let _ = proof.send(());
+                }
                 self.report_security_data().await;
             }
             Some(server_message::Kind::Ping(_)) => self.heartbeat(Vec::new()).await,

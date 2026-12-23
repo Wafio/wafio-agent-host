@@ -18,8 +18,8 @@ pub(crate) const LIMITS: Limits = Limits {
     max_bytes: 16 << 20,
     ttl: Duration::from_secs(60),
 };
-/// No batch is collected with less room than this left.
-const RESERVE_BYTES: usize = 1 << 20;
+/// No batch is collected with less room than this left: more than a batch of cut strings can take.
+const RESERVE_BYTES: usize = 6 << 20;
 const RESEND_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]

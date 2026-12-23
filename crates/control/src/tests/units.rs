@@ -359,10 +359,10 @@ fn retention() {
 fn a_batch_larger_than_the_reserve_is_kept_while_there_was_capacity() {
     let now = Instant::now();
     let mut retention = Retention::default();
-    let almost = "x".repeat(LIMITS.max_bytes - (1 << 20) - 1);
+    let almost = "x".repeat(LIMITS.max_bytes - (6 << 20) - 1);
     assert!(retention.add("a".into(), almost.into(), BatchCounts::default(), now));
     assert!(retention.has_capacity());
-    let large = "x".repeat(2 << 20);
+    let large = "x".repeat(6 << 20);
     assert!(retention.add(
         "b".into(),
         large.clone().into(),

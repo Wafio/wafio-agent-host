@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -12,6 +15,7 @@ use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
+use wafio_host_model::trace::TraceEvent;
 use wafio_host_proto::agent::v1::{AgentMessage, ServerMessage, agent_message::Kind};
 use wafio_host_trace_rules::FilterState;
 
@@ -98,9 +102,14 @@ pub(super) struct FakeDialer {
     answers: Vec<Answer>,
     dials: mpsc::UnboundedSender<Instant>,
     peers: mpsc::UnboundedSender<Peer>,
+    welcomes: Arc<AtomicUsize>,
 }
 
 impl Dial for FakeDialer {
+    async fn welcomed(&mut self) {
+        self.welcomes.fetch_add(1, Ordering::Relaxed);
+    }
+
     async fn dial(&mut self) -> Result<Connection, String> {
         self.dials.send(Instant::now()).expect("the test runs");
         let answer = if self.answers.is_empty() {
@@ -132,6 +141,7 @@ pub(super) struct Run {
     pub(super) sink: Arc<Sink>,
     pub(super) link: Link,
     pub(super) stop: CancellationToken,
+    pub(super) welcomes: Arc<AtomicUsize>,
     dials: mpsc::UnboundedReceiver<Instant>,
     peers: mpsc::UnboundedReceiver<Peer>,
     pub(super) task: JoinHandle<()>,
@@ -149,13 +159,16 @@ impl Run {
             answers,
             dials: dials_tx,
             peers: peers_tx,
+            welcomes: Arc::default(),
         };
+        let welcomes = dialer.welcomes.clone();
         let task = tokio::spawn(serve(dialer, agent, stop.clone()));
         Self {
             source,
             sink,
             link,
             stop,
+            welcomes,
             dials,
             peers,
             task,
@@ -348,13 +361,23 @@ async fn a_stop_flushes_to_a_control_plane_that_never_answered() {
     assert_eq!(started.elapsed(), Duration::from_secs(3));
 }
 
+/// Every string is longer than what is sent of it, and each control byte is six bytes of JSON.
+fn long_event() -> TraceEvent {
+    let text = "\u{1}".repeat(10_000);
+    let mut long = event("sh");
+    long.filename = text.as_str().into();
+    long.args = text.as_str().into();
+    long.cwd = text.as_str().into();
+    long.description = text.into();
+    long
+}
+
 #[tokio::test(start_paused = true)]
 async fn events_too_long_for_one_message_go_in_several() {
     let mut run = Run::start(Vec::new());
     let mut peer = run.peer().await;
-    let mut long = event("sh");
-    // Each control byte is six bytes of JSON: 200 of these are about 12 MiB.
-    long.args = "\u{1}".repeat(10_000).into();
+    // 200 of these are about 9 MiB of JSON.
+    let long = long_event();
     run.source.queue(FastBatch {
         trace_events: (0..200).map(|_| record(long.clone())).collect(),
         ..FastBatch::default()
@@ -472,9 +495,8 @@ async fn the_cadence_follows_the_demand() {
 async fn one_long_drain_waits_as_events_for_room_in_the_retention() {
     let mut run = Run::start(Vec::new());
     let mut peer = run.peer().await;
-    let mut long = event("sh");
-    // A drain of 500 of these is about 36 MiB of JSON.
-    long.args = "\u{1}".repeat(12_000).into();
+    // A drain of 500 of these is about 24 MiB of JSON.
+    let long = long_event();
     run.source.queue(FastBatch {
         trace_events: (0..500).map(|_| record(long.clone())).collect(),
         ..FastBatch::default()

@@ -96,6 +96,7 @@ impl Session<'_> {
             let metrics = n == 0 && self.demand().metrics_due(Instant::now(), cadence.metrics);
             let mut batch = FastBatch::default();
             source.fill_fast(&mut batch, BATCH_LIMIT, metrics);
+            batch.cut_long_strings();
             if metrics {
                 cadence.metrics = Some(Instant::now());
             }
@@ -324,6 +325,7 @@ impl Session<'_> {
             }
             let mut batch = FastBatch::default();
             self.agent.source.fill_fast(&mut batch, BATCH_LIMIT, false);
+            batch.cut_long_strings();
             if !batch.has_content() {
                 break;
             }

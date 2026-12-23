@@ -180,9 +180,14 @@ async fn the_stream_runs_over_mutual_tls() {
         }
     }
     assert!(link.connected());
-    // What passed the handshake is what stays pinned and saved.
     assert_eq!(lock(&sink.pins).last(), Some(&vec![address]));
-    assert_eq!(*lock(&sink.verified), [address]);
+    // The welcome proved the address, which is saved beside the stream's work.
+    let saved = async {
+        while *lock(&sink.verified) != [address] {
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(PATIENCE, saved).await.expect("saved");
 
     stop.cancel();
     // Keeps confirming what the stop flushes.
@@ -217,7 +222,7 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
     let mut dialer = Dialer::new(&settings_for(&ours, impostor), sink.clone()).expect("settings");
     let refused = dialer.dial().await.err().expect("no connection");
     assert!(refused.contains("unreachable"), "{refused}");
-    assert_eq!(*lock(&sink.pins), [vec![gone, impostor], vec![gone]]);
+    assert_eq!(*lock(&sink.pins), [vec![impostor, gone], vec![gone]]);
     assert_eq!(*lock(&sink.pinned), [gone]);
     assert_eq!(*lock(&sink.verified), [gone]);
     assert!(
@@ -225,12 +230,16 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
         "nothing was sent to the impostor"
     );
 
-    // The real one passes, takes the first place, and the silent old one goes.
+    // The real one passes; the old one goes once the welcome has proven the new one.
     let (address, _peers) = control_plane(&ours, &ours.ca);
     let mut dialer = Dialer::new(&settings_for(&ours, address), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
-    assert_eq!(*lock(&sink.pinned), [address]);
+    assert_eq!(*lock(&sink.pinned), [address, gone]);
+    assert_eq!(*lock(&sink.verified), [gone]);
+    dialer.welcomed().await;
     assert_eq!(*lock(&sink.verified), [address]);
+    dialer.dial().await.expect("connected");
+    assert_eq!(*lock(&sink.pinned), [address]);
 }
 
 #[tokio::test]
@@ -353,10 +362,14 @@ async fn a_failed_lookup_keeps_the_other_proven_endpoints() {
     dialer.dial().await.expect("connected");
     assert_eq!(*lock(&sink.verified), [address, second]);
     assert_eq!(*lock(&sink.pinned), [address, second]);
+    // No answer names another address of this control plane: only the proven one is kept.
+    dialer.welcomed().await;
+    assert_eq!(*lock(&sink.verified), [address]);
+    assert_eq!(*lock(&sink.pinned), [address, second]);
 }
 
 #[tokio::test]
-async fn the_endpoint_that_passed_last_is_dialled_before_what_the_name_says() {
+async fn a_control_plane_that_moved_is_dialled_where_its_name_points() {
     let pki = pki();
     let (named, _named_peers) = control_plane(&pki, &pki.ca);
     let (last, _last_peers) = control_plane(&pki, &pki.ca);
@@ -365,20 +378,23 @@ async fn the_endpoint_that_passed_last_is_dialled_before_what_the_name_says() {
     let mut dialer = Dialer::new(&settings_for(&pki, named), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
     assert_eq!(*lock(&sink.verified), [last]);
+    dialer.welcomed().await;
+    assert_eq!(*lock(&sink.verified), [named]);
 }
 
 #[tokio::test]
-async fn a_full_saved_list_leaves_room_for_what_dns_says_now() {
+async fn of_a_full_saved_list_the_proven_address_stays_beside_the_answer() {
     let pki = pki();
     let (address, _peers) = control_plane(&pki, &pki.ca);
     let sink = Arc::new(Sink::default());
     // All gone, as after a move of the control plane.
-    *lock(&sink.verified) = (2..18)
-        .map(|last| SocketAddr::from(([127, 0, 0, last], 1)))
-        .collect();
+    let gone = |last| SocketAddr::from(([127, 0, 0, last], 1));
+    *lock(&sink.verified) = (2..18).map(gone).collect();
     let mut dialer = Dialer::new(&settings_for(&pki, address), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
-    assert_eq!(lock(&sink.verified).first(), Some(&address));
+    assert_eq!(*lock(&sink.pinned), [address, gone(2)]);
+    dialer.welcomed().await;
+    assert_eq!(*lock(&sink.verified), [address]);
 }
 
 #[tokio::test(start_paused = true)]
