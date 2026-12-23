@@ -88,8 +88,8 @@ func (r *RawTraceEvent) longPath() (path string, length int, whole bool) {
 	return head + "/[...]/" + tail, length, false
 }
 
-// decodeMarkedArgs takes out of Args what the marks put there, and names the file
-// of a call that has only a descriptor.
+// decodeMarkedArgs takes out of Args what the marks put there, writes the numbers of
+// an mprotect as text, and names the file of a call that has only a descriptor.
 func decodeMarkedArgs(r *RawTraceEvent, te *TraceEvent) {
 	cut := r.ProcFlags&traceEvtPathCut != 0
 	if cut {
@@ -110,6 +110,9 @@ func decodeMarkedArgs(r *RawTraceEvent, te *TraceEvent) {
 		}
 	case cut && (r.EventType == TraceExecve || r.EventType == TraceExecveat):
 		te.Args = argsString(r.Args[:traceTailOff])
+	case r.EventType == TraceMprotect:
+		addr, length := binary.LittleEndian.Uint64(r.Args[:]), binary.LittleEndian.Uint64(r.Args[8:])
+		te.Args = fmt.Sprintf("%d bytes at %#x", length, addr)
 	}
 }
 

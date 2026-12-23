@@ -3589,8 +3589,7 @@ trace_mprotect(__u64 addr, __u64 len, __u32 prot, __u32 sev, __u32 call)
     evt->detail = (__u32)(addr & 0xFFFFFFFF); /* low 32 bits of address */
     trace_mark_call(evt, call);
 
-    /* Store full address and length in args as raw values */
-    /* (can't do snprintf in BPF) */
+    /* The full address and length as two u64; the agent writes them out as text. */
     __builtin_memcpy(evt->args, &addr, 8);
     __builtin_memcpy(evt->args + 8, &len, 8);
 
