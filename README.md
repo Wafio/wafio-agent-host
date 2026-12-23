@@ -569,7 +569,7 @@ for example `setuid(0) requested [setresuid]`:
 | `rename` | `link`, `linkat`, `symlink`, `symlinkat` | always; the file is the old name, the arguments hold the new one |
 | `chmod` | `fchmod` | the file gains a set-ID, execute or world-write bit |
 | `chown` | `chown`, `lchown`, `fchown` | `fchown`: the owner changes |
-| `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that holds ID 0 nowhere takes it with its capability |
+| `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that is not root and holds ID 0 nowhere takes it with its capability |
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
 | `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
@@ -580,7 +580,9 @@ for example `setuid(0) requested [setresuid]`:
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
 `userns-remap`). Its root is an ordinary user of the host, so what the calls of the
-second column do there to an owner, a mode or an ID has severity low.
+second column do there to an owner, a mode or an ID has severity low. So has a new
+owner or mode of a pseudo terminal (`/dev/pts/<number>`) anywhere: `sudo`, `sshd`
+and `login` give a terminal to its user that way.
 
 Kill chains and enforcement policies with standard coverage match the calls in the
 first column. The events of the second column are recorded, go to the detection rules
@@ -806,7 +808,9 @@ the policy was back. The log says how many were taken over and refused. 240000
 connections take about 6 seconds, or 14 with half a CPU; after 30 seconds the start
 goes on without the rest. Every packet still meets the port policy. Jail entries
 return when the WAF agent jails the address again. Geo allow mode starts its grace
-again; a forwarded connection must come from an allowed country. The last good restore
+again; a forwarded connection must come from an allowed country. The start takes the
+connections from the kernel's own table. As on any container host, set `rp_filter` to 1
+and drop `NET_RAW` for containers that do not need it. The last good restore
 cannot fail on size, because the egress capacity does not depend on the scale. TC
 takes size and flags of every shared map from the XDP map, so a size difference
 between two objects cannot switch the firewall off. On a kernel that attaches TC

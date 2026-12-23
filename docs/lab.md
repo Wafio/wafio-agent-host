@@ -182,6 +182,11 @@ addresses as a container runtime does and Deny All in both directions:
 - `TestVMScenarioRestartKeepsThePolicy`: a connection opened while no agent ran, or
   before the policy was back, goes on when the policy allows it and ends when a port
   rule, the blocklist or the country refuses it.
+- `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
+  when the local API of an agent without a control plane sets the default deny.
+- `TestVMScenarioRestartUnderStreams`: the same for eight connections on which the
+  container sends all the while, over IPv4 and IPv6, with refused ones under egress
+  allow.
 
 ### Running them in QEMU
 

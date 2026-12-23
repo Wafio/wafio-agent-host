@@ -196,6 +196,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1})
 	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 8080, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
 	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 443, Proto: protoTCP, Direction: PortDirEgress}, PortPolicyVal{})
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 443, Proto: protoUDP, Direction: PortDirEgress}, PortPolicyVal{})
 	putListEntry(t, xdp, false, "203.0.113.66")
 
 	key := func(src, dst string) ConnKey {
@@ -239,9 +240,18 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	}
 	live := client("connection with an entry", "203.0.113.9:40004", "8080", 3, 2)
 	wrote(live, ConnVal{TCPState: 2, Packets: 7, FlagsSeen: in})
+	replaced := client("connection with an entry marked as replies", "203.0.113.9:40006", "8080", 3, 1)
+	wrote(replaced, ConnVal{TCPState: 1, FlagsSeen: in | ConnReply})
+	unproven := client("connection whose client came first", "203.0.113.9:40007", "8080", 3, 1)
+	wrote(unproven, ConnVal{TCPState: 1, FlagsSeen: ConnReply | 0x10})
+	crossed := client("refused connection taken for one of the host", "203.0.113.10:443", "5557", 3, 1)
+	wrote(crossed, ConnVal{TCPState: 1, FlagsSeen: in | ConnReply})
+	wrote(reverseKey(crossed), ConnVal{TCPState: 1, FlagsSeen: ConnOutbound | 0x10})
+	expect("answers of the refused connection", reverseKey(crossed), none, 0)
 	turned := client("connection whose answer came first", "203.0.113.9:40005", "8080", 3, 1)
 	wrote(reverseKey(turned), ConnVal{TCPState: 1, FlagsSeen: ConnOutbound | 0x10})
 	expect("answer taken for a new connection", reverseKey(turned), none, 0)
+	late := key("203.0.113.9:443", "198.51.100.1:5558")
 	for _, e := range []struct {
 		what  string
 		k     ConnKey
@@ -259,10 +269,19 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		wrote(e.k, ConnVal{TCPState: 1, FlagsSeen: e.mark})
 		expect(e.what, e.k, e.state, e.mark)
 	}
+	wrote(late, ConnVal{TCPState: 1, FlagsSeen: ConnVerified | 0x02})
+	expect("opened before the policy, refused, answers may leave", late, 1, in)
+	asked := key("203.0.113.9:443", "198.51.100.1:5559")
+	wrote(asked, ConnVal{FlagsSeen: 0x02})
+	expect("asked for before the policy, refused, answers may leave", asked, none, 0)
 	udp := key("203.0.113.9:40015", "198.51.100.1:5555")
 	udp.Proto = protoUDP
 	wrote(udp, ConnVal{FlagsSeen: 0})
 	expect("UDP before the policy, refused", udp, none, 0)
+	udp = key("203.0.113.9:443", "198.51.100.1:5555")
+	udp.Proto = protoUDP
+	wrote(udp, ConnVal{FlagsSeen: 0})
+	expect("UDP before the policy, refused, answers may leave", udp, none, 0)
 
 	// Nothing is read from a kernel that has no table.
 	path, limit := ctCountPath, takeoverLimit
@@ -274,7 +293,8 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	}
 	ctCountPath = path
 
-	// A table that takes too long, and one that cannot be read, are reported.
+	// A table that takes too long, which ends the reading, and one that cannot be
+	// read are reported.
 	takeoverLimit = time.Nanosecond
 	m.TakeOverForwarded(t.Context())
 	if !strings.Contains(logs.String(), "took longer than 1ns") || flowEntry(t, xdp, wants[0].key) != nil {
@@ -287,9 +307,25 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		t.Errorf("table not readable: %q", logs.String())
 	}
 
+	// Each step reports a policy it cannot read.
+	policy, err := m.portPolicyCfgMap.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.portPolicyCfgMap, policy = policy, m.portPolicyCfgMap
+	for step, err := range map[string]error{"clean-up": m.dropRefused(), "copy": m.copyForwarded(t.Context())} {
+		if err == nil || !strings.Contains(err.Error(), "read the port policy config") {
+			t.Errorf("%s without a readable policy: %v", step, err)
+		}
+	}
+	m.portPolicyCfgMap = policy
+
 	logs.Reset()
 	m.TakeOverForwarded(t.Context())
-	if !strings.Contains(logs.String(), "took over 5 forwarded connections") || !strings.Contains(logs.String(), "4 refused") || strings.Contains(logs.String(), "WARN") {
+	if !strings.Contains(logs.String(), "took over 7 forwarded connections") || !strings.Contains(logs.String(), "5 refused") || strings.Contains(logs.String(), "WARN") {
 		t.Errorf("log: %q", logs.String())
 	}
 	for _, w := range wants {
@@ -307,6 +343,10 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	}
 	if v := flowEntry(t, xdp, live); v == nil || v.Packets != 7 {
 		t.Errorf("the entry of a live connection was replaced: %+v", v)
+	}
+	// Geo allow mode lets connections in that are older than itself.
+	if v := flowEntry(t, xdp, late); v == nil || v.FirstSeenNs == 0 {
+		t.Errorf("the entry of a refused connection keeps its age: %+v", v)
 	}
 }
 

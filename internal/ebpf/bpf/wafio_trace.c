@@ -2543,6 +2543,29 @@ static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id
     return TRACE_ID_KEEP;
 }
 
+/* A file of devpts, which holds the pseudo terminals and nothing else. sudo, sshd and
+ * login give one to its user: that is no gain of rights. */
+#define TRACE_DEVPTS_MAGIC 0x1cd1
+static __always_inline int trace_is_pts(struct file *file)
+{
+    return BPF_CORE_READ(file, f_inode, i_sb, s_magic) == TRACE_DEVPTS_MAGIC;
+}
+
+/* The same by path: /dev/pts/ and a number of up to 7 digits, the most there can be.
+ * No link can stand in devpts. */
+static __always_inline int trace_is_pts_path(const char *path)
+{
+    if (__builtin_memcmp(path, "/dev/pts/", 9))
+        return 0;
+    int i = 9;
+#pragma unroll
+    for (; i < 16; i++) {
+        if (path[i] < '0' || path[i] > '9')
+            break;
+    }
+    return i > 9 && !path[i];
+}
+
 /* ── chmod event: fchmodat() and chmod()/fchmodat2() ───────────────────── */
 static __always_inline int
 trace_chmod_path(__u32 dirfd, const char *fn, __u32 mode)
@@ -2651,7 +2674,7 @@ int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     /* A package manager sets the set-ID bits it unpacks this way, as root. */
-    if ((mode & 06000) && trace_in_host_ns())
+    if ((mode & 06000) && trace_in_host_ns() && !trace_is_pts(file))
         evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
     evt->detail = (__u32)ctx->args[0];
     evt->flags  = mode;
@@ -2684,7 +2707,8 @@ trace_chown_path(__u32 dirfd, const char *fn, __u32 uid, __u32 gid, __u32 call)
 
     /* Changing ownership to root → high. tar and dpkg run as root and do it with
      * lchown for every file they unpack. */
-    if (uid == 0 && (!call || (evt->uid != 0 && trace_in_host_ns())))
+    if (uid == 0 && (!call || (evt->uid != 0 && trace_in_host_ns())) &&
+        !trace_is_pts_path(evt->filename))
         evt->severity = SEV_HIGH;
 
     bump_stat(TRACE_EVENT_CHOWN);
@@ -2775,7 +2799,7 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
     evt->detail = uid;
     evt->flags  = (__u32)ctx->args[2];
     evt->aux    = (__u32)ctx->args[0];
-    if (uid == 0 && evt->uid != 0 && trace_in_host_ns())
+    if (uid == 0 && evt->uid != 0 && trace_in_host_ns() && !trace_is_pts(file))
         evt->severity = SEV_HIGH;
     trace_mark_call(evt, TRACE_CALL_FCHOWN);
     trace_record_dir(ctx->args[0], 0);
@@ -3236,7 +3260,8 @@ int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
  * so two cases are recorded: id 0 for a process that holds it in none of the three
  * and has the capability to take it (sshd asks without one, to see that it is
  * refused; below the host's user namespace 0 is an ordinary user), and a new real
- * id. */
+ * id. Group 0 gives nothing to a program that runs as root already: sudo, doas and
+ * pkexec take it for their command. */
 #define TRACE_CAP_SETGID 6
 #define TRACE_CAP_SETUID 7
 static __always_inline int
@@ -3250,7 +3275,8 @@ trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
     bpf_core_read(&caps, sizeof(caps), &cred->cap_effective);
     __u64 needed = 1ULL << (type == TRACE_EVENT_SETUID ? TRACE_CAP_SETUID : TRACE_CAP_SETGID);
     __u32 sev;
-    if (root && old[0] && old[1] && old[2] && (caps & needed) && trace_in_host_ns())
+    if (root && old[0] && old[1] && old[2] && BPF_CORE_READ(cred, euid.val) && (caps & needed) &&
+        trace_in_host_ns())
         sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
     else if (want[0] != TRACE_ID_KEEP &&
              want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0]))

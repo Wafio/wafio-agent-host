@@ -76,6 +76,11 @@ static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { i
 		}
 		c.WriteString(body + "\n")
 	}
+	pts := regexp.MustCompile(`(?s)static __always_inline int trace_is_pts_path\(.*?\n\}`).FindString(string(source))
+	if pts == "" {
+		t.Fatal("missing helper trace_is_pts_path")
+	}
+	c.WriteString(pts + "\n")
 	// The file hooks share one helper per event type.
 	for _, name := range []string{"trace_open_path", "trace_unlink_path", "trace_rename_paths", "trace_chmod_path", "trace_chown_path"} {
 		body := regexp.MustCompile(`(?s)static __always_inline int\n` + name + `\(.*?\n\}`).FindString(string(source))
@@ -195,6 +200,16 @@ int main(void) {
  CHECK(fchownat,0,(unsigned long)"/tmp/x",0,0,0,SEV_HIGH);
  CHECK(lchown,(unsigned long)"/tmp/x",0,0,0,0,SEV_LOW);
  CHECK(chown,(unsigned long)"/tmp/x",0,0,1000,1000,SEV_HIGH);
+ /* A terminal that goes to its user. */
+ CHECK(chown,(unsigned long)"/dev/pts/3",0,0,1000,1000,SEV_LOW);
+ CHECK(lchown,(unsigned long)"/dev/pts/1048575",0,0,1000,1000,SEV_LOW);
+ CHECK(fchownat,0,(unsigned long)"/dev/pts/3",0,0,0,SEV_LOW);
+ const char *others[] = {"/dev/pts", "/dev/pts/", "/dev/pts/3/", "/dev/pts/3/../../../tmp/x", "/dev/pts/../../tmp/x",
+   "/dev/pts/ptmx", "/dev/pts/12345678", "/dev/pts/3x", "/dev/pts//3", "/dev/ptsx/3", "/tmp/dev/pts/3", "dev/pts/3"};
+ for (unsigned i = 0; i < sizeof(others)/sizeof(*others); i++) {
+  CHECK(chown,(unsigned long)others[i],0,0,1000,1000,SEV_HIGH);
+  CHECK(fchownat,0,(unsigned long)others[i],0,0,0,SEV_HIGH);
+ }
  in_host_ns = 0; /* root of a container with ids of its own */
  CHECK(chown,(unsigned long)"/tmp/x",0,0,100000,100000,SEV_LOW);
  CHECK(fchownat,0,(unsigned long)"/tmp/x",0,100000,100000,SEV_HIGH);
