@@ -199,14 +199,15 @@ addresses as a container runtime does and Deny All in both directions:
 `TestVMScenarioControlPlaneForAgents` (`firewall_agents_linux_test.go`) limits the
 control plane to the agents under egress Deny All. Root and the user of a service it
 starts in the cgroup of `wafio-waf-agent.service` connect, also right after a restart
-of the service, and another user needs a rule. A routed container connects as any user,
-one on the bridge of the interface as root only.
+of the service, and another user needs a rule. In
+`TestVMScenarioControlPlaneForContainers` a routed container connects as any user, one on
+the bridge of the interface or with a macvlan of it as root only.
 
 ### Running them in QEMU
 
 `scripts/kernel-lab/run.sh` does this for the connection and restart scenarios
 (`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
-kernels build veth, `sch_ingress`, `cls_bpf`, address translation, bridge and bond as modules,
+kernels build veth, `sch_ingress`, `cls_bpf`, address translation, bridge, bond and macvlan as modules,
 and the guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with

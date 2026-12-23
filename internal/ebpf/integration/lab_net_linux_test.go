@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,6 +48,7 @@ type labNet struct {
 	hostAddr  netip.Addr // the firewall's side
 	peerAddr  netip.Addr // the peer's interface address: the abuser
 	peerAddr2 netip.Addr // a second peer address: the legitimate client
+	pollMs    int        // of startLabFirewall
 	cmd       *exec.Cmd
 	in        io.WriteCloser
 
@@ -85,6 +87,7 @@ func newLabPair(t *testing.T, prefix string, block byte) *labNet {
 		peerAddr2: netip.AddrFrom4([4]byte{198, block, subnet, 3}),
 	}
 	n.upperIf = n.hostIf
+	n.pollMs = 250
 	n.cond = sync.NewCond(&n.mu)
 	peerIf := prefix + "p" + suffix
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLabPeer$", "-test.timeout=3h")
@@ -305,6 +308,12 @@ func (p *labPeer) run(t *testing.T) {
 			p.ip(f[1], f[2], f[3])
 		case "addr":
 			p.did("addr", addAddr(link, f[1]))
+		case "join":
+			l, err := netlink.LinkByName(f[1])
+			if err == nil {
+				err = errors.Join(addAddr(l, f[2]), netlink.LinkSetUp(l))
+			}
+			p.did("join", err)
 		case "route":
 			p.did("route", addRoute(link, f[1], f[2]))
 		case "flushneigh":

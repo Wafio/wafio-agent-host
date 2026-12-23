@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -23,8 +24,8 @@ import (
 
 const (
 	labServiceDir = "/sys/fs/cgroup/system.slice/wafio-waf-agent.service"
-	// labUIDRead is longer than the lab firewall takes to read the users again.
-	labUIDRead = 17 * time.Second
+	// labUIDRead is longer than 60 polls of 50 ms, after which the users are read again.
+	labUIDRead = 4 * time.Second
 )
 
 // dialAs opens a connection with a socket of uid.
@@ -95,29 +96,27 @@ func labService(t *testing.T, uid uint32) (stop func()) {
 	return stop
 }
 
-// labBridged is a second pair whose peer is a member of the bridge of n, as a
-// container with an address of the host's network.
-func labBridged(t *testing.T, n *labNet) *labNet {
+// controlPlaneLab starts the firewall on n under egress Deny All, with a control
+// plane on the peer.
+func controlPlaneLab(t *testing.T, n *labNet) (m *ebpf.Manager, addr string) {
 	t.Helper()
-	c := newLabPair(t, "wb", 20)
-	member, err := netlink.LinkByName(c.hostIf)
-	if err != nil {
+	addr = labServer(n, 9090)
+	m = denyFirewall(t, n, "egress", "agents")
+	if err := m.SetControlPlaneEndpoints([]netip.AddrPort{netip.MustParseAddrPort(addr)}); err != nil {
 		t.Fatal(err)
 	}
-	bridge, err := netlink.LinkByName(n.upperIf)
-	if err != nil {
+	return m, addr
+}
+
+// Who opens connections to the control plane past the policy; 0 is every process.
+const labAgentsOnly, labLaterValue = 1, 2
+
+func allowControlPlane(t *testing.T, who uint32) {
+	t.Helper()
+	cfg := ebpf.PortPolicyConfig{Enabled: 1, DefaultEgress: 1, Pad: who << 16}
+	if err := newestMap(t, "wafio_port_policy_config", cebpf.Array).Put(uint32(0), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := netlink.LinkSetMaster(member, bridge); err != nil {
-		t.Fatal(err)
-	}
-	addr := n.hostAddr.As4()
-	addr[3] = 9
-	c.send("addr %s/24", netip.AddrFrom4(addr))
-	if got := c.expect("addr", 5*time.Second); got != "ok" {
-		t.Fatalf("addr: %s", got)
-	}
-	return c
 }
 
 // Under egress Deny All only the agents open connections to the control plane
@@ -129,23 +128,9 @@ func TestVMScenarioControlPlaneForAgents(t *testing.T) {
 	}
 	const root, waf, other, moved = 0, 990, 1000, 991
 	n := newLabNet(t)
-	labUpper(t, n, "bridge")
-	routed, bridged := labContainer(t, n), labBridged(t, n)
-	cp := labServer(n, 9090)
+	n.pollMs = 50
 	stop := labService(t, waf)
-	m := denyFirewall(t, n, "egress", "agents")
-	if err := m.SetControlPlaneEndpoints([]netip.AddrPort{netip.MustParseAddrPort(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	config := newestMap(t, "wafio_port_policy_config", cebpf.Array)
-	const anyProcess, agentsOnly, unknown = 0, 1, 2
-	allow := func(mode uint32) {
-		t.Helper()
-		cfg := ebpf.PortPolicyConfig{Enabled: 1, DefaultEgress: 1, Pad: mode << 16}
-		if err := config.Put(uint32(0), &cfg); err != nil {
-			t.Fatal(err)
-		}
-	}
+	m, cp := controlPlaneLab(t, n)
 	expect := func(when string, want map[int]string) {
 		t.Helper()
 		for uid, result := range want {
@@ -159,26 +144,16 @@ func TestVMScenarioControlPlaneForAgents(t *testing.T) {
 		}
 	}
 
-	allow(anyProcess)
 	expect("any process may", map[int]string{root: "ok", waf: "ok", other: "ok"})
 	open, result := dialAs(other, cp)
 	if open == nil {
 		t.Fatalf("connection before the change: %s", result)
 	}
 	defer open.Close()
-	allow(agentsOnly)
+	allowControlPlane(t, labAgentsOnly)
 	expect("agents only", map[int]string{root: "ok", waf: "ok", other: "timeout"})
 	if !delivered(t, open.(*net.TCPConn)) {
 		t.Error("a connection from before the change ended")
-	}
-	// The process of a routed packet is unknown; one on the bridge keeps its socket.
-	for uid, results := range map[int][2]string{root: {"ok", "ok"}, other: {"ok", "timeout"}} {
-		for i, c := range []*labNet{routed, bridged} {
-			c.send("dialas %d %s", uid, cp)
-			if got := c.expect("dialas", 5*time.Second); got != results[i] {
-				t.Errorf("user %d in container %d gets %s, want %s", uid, i, got, results[i])
-			}
-		}
 	}
 
 	stop()
@@ -193,11 +168,90 @@ func TestVMScenarioControlPlaneForAgents(t *testing.T) {
 	time.Sleep(labUIDRead)
 	expect("under another user", map[int]string{root: "ok", moved: "ok", waf: "timeout"})
 
-	allow(unknown)
-	expect("a mode of a later version", map[int]string{other: "ok"})
-	allow(agentsOnly)
+	allowControlPlane(t, labLaterValue)
+	expect("a value of a later version", map[int]string{other: "ok"})
+	allowControlPlane(t, labAgentsOnly)
 	if err := m.AddPortPolicy(ebpf.PortPolicyAPI{Port: 9090, Proto: "tcp", Direction: "egress", Action: "allow"}); err != nil {
 		t.Fatal(err)
 	}
 	expect("with a rule", map[int]string{other: "ok"})
+}
+
+// The process behind a routed packet is unknown. A container on the bridge of the
+// protected interface, or with a macvlan of it, keeps its sockets, so its numeric
+// user counts.
+func TestVMScenarioControlPlaneForContainers(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("VM scenarios only (WAFIO_EBPF_VM_SCENARIOS=1)")
+	}
+	const root, other = 0, 1000
+	for _, tc := range []struct {
+		network string
+		join    func(t *testing.T, n *labNet) *labNet
+		other   string // what the other user gets
+	}{
+		{"routed", labContainer, "ok"},
+		{"bridge", func(t *testing.T, n *labNet) *labNet {
+			labUpper(t, n, "bridge")
+			c := newLabPair(t, "wb", 20)
+			if err := netlink.LinkSetMaster(labLink(t, c.hostIf), labLink(t, n.upperIf)); err != nil {
+				t.Fatal(err)
+			}
+			c.join("wbp"+strings.TrimPrefix(c.hostIf, "wbh"), n.hostAddr)
+			return c
+		}, "timeout"},
+		{"macvlan", func(t *testing.T, n *labNet) *labNet {
+			c := newLabPair(t, "wm", 21)
+			attrs := netlink.NewLinkAttrs()
+			attrs.Name, attrs.ParentIndex = "wmv"+strings.TrimPrefix(c.hostIf, "wmh"), labLink(t, n.hostIf).Attrs().Index
+			vlan := &netlink.Macvlan{LinkAttrs: attrs, Mode: netlink.MACVLAN_MODE_BRIDGE}
+			if err := netlink.LinkAdd(vlan); err != nil {
+				t.Skipf("no macvlan on this kernel: %v", err)
+			}
+			if err := netlink.LinkSetNsPid(vlan, c.cmd.Process.Pid); err != nil {
+				t.Fatal(err)
+			}
+			c.join(attrs.Name, n.hostAddr)
+			return c
+		}, "timeout"},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			n := newLabNet(t)
+			container := tc.join(t, n)
+			_, cp := controlPlaneLab(t, n)
+			dial := func(when string, want map[int]string) {
+				t.Helper()
+				for uid, result := range want {
+					container.send("dialas %d %s", uid, cp)
+					if got := container.expect("dialas", 5*time.Second); got != result {
+						t.Errorf("%s: user %d gets %s, want %s", when, uid, got, result)
+					}
+				}
+			}
+			dial("any process may", map[int]string{root: "ok", other: "ok"})
+			allowControlPlane(t, labAgentsOnly)
+			dial("agents only", map[int]string{root: "ok", other: tc.other})
+		})
+	}
+}
+
+func labLink(t *testing.T, name string) netlink.Link {
+	t.Helper()
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// join gives the interface name of the container n an address in the network of
+// host.
+func (n *labNet) join(name string, host netip.Addr) {
+	n.t.Helper()
+	addr := host.As4()
+	addr[3] = 9
+	n.send("join %s %s/24", name, netip.AddrFrom4(addr))
+	if got := n.expect("join", 5*time.Second); got != "ok" {
+		n.t.Fatalf("join: %s", got)
+	}
 }
