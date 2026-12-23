@@ -36,7 +36,7 @@ pub(crate) fn host() -> Host<'static> {
         features: every_feature(),
         egress_hook: true,
         interface: "",
-        control_plane_expected: false,
+        control_plane_port: 0,
         ssh_ports: vec![22],
     }
 }
@@ -49,6 +49,10 @@ pub(crate) fn dataplane() -> Dataplane {
 struct Watch {
     /// Writes to go before one fails.
     fuse: Option<usize>,
+    /// Reads of one key to go before one fails.
+    read_fuse: Option<usize>,
+    /// Every write of this name fails.
+    refused: Option<&'static str>,
     log: Vec<String>,
 }
 
@@ -62,6 +66,26 @@ impl Watcher {
         self.0.lock().unwrap().fuse = Some(writes);
     }
 
+    /// The read after `reads` more fails; the ones after it succeed again.
+    pub fn fail_read_after(&self, reads: usize) {
+        self.0.lock().unwrap().read_fuse = Some(reads);
+    }
+
+    fn read(&self) -> Result<(), MapError> {
+        let mut watch = self.0.lock().unwrap();
+        if watch.read_fuse == Some(0) {
+            watch.read_fuse = None;
+            return Err(io::Error::other("read failed by the test").into());
+        }
+        watch.read_fuse = watch.read_fuse.map(|left| left - 1);
+        Ok(())
+    }
+
+    /// Every write named like `insert allow4` fails from now on.
+    pub fn refuse(&self, write: &'static str) {
+        self.0.lock().unwrap().refused = Some(write);
+    }
+
     pub fn disarm(&self) {
         self.0.lock().unwrap().fuse = None;
     }
@@ -73,12 +97,13 @@ impl Watcher {
 
     fn write(&self, what: &str, map: &str) -> Result<(), MapError> {
         let mut watch = self.0.lock().unwrap();
-        if watch.fuse == Some(0) {
+        let write = format!("{what} {map}");
+        if watch.fuse == Some(0) || watch.refused == Some(write.as_str()) {
             watch.fuse = None;
             return Err(io::Error::other("write failed by the test").into());
         }
         watch.fuse = watch.fuse.map(|left| left - 1);
-        watch.log.push(format!("{what} {map}"));
+        watch.log.push(write);
         Ok(())
     }
 
@@ -131,6 +156,7 @@ struct Watched<K, V> {
 
 impl<K, V> Map<K, V> for Watched<K, V> {
     fn get(&self, key: &K) -> Result<Option<V>, MapError> {
+        self.watcher.read()?;
         self.inner.get(key)
     }
 

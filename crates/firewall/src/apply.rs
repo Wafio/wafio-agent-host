@@ -7,7 +7,7 @@ use wafio_host_bpf::MapError;
 use wafio_host_geo::CountryDb;
 use wafio_host_model::{
     firewall::{
-        ApplyReport, BlocklistEntry, DesiredState, GuardFinding, check_egress_capacity,
+        ApplyReport, BlocklistEntry, DesiredState, GeoMode, GuardFinding, check_egress_capacity,
         check_lockout,
     },
     ip::IpPrefix,
@@ -38,7 +38,46 @@ const MAX_PORT_RULES: usize = 4096;
 struct Writes {
     lists: Vec<ip_lists::Write>,
     ports: Vec<PortWrite>,
-    geo: Plan,
+}
+
+/// What a state asks of the country maps. It takes a walk of the database and, for allow mode, a netlink query: slow
+/// enough that both happen before the caller takes the dataplane lock.
+pub(crate) struct Countries {
+    plan: Plan,
+    subnets: Result<Vec<IpPrefix>, Failure>,
+}
+
+pub(crate) fn countries(
+    host: &Host<'_>,
+    state: &DesiredState,
+    database: Option<&CountryDb>,
+) -> Countries {
+    let resolver = database.map(|database| move |codes: &[_]| ranges::resolve(database, codes));
+    let plan = geo_plan::plan(
+        state,
+        host.features,
+        resolver
+            .as_ref()
+            .map(|resolve| resolve as geo_plan::Resolve<'_>),
+    );
+    let allow = plan.apply && plan.degraded.is_none() && plan.mode == GeoMode::Allow;
+    let subnets = if allow {
+        local_subnets(host.interface)
+    } else {
+        Ok(Vec::new())
+    };
+    Countries { plan, subnets }
+}
+
+fn local_subnets(interface: &str) -> Result<Vec<IpPrefix>, Failure> {
+    let unreadable = |reason: String| {
+        let message = format!("the attached interface's subnets could not be read: {reason}");
+        Failure::new(geo_apply::SUBNETS_UNREADABLE, message)
+    };
+    if interface.is_empty() {
+        return Err(unreadable("no interface attached".to_owned()));
+    }
+    subnets::of_interface(interface).map_err(|error| unreadable(format!("{interface}: {error}")))
 }
 
 fn refused(finding: GuardFinding) -> ApplyError {
@@ -96,12 +135,11 @@ fn check_values(state: &DesiredState, egress_ipv6: bool) -> Result<(), ApplyErro
     Ok(())
 }
 
-/// Reads the maps and the database, and decides every write; no map changes.
+/// Reads the maps and decides every write of the lists and the port rules; no map changes.
 fn resolve(
     dataplane: &mut Dataplane,
     host: &Host<'_>,
     state: &DesiredState,
-    database: Option<&CountryDb>,
     now: Now,
 ) -> Result<Writes, ApplyError> {
     let desired = Desired {
@@ -128,16 +166,7 @@ fn resolve(
     if let Some(policy) = &state.port_policy_config {
         port_rules::check_policy(policy, host.egress_hook).map_err(ApplyError::Invalid)?;
     }
-
-    let resolver = database.map(|database| move |codes: &[_]| ranges::resolve(database, codes));
-    let geo = geo_plan::plan(
-        state,
-        host.features,
-        resolver
-            .as_ref()
-            .map(|resolve| resolve as geo_plan::Resolve<'_>),
-    );
-    Ok(Writes { lists, ports, geo })
+    Ok(Writes { lists, ports })
 }
 
 /// The order: the switches and limits, the address lists (see `ip_lists::plan`), the port rules (see
@@ -145,9 +174,9 @@ fn resolve(
 /// `geo_apply`), which never fail the apply.
 fn write(
     dataplane: &mut Dataplane,
-    host: &Host<'_>,
     state: &DesiredState,
     writes: &Writes,
+    countries: &Countries,
     now: Now,
 ) -> Result<(), ApplyError> {
     let maps = &mut dataplane.maps;
@@ -167,23 +196,12 @@ fn write(
         })?;
     }
 
-    let interface = host.interface;
-    let local = || {
-        let unreadable = |reason: String| {
-            let message = format!("the attached interface's subnets could not be read: {reason}");
-            Failure::new(geo_apply::SUBNETS_UNREADABLE, message)
-        };
-        if interface.is_empty() {
-            return Err(unreadable("no interface attached".to_owned()));
-        }
-        subnets::of_interface(interface)
-            .map_err(|error| unreadable(format!("{interface}: {error}")))
-    };
+    let local = || countries.subnets.clone();
     let mut geo = GeoMaps {
         maps,
         record: &mut dataplane.geo,
     };
-    match geo_apply::apply(&mut geo, &writes.geo, &local) {
+    match geo_apply::apply(&mut geo, &countries.plan, &local) {
         Outcome::Untouched => {}
         Outcome::Enforced => dataplane.geo_degraded = None,
         Outcome::Degraded(degraded) => dataplane.geo_degraded = Some(degraded),
@@ -197,7 +215,7 @@ pub(crate) fn apply(
     dataplane: &mut Dataplane,
     host: &Host<'_>,
     state: &DesiredState,
-    database: Option<&CountryDb>,
+    countries: Countries,
 ) -> Result<ApplyReport, ApplyError> {
     let now = Now::read();
     let mut state = state.clone();
@@ -205,15 +223,8 @@ pub(crate) fn apply(
     let facts = host.facts(dataplane, now.wall);
     let warnings = check_lockout(&state, &facts).map_err(ApplyError::Refused)?;
     check_values(&state, host.features.egress_ipv6)?;
-    for warning in &warnings {
-        let code = warning.code.as_str();
-        tracing::warn!(
-            "[ebpf-grpc] firewall lockout check: {code}: {}",
-            warning.detail
-        );
-    }
-    let writes = resolve(dataplane, host, &state, database, now)?;
-    write(dataplane, host, &state, &writes, now)?;
+    let writes = resolve(dataplane, host, &state, now)?;
+    write(dataplane, &state, &writes, &countries, now)?;
     dataplane.scoped_skipped = skipped;
     Ok(ApplyReport {
         warnings,

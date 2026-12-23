@@ -1,6 +1,6 @@
 //! The subnets of one interface, over netlink.
 
-use std::{io, net::IpAddr, pin::pin};
+use std::{io, net::IpAddr, pin::pin, time::Duration};
 
 use netlink_packet_route::address::{AddressAttribute, AddressMessage};
 use tokio_stream::StreamExt;
@@ -9,12 +9,18 @@ use wafio_host_model::ip::IpPrefix;
 #[cfg(test)]
 mod tests;
 
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Loopback left out. Call from a blocking thread, never from an async task: the requests run on a runtime of their own.
 pub(crate) fn of_interface(name: &str) -> io::Result<Vec<IpPrefix>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
+        .enable_time()
         .build()?;
-    runtime.block_on(addresses(name))
+    runtime.block_on(async {
+        let answered = tokio::time::timeout(QUERY_TIMEOUT, addresses(name)).await;
+        answered.unwrap_or_else(|late| Err(late.into()))
+    })
 }
 
 async fn addresses(name: &str) -> io::Result<Vec<IpPrefix>> {

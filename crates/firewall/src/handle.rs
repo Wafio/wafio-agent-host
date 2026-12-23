@@ -115,6 +115,23 @@ fn write_startup(maps: &mut FirewallMaps) {
     }
 }
 
+/// What a start still needs after the attach and can fail at. The reader is started last: nothing after it fails.
+fn bring_up(
+    program: &mut FirewallProgram,
+    store: &Arc<EventStore>,
+) -> Result<(FirewallMaps, Background), StartError> {
+    let mut maps = program.take_maps()?;
+    write_startup(&mut maps);
+    let mut background = Background::new().map_err(StartError::Reader)?;
+    match program.take_events() {
+        Ok(events) => background
+            .read_events(events, Arc::clone(store))
+            .map_err(StartError::Reader)?,
+        Err(error) => tracing::warn!("no firewall events: {error}"),
+    }
+    Ok((maps, background))
+}
+
 impl Firewall {
     /// Attaches the program, writes [`FullConfig::startup`] and starts the reader and the jobs, which need a tokio
     /// runtime. Call from `spawn_blocking`, never from an async task.
@@ -124,25 +141,32 @@ impl Firewall {
         geo: Option<CountryDb>,
     ) -> Result<(Self, Background), StartError> {
         let report = program.attach(&settings.interface, settings.xdp_mode)?;
-        let mut maps = program.take_maps()?;
-        write_startup(&mut maps);
-        let events = program
-            .take_events()
-            .inspect_err(|error| tracing::warn!("no firewall events: {error}"))
-            .ok();
+        let store = Arc::new(EventStore::new());
+        // Dropping the program leaves legacy TC filters on the interface, so a start that fails now detaches.
+        let (maps, background) = match bring_up(&mut program, &store) {
+            Ok(up) => up,
+            Err(error) => {
+                if let Err(detach) = program.detach() {
+                    tracing::warn!("detach after a failed start: {detach}");
+                }
+                return Err(error);
+            }
+        };
         let features = features_of(program.object_features());
         let attached = Attached {
             interface_index: report.interface_index,
             started_at: Now::read().wall,
+            unfiltered: report.xdp_unfiltered,
         };
-        let mut background = Background::new().map_err(StartError::Reader)?;
-        let firewall = Self::new(maps, settings, geo, features, Some(attached), Some(program));
-        if let Some(events) = events {
-            let store = Arc::clone(&firewall.inner.events);
-            background
-                .read_events(events, store)
-                .map_err(StartError::Reader)?;
-        }
+        let firewall = Self::new(
+            maps,
+            settings,
+            geo,
+            features,
+            Some(attached),
+            Some(program),
+            store,
+        );
         firewall.start_jobs(&background);
         let settings = &firewall.inner.settings;
         tracing::info!(
@@ -159,7 +183,8 @@ impl Firewall {
     #[cfg(any(test, feature = "fake"))]
     pub fn from_maps(maps: FirewallMaps, settings: Settings, geo: Option<CountryDb>) -> Self {
         let features = features_of_maps(&maps);
-        Self::new(maps, settings, geo, features, None, None)
+        let store = Arc::new(EventStore::new());
+        Self::new(maps, settings, geo, features, None, None, store)
     }
 
     fn new(
@@ -169,7 +194,9 @@ impl Firewall {
         features: FeatureSet,
         attached: Option<Attached>,
         program: Option<FirewallProgram>,
+        events: Arc<EventStore>,
     ) -> Self {
+        let running = AtomicBool::new(attached.is_some());
         Self {
             inner: Arc::new(Inner {
                 program: Mutex::new(program),
@@ -178,8 +205,8 @@ impl Firewall {
                 geo,
                 features,
                 attached,
-                running: AtomicBool::new(attached.is_some()),
-                events: Arc::new(EventStore::new()),
+                running,
+                events,
                 readings: Mutex::default(),
                 usage: Mutex::default(),
                 looked: Mutex::default(),
@@ -201,7 +228,7 @@ impl Firewall {
     fn read_counters(&self, run: u64) {
         let now = Now::read();
         let mut dataplane = lock(&self.inner.dataplane);
-        if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime, run) {
+        if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime) {
             tracing::warn!("detection state cleanup: {error}");
         }
         if run.is_multiple_of(READINGS_PER_SAMPLE) {
@@ -222,17 +249,20 @@ impl Firewall {
         if !self.running() {
             return;
         }
-        let mut dataplane = lock(&self.inner.dataplane);
-        // The subnets change with DHCP. A failed read keeps the table.
-        if dataplane.geo.mode == GeoMode::Allow {
+        // The subnets change with DHCP. The kernel is asked without the lock; a failed read keeps the table.
+        let allow = lock(&self.inner.dataplane).geo.mode == GeoMode::Allow;
+        if allow {
             let interface = &self.inner.settings.interface;
             let refreshed = subnets::of_interface(interface)
                 .map_err(|error| format!("{interface}: {error}"))
-                .and_then(|found| geo_sync::set_local_subnets(&mut dataplane.maps, &found));
+                .and_then(|found| {
+                    geo_sync::set_local_subnets(&mut lock(&self.inner.dataplane).maps, &found)
+                });
             if let Err(error) = refreshed {
                 tracing::warn!("geoip enricher: attached interface subnets not refreshed: {error}");
             }
         }
+        let mut dataplane = lock(&self.inner.dataplane);
         let Ok(flows) = listing::connections(&dataplane.maps, Now::read(), ENRICHED_FLOWS) else {
             return;
         };
@@ -255,7 +285,7 @@ impl Firewall {
             features: self.inner.features,
             egress_hook: self.running(),
             interface: &self.inner.settings.interface,
-            control_plane_expected: self.inner.settings.control_plane_port != 0,
+            control_plane_port: self.inner.settings.control_plane_port,
             ssh_ports: self.ssh_ports(),
         }
     }
@@ -276,13 +306,14 @@ impl Firewall {
     /// Ignores `trace_config`. After an error other than a refusal the caller restores its snapshot.
     pub fn apply(&self, state: &DesiredState) -> Result<ApplyReport, ApplyError> {
         let host = self.host();
+        let countries = apply::countries(&host, state, self.inner.geo.as_ref());
         let mut dataplane = lock(&self.inner.dataplane);
-        apply::apply(&mut dataplane, &host, state, self.inner.geo.as_ref())
+        apply::apply(&mut dataplane, &host, state, countries)
     }
 
+    /// A local change made between this and a [`Firewall::restore`] of it is undone by the restore.
     pub fn snapshot(&self) -> Result<FirewallSnapshot, MapError> {
-        let dataplane = &mut *lock(&self.inner.dataplane);
-        snapshot::capture(&mut dataplane.maps, &dataplane.geo).map(FirewallSnapshot::new)
+        snapshot::capture(&mut lock(&self.inner.dataplane)).map(FirewallSnapshot::new)
     }
 
     /// Writes back what [`Firewall::snapshot`] read. It goes on past a failed write and reports them all.
@@ -290,8 +321,7 @@ impl Firewall {
         let saved = snapshot
             .into_inner::<snapshot::Saved>()
             .ok_or(ApplyError::ForeignSnapshot)?;
-        let dataplane = &mut *lock(&self.inner.dataplane);
-        snapshot::restore(&mut dataplane.maps, &mut dataplane.geo, saved)
+        snapshot::restore(&mut lock(&self.inner.dataplane), saved)
             .map_err(|failures| ApplyError::Invalid(failures.join("; ")))
     }
 
@@ -336,7 +366,9 @@ impl Firewall {
         let dataplane = lock(&self.inner.dataplane);
         let text = |codes: &[CountryCode]| codes.iter().map(CountryCode::to_string).collect();
         let mode = geo_sync::live_mode(&dataplane.maps);
-        let blocked = geo_maps::blocked(&dataplane.maps).unwrap_or_default();
+        let blocked = geo_maps::blocked(&dataplane.maps)
+            .inspect_err(|error| tracing::warn!("read the blocked countries: {error}"))
+            .unwrap_or_default();
         GeoPolicy {
             mode,
             blocked: text(&blocked),
@@ -353,7 +385,7 @@ impl Firewall {
         let around = Surroundings {
             settings: &inner.settings,
             sizes: &inner.settings.sizes,
-            attached: inner.attached,
+            attached: inner.attached.as_ref(),
             running: self.running(),
             features: inner.features,
             counters: inner.events.counters(),
@@ -439,8 +471,13 @@ impl Firewall {
         let joined = background.stop();
         self.inner.running.store(false, Ordering::Release);
         let program = lock(&self.inner.program).take();
-        if let Some(program) = program {
-            program.detach()?;
+        if let Some(program) = program
+            && let Err(error) = program.detach()
+        {
+            if let Err(lost) = joined {
+                tracing::warn!("{lost}");
+            }
+            return Err(error.into());
         }
         tracing::info!("eBPF stopped");
         joined

@@ -11,6 +11,17 @@ use crate::{
     test_support::{Watcher, dataplane, every_feature, geo_dump, host, policy_dump},
 };
 
+/// What `Firewall::apply` does, on the dataplane of a test.
+fn apply(
+    dataplane: &mut Dataplane,
+    host: &Host<'_>,
+    state: &DesiredState,
+    database: Option<&CountryDb>,
+) -> Result<ApplyReport, ApplyError> {
+    let countries = super::countries(host, state, database);
+    super::apply(dataplane, host, state, countries)
+}
+
 fn allow(entries: &[&str]) -> Vec<AllowlistEntry> {
     entries
         .iter()
@@ -131,7 +142,8 @@ fn a_failure_at_any_write_leaves_the_previous_policy_in_force() {
     for failing in 0.. {
         let mut dataplane = previous();
         let (policy, geo) = (policy_dump(&dataplane.maps), geo_dump(&dataplane.maps));
-        let saved = snapshot::capture(&mut dataplane.maps, &dataplane.geo).unwrap();
+        let status = (dataplane.geo_degraded.clone(), dataplane.scoped_skipped);
+        let saved = snapshot::capture(&mut dataplane).unwrap();
         let watcher = Watcher::default();
         watcher.watch(&mut dataplane.maps);
         watcher.fail_after(failing);
@@ -140,9 +152,11 @@ fn a_failure_at_any_write_leaves_the_previous_policy_in_force() {
                 assert!(matches!(error, ApplyError::Map { .. }), "{error}");
                 refused += 1;
                 watcher.disarm();
-                snapshot::restore(&mut dataplane.maps, &mut dataplane.geo, saved).unwrap();
+                snapshot::restore(&mut dataplane, saved).unwrap();
                 assert_eq!(policy_dump(&dataplane.maps), policy, "write {failing}");
                 assert_eq!(geo_dump(&dataplane.maps), geo, "write {failing}");
+                let restored = (dataplane.geo_degraded.clone(), dataplane.scoped_skipped);
+                assert_eq!(restored, status, "write {failing}");
             }
             Ok(report) => {
                 let Some(failure) = report.geo_degraded else {
@@ -317,7 +331,7 @@ fn a_geo_policy_that_cannot_be_enforced_is_reported_until_one_can() {
     let (_directory, database) = database();
     let mut dataplane = dataplane();
     let report = apply(&mut dataplane, &host(), &first(), None).unwrap();
-    assert_eq!(report.geo_degraded.unwrap().code, "GEO_NO_DATASET");
+    assert_eq!(report.geo_degraded.unwrap().code, "GEO_DATASET_MISSING");
     assert!(dataplane.geo_degraded.is_some());
     let report = apply(&mut dataplane, &host(), &first(), Some(&database)).unwrap();
     assert_eq!(report.geo_degraded, None);
@@ -370,4 +384,20 @@ fn a_failed_list_write_names_the_list_and_the_entry() {
         error.to_string(),
         "allowlist (IPv4): map: 203.0.113.7: write failed by the test"
     );
+}
+
+#[test]
+fn the_configured_control_plane_port_counts_until_one_is_pinned() {
+    let host = Host {
+        control_plane_port: 9443,
+        ..host()
+    };
+    let mut dataplane = dataplane();
+    let unpinned = host.facts(&dataplane, Now::read().wall);
+    assert_eq!(unpinned.control_plane_port, 9443);
+    assert!(unpinned.control_plane_unpinned);
+    dataplane.control_plane_port = 8443;
+    let pinned = host.facts(&dataplane, Now::read().wall);
+    assert_eq!(pinned.control_plane_port, 8443);
+    assert!(!pinned.control_plane_unpinned);
 }

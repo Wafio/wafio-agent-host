@@ -40,8 +40,8 @@ pub(crate) struct Host<'a> {
     /// Replies of outbound connections are recorded, so a default deny of ingress keeps them.
     pub egress_hook: bool,
     pub interface: &'a str,
-    /// A control plane is configured.
-    pub control_plane_expected: bool,
+    /// The configured port of the control plane, 0 when there is none.
+    pub control_plane_port: u16,
     pub ssh_ports: Vec<u16>,
 }
 
@@ -51,8 +51,11 @@ impl Host<'_> {
             ssh_ports: self.ssh_ports.clone(),
             ssh_ports_known: !self.ssh_ports.is_empty(),
             features: self.features,
-            control_plane_port: dataplane.control_plane_port,
-            control_plane_unpinned: self.control_plane_expected
+            control_plane_port: match dataplane.control_plane_port {
+                0 => self.control_plane_port,
+                pinned => pinned,
+            },
+            control_plane_unpinned: self.control_plane_port != 0
                 && dataplane.control_plane_port == 0,
             now,
         }
