@@ -1163,10 +1163,10 @@ __noinline int trace_path_tail(__u64 path)
 #pragma clang loop unroll(full)
     for (int i = 0; i <= 4096 / (TRACE_FILENAME_LEN - 1); i++) { /* PATH_MAX */
         long n = bpf_probe_read_user_str(t->tail, sizeof(t->tail), (const char *)(path + off));
-        if (n <= 0)
+        if (n < 0)
             return 0;
         if (n < TRACE_FILENAME_LEN) {
-            __u32 len = off + (__u32)n - 1;
+            __u32 len = off + (n ? (__u32)n - 1 : 0); /* an empty string reads as 0 bytes */
             if (len > TRACE_FILENAME_LEN - 1)
                 bpf_probe_read_user_str(t->tail, sizeof(t->tail),
                                         (const char *)(path + len - (TRACE_FILENAME_LEN - 1)));
@@ -1231,7 +1231,7 @@ static __always_inline void
 trace_read_path(struct wafio_event *evt, __u32 dirfd, const char *fn)
 {
     long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
-    if (n <= 0)
+    if (n < 0)
         evt->proc_flags |= TRACE_EVT_PATH_LATE;
     else if (n >= TRACE_FILENAME_LEN) {
         evt->proc_flags |= TRACE_EVT_PATH_CUT;
@@ -1245,7 +1245,7 @@ trace_read_path(struct wafio_event *evt, __u32 dirfd, const char *fn)
 static __always_inline void trace_read_exec_path(struct wafio_event *evt, const char *fn)
 {
     long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
-    if (n <= 0)
+    if (n < 0)
         evt->proc_flags |= TRACE_EVT_PATH_LATE;
     else if (n >= TRACE_FILENAME_LEN) {
         evt->proc_flags |= TRACE_EVT_PATH_CUT;
@@ -1257,7 +1257,7 @@ static __always_inline void trace_read_exec_path(struct wafio_event *evt, const 
 static __always_inline void trace_read_name(struct wafio_event *evt, const char *str)
 {
     long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), str);
-    if (n <= 0)
+    if (n < 0)
         evt->proc_flags |= TRACE_EVT_PATH_LATE;
     else if (n >= TRACE_FILENAME_LEN)
         evt->proc_flags |= TRACE_EVT_PATH_CUT;
@@ -1266,7 +1266,7 @@ static __always_inline void trace_read_name(struct wafio_event *evt, const char 
 /* A second user string, into args. */
 static __always_inline void trace_read_args(struct wafio_event *evt, const char *str)
 {
-    if (bpf_probe_read_user_str(evt->args, sizeof(evt->args), str) <= 0)
+    if (bpf_probe_read_user_str(evt->args, sizeof(evt->args), str) < 0)
         evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
 }
 
@@ -2270,11 +2270,11 @@ trace_read_rename(struct wafio_event *evt, const char *old_name, const char *new
 {
     long new_len = bpf_probe_read_user_str(evt->args, sizeof(evt->args), new_name);
     long old_len = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), old_name);
-    if (new_len <= 0)
+    if (new_len < 0)
         evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
     if (new_len >= TRACE_ARGS_LEN || (new_len > TRACE_TAIL_OFF && old_len >= TRACE_FILENAME_LEN))
         evt->proc_flags |= TRACE_EVT_ARGS_CUT;
-    if (old_len <= 0) {
+    if (old_len < 0) {
         evt->proc_flags |= TRACE_EVT_PATH_LATE;
     } else if (old_len >= TRACE_FILENAME_LEN) {
         evt->proc_flags |= TRACE_EVT_PATH_CUT;
@@ -2954,11 +2954,10 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
 #define TRACE_NR_SENDMSG  46
 #define TRACE_NR_ACCEPT4  288
 #define TRACE_NR_SENDMMSG 307
-#define TRACE_PF_KTHREAD  0x00200000
 #define TRACE_NO_FD       ((__u32)-1)
 
 /* The running system call: its number, and its first argument when that is the
- * socket. A kernel thread runs none. */
+ * socket. A kernel thread runs none: its saved registers are not those of a program. */
 struct trace_running {
     __u64 nr;
     __u32 fd;
@@ -2967,14 +2966,14 @@ struct trace_running {
 static __always_inline int trace_running_call(struct trace_running *c)
 {
     struct task_struct *task = (void *)bpf_get_current_task();
-    if (BPF_CORE_READ(task, flags) & TRACE_PF_KTHREAD)
-        return 0;
     struct pt_regs *regs;
     if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
         regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
     else /* before Linux 5.15: the top of the 16 KiB kernel stack */
         regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
                                   bpf_core_type_size(struct pt_regs));
+    if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
+        return 0;
     c->nr = BPF_CORE_READ(regs, orig_ax);
     c->fd = TRACE_NO_FD;
     if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||

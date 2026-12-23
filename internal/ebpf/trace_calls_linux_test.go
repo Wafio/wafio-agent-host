@@ -42,6 +42,7 @@ type tracedCall struct {
 	path string // Filename
 	args string // Args
 	none bool   // ordinary use: no event of this type and call
+	read bool   // every string was read at the entry of the call
 }
 
 // Every call that does what a traced one does leaves the same event, marked with
@@ -147,6 +148,7 @@ func TestKernelTraceCalls(t *testing.T) {
 	page := func(name, path string) uintptr { return untouchedPage(t, dir, name, path) }
 	siginfo := [128]byte{8: 0xff, 9: 0xff, 10: 0xff, 11: 0xff} // si_code SI_QUEUE
 	long, longer := "/tmp/"+strings.Repeat("a/", 150)+"end", "/tmp/"+strings.Repeat("a/", 400)+"end"
+	even := "/tmp/" + strings.Repeat("a/", 251) + "end" // twice the 255 bytes that an event holds
 	// A file too deep, and one with a name too long, for the recorded directory.
 	deep, name70 := filepath.Join(dir, strings.Repeat("d/", 20), "f"), filepath.Join(dir, strings.Repeat("n", 70))
 	if err := os.MkdirAll(filepath.Dir(deep), 0o755); err != nil {
@@ -221,6 +223,7 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "sendto", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto},
 		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
 		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
+		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {
 			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
@@ -230,6 +233,13 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "open of a 308 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(long), 0), typ: TraceOpen, path: long},
 		{name: "open of an 808 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(longer), 0), typ: TraceOpen, path: filepath.Clean(longer[:255] + "/[...]/" + longer[len(longer)-255:])},
 
+		{name: "unlink of an empty path", do: sys(unix.SYS_UNLINK, str("")), typ: TraceUnlink, sev: SevLow, read: true},
+		{name: "rename of empty paths", do: sys(unix.SYS_RENAME, str(""), str("")), typ: TraceRename, sev: SevLow, read: true},
+		{name: "execveat of a descriptor", do: sys(unix.SYS_EXECVEAT, uintptr(fd), str(""), 0, 0, unix.AT_EMPTY_PATH), typ: TraceExecveat, read: true},
+		{name: "finit_module without options", do: sys(unix.SYS_FINIT_MODULE, ^uintptr(0), str(""), 0), typ: TraceModuleLoad, read: true},
+		{name: "memfd without a name", do: sys(unix.SYS_MEMFD_CREATE, str(""), ^uintptr(0)), typ: TraceMemfd, read: true},
+		{name: "open of a 510 byte path", do: sys(unix.SYS_OPENAT, uintptr(cwd), str(even), 0), typ: TraceOpen, path: even},
+
 		{name: "unlink of a path on an untouched page", do: sys(unix.SYS_UNLINK, page("unlink", "/no-such-file")), typ: TraceUnlink, sev: SevLow, path: "/no-such-file"},
 		{name: "rename of paths on untouched pages", do: sys(unix.SYS_RENAMEAT2, uintptr(cwd), page("old", "/no-old"), uintptr(cwd), page("new", "/no-new"), 0), typ: TraceRename, sev: SevLow, path: "/no-old", args: "/no-new"},
 		{name: "chmod of a path on an untouched page", do: sys(unix.SYS_CHMOD, page("chmod", "/no-such-file"), 0o644), typ: TraceChmod, sev: SevLow, path: "/no-such-file"},
@@ -237,6 +247,26 @@ func TestKernelTraceCalls(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkCall(t, events, tc) })
 	}
+
+	t.Run("sends of a busy server", func(t *testing.T) {
+		const sends, perSecond = 500, 32 // TRACE_SENDMSG_PER_SEC
+		time.Sleep(time.Second)          // the second that the sends above opened is over
+		drainEvents(events)
+		start := time.Now()
+		for range sends {
+			_ = unix.Sendmsg(udp, []byte{1}, nil, to, 0)
+		}
+		most := perSecond * (1 + int(time.Since(start)/time.Second))
+		recorded := 0
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == TraceSendto && e.call() == 17 {
+				recorded++
+			}
+		}
+		if recorded < perSecond || recorded > most {
+			t.Errorf("%d of %d sends recorded, want %d to %d", recorded, sends, perSecond, most)
+		}
+	})
 
 	// The credential calls change one thread, which ends with its goroutine.
 	done := make(chan struct{})
@@ -688,7 +718,8 @@ func matchCall(events *ringbuf.Reader, tc tracedCall) string {
 			continue
 		}
 		te := e.ToTraceEvent(0)
-		if (tc.sev == 0 || te.Severity == tc.sev) && (tc.path == "" || te.Filename == tc.path) && (tc.args == "" || te.Args == tc.args) {
+		read := e.ProcFlags&(traceEvtPathLate|traceEvtArgsUnreadable) == 0
+		if (tc.sev == 0 || te.Severity == tc.sev) && (read || !tc.read) && (tc.path == "" || te.Filename == tc.path) && (tc.args == "" || te.Args == tc.args) {
 			matched++
 		} else {
 			others++
