@@ -9,7 +9,10 @@ use tokio::time::Instant;
 use wafio_host_golden::{assert_matches, load};
 use wafio_host_trace_rules::ForwardReport;
 
-use super::fakes::{event, record};
+use super::{
+    fakes::{event, record},
+    model::enforcement,
+};
 use crate::{
     BatchCounts, FastBatch, backoff, demand,
     demand::Demand,
@@ -436,6 +439,29 @@ async fn endpoints() {
         }
         assert_matches(name, &case["expected"], &actual);
     }
+}
+
+/// 499 of a kind is not a full drain; what the filter kept back counts toward one.
+#[test]
+fn full_batches() {
+    let of = |events: usize, filtered: usize| FastBatch {
+        trace_events: (0..events).map(|_| record(event("sh"))).collect(),
+        trace_filtered: filtered,
+        ..FastBatch::default()
+    };
+    assert!(!of(499, 0).is_full(send::BATCH_LIMIT));
+    assert!(of(500, 0).is_full(send::BATCH_LIMIT));
+    assert!(of(499, 1).is_full(send::BATCH_LIMIT));
+    let entry = json!({
+        "action": "alert",
+        "mode": "userspace",
+        "event": {"timestamp_ns": 1, "activity_outcome": "attempt", "category": "process", "severity": 2},
+    });
+    let enforced = FastBatch {
+        enforcement: vec![enforcement(&entry); 500],
+        ..FastBatch::default()
+    };
+    assert!(enforced.is_full(send::BATCH_LIMIT));
 }
 
 #[test]
