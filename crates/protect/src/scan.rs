@@ -148,7 +148,7 @@ pub(crate) fn still_runs(host: &Host, process: &Verified) -> bool {
     if procfs::start_ticks(&dir) != Some(process.start_ticks) {
         return false;
     }
-    let running = FileInfo::of_path(&dir.join("exe"));
+    let running = FileInfo::of_running(&dir.join("exe"));
     if !running
         .zip(process.file)
         .is_some_and(|(now, then)| now.same_file(&then))

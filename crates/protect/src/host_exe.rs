@@ -28,7 +28,7 @@ pub(crate) fn check(
     walk: Option<&ExeWalk>,
     verified_before: impl Fn(&FileInfo) -> bool,
 ) -> HostExe {
-    let Some(running) = FileInfo::of_path(&dir.join("exe")) else {
+    let Some(running) = FileInfo::of_running(&dir.join("exe")) else {
         return HostExe::default();
     };
     let exe = ExeLink::parse(link);

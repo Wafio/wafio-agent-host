@@ -68,6 +68,12 @@ impl FileInfo {
         Self::from_statx(&statx(CWD, path, AtFlags::empty(), Self::FIELDS).ok()?)
     }
 
+    /// The image behind a `/proc/<pid>/exe` link, from what the kernel holds: whoever mounted the file system it is on
+    /// could let any other read wait for ever.
+    pub fn of_running(exe: &Path) -> Option<Self> {
+        Self::from_statx(&statx(CWD, exe, AtFlags::STATX_DONT_SYNC, Self::FIELDS).ok()?)
+    }
+
     pub fn of_fd(fd: BorrowedFd<'_>) -> Option<Self> {
         Self::from_statx(&statx(fd, "", AtFlags::EMPTY_PATH, Self::FIELDS).ok()?)
     }
