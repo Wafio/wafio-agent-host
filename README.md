@@ -768,9 +768,11 @@ too. So does the reset the host sends for a connection it does not know, for exa
 after a reboot, and the peer's reset of a connection the host opened. A connection
 the host opens from a service port meets the egress policy like any other.
 
-Protocols without ports have a mode of their own for each direction, which the
-objects read from `other_proto` in `struct port_policy_config`. An absent or
-unknown value means allow. The agent writes allow.
+Protocols without ports have a mode of their own for each direction: the policy names
+it in `other_protocols_ingress` and `other_protocols_egress`, and the objects read it
+from `other_proto` in `struct port_policy_config`. A policy without it means allow.
+The agent refuses an unknown name, and announces the firewall feature
+`other_protocols` when both loaded objects apply the mode.
 
 | Mode | Passes |
 |---|---|
@@ -779,11 +781,11 @@ unknown value means allow. The agent writes allow.
 | deny (2) | Only what the host would lose its network without: ICMP fragmentation needed, ICMPv6 packet too big, multicast listener reports, and neighbour and router discovery. |
 
 A port rule with port 0 and a protocol number allows that protocol in every mode:
-GRE is `{port 0, protocol 47}`. The tunnels (IPIP 4, GRE 47, ESP 50, AH 51),
-SCTP 132, VRRP 112, IGMP 2 and a ping that this host starts (ICMP 1, ICMPv6 58,
-egress) need one under essential and deny. A dropped packet gives an event with the
-protocol, the ICMP type (byte `tcp_flags` of the event) and the reason
-`port_policy`; in monitor mode it passes and the event says `would_drop`.
+GRE is `{"port": 0, "proto": "gre"}`, or `"47"`. Such a rule can only allow. The
+tunnels (IPIP 4, GRE 47, ESP 50, AH 51), SCTP 132, VRRP 112, IGMP 2 and a ping that
+this host starts (ICMP 1, ICMPv6 58, egress) need one under essential and deny. A dropped packet gives an event with the
+protocol, the ICMP type (`icmp_type`, byte `tcp_flags` of the kernel event) and the
+reason `port_policy`; in monitor mode it passes and the event says `would_drop`.
 
 An XDP buffer can end before the ports of a packet with long IPv6 extension
 headers. TC ingress then applies the port policy.

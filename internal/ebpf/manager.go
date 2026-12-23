@@ -42,6 +42,7 @@ const (
 	mapAnomalyConfig    = "wafio_anomaly_config"
 	mapPortPolicy       = "wafio_port_policy"
 	mapPortPolicyConfig = "wafio_port_policy_config"
+	mapOtherProto       = "wafio_other_proto" // marker: the object applies OTHER_PROTO_*
 	mapEgressBlocklist  = "wafio_egress_blocklist"
 	mapEgressSubnetV4   = "wafio_egress_subnet_v4"
 	mapEgressSubnetV6   = "wafio_egress_subnet_v6"

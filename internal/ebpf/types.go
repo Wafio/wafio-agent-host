@@ -551,6 +551,7 @@ type Event struct {
 	Action    string    `json:"action"`
 	Reason    string    `json:"reason"`
 	TCPFlags  string    `json:"tcp_flags,omitempty"`
+	ICMPType  *uint8    `json:"icmp_type,omitempty"` // a pointer: type 0 is echo reply
 	PktLen    uint32    `json:"pkt_len"`
 	RuleID    uint32    `json:"rule_id,omitempty"`
 	// GeoMode names the geo mode that dropped a geoblock event ("block" or
@@ -734,6 +735,11 @@ func (ev *PerfEventData) ToEvent() Event {
 	}
 	if ev.Proto == 6 { // TCP
 		e.TCPFlags = tcpFlagsString(ev.TCPFlags)
+	}
+	// Only these events carry the type, 255 (ICMP_TYPE_UNREAD) when it was cut off.
+	if ev.Reason == EventReasonPortPolicy && (ev.Proto == 1 || ev.Proto == 58) && ev.TCPFlags != 255 {
+		icmpType := ev.TCPFlags
+		e.ICMPType = &icmpType
 	}
 	if ev.Reason == EventReasonGeoblock {
 		switch ev.RuleID {

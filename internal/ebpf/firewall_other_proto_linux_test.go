@@ -3,8 +3,14 @@
 package ebpf
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"testing"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 )
 
 // Protocols without ports under a default deny (OTHER_PROTO_* in
@@ -262,5 +268,57 @@ func TestKernelOtherProtocolEvents(t *testing.T) {
 				t.Errorf("counted %d packets, want 6", got)
 			}
 		})
+	}
+}
+
+// The manager writes the mode and the protocol rules of a policy and reads them back. A
+// policy without the mode, as an older control plane sends it, passes every protocol
+// without ports.
+func TestKernelOtherProtocolsPolicy(t *testing.T) {
+	xdp, tc := packetPair(t)
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+	m := &Manager{xdpColl: xdp, tcColl: tc, portPolicyMap: xdp.Maps[mapPortPolicy], portPolicyCfgMap: xdp.Maps[mapPortPolicyConfig],
+		tcEgressLink: struct{ link.Link }{}, log: log.New(io.Discard, "", 0)}
+	if !m.OtherProtocolsSupported() || (&Manager{xdpColl: xdp, tcColl: &ebpf.Collection{}}).OtherProtocolsSupported() {
+		t.Error("support does not follow the marker of both objects")
+	}
+	in, out := ip4(remote, local, 50, 1, 2), ip4(local, remote, 50, 1, 2)
+	for _, step := range []struct {
+		state           string
+		ingress, egress string
+		rules           []PortPolicyAPI
+		in, out         bool
+	}{
+		{`{"enabled":true,"default_ingress":"deny","default_egress":"deny"}`, "", "", nil, true, true},
+		{`{"enabled":true,"default_ingress":"deny","default_egress":"deny","other_protocols_ingress":"essential","other_protocols_egress":"allow"}`, "essential", "", nil, false, true},
+		{`{"enabled":true,"default_ingress":"deny","default_egress":"deny","other_protocols_ingress":"allow","other_protocols_egress":"deny"}`, "", "deny", nil, true, false},
+		{`{"enabled":true,"default_ingress":"deny","default_egress":"deny","other_protocols_ingress":"deny","other_protocols_egress":"deny"}`, "deny", "deny",
+			[]PortPolicyAPI{{Proto: "50", Direction: "egress", Action: "allow"}}, false, true},
+		{`{"enabled":true,"default_ingress":"deny","default_egress":"deny"}`, "", "", nil, true, true},
+	} {
+		var cfg PortPolicyConfigAPI
+		if err := json.Unmarshal([]byte(step.state), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.ReplacePortPolicies(step.rules); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.UpdatePortPolicyConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := m.GetPortPolicyConfig()
+		if err != nil || got.OtherProtocolsIngress != step.ingress || got.OtherProtocolsEgress != step.egress {
+			t.Errorf("%s: read back %+v, %v", step.state, got, err)
+		}
+		rules, err := m.ListPortPolicies(10)
+		if err != nil || len(rules) != len(step.rules) || len(rules) == 1 && (rules[0].Port != 0 || rules[0].Proto != "esp") {
+			t.Errorf("%s: rules %+v, %v", step.state, rules, err)
+		}
+		if passed := runPacket(t, xdp, in) == xdpPas; passed != step.in {
+			t.Errorf("%s: esp inbound passed=%v", step.state, passed)
+		}
+		if passed := runTC(t, tc, out) == tcOK; passed != step.out {
+			t.Errorf("%s: esp outbound passed=%v", step.state, passed)
+		}
 	}
 }

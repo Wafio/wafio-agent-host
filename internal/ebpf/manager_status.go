@@ -191,6 +191,20 @@ func (m *Manager) allowlistPortsSupportedLocked() bool {
 	return m.allow4Map != nil && m.allow6Map != nil && m.allowScopesMap != nil
 }
 
+// OtherProtocolsSupported reports whether both loaded objects apply the mode for
+// protocols without ports and port rules with port 0 (they have the
+// wafio_other_proto marker).
+func (m *Manager) OtherProtocolsSupported() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.otherProtocolsSupportedLocked()
+}
+
+func (m *Manager) otherProtocolsSupportedLocked() bool {
+	return m.xdpColl != nil && m.xdpColl.Maps[mapOtherProto] != nil &&
+		m.tcColl != nil && m.tcColl.Maps[mapOtherProto] != nil
+}
+
 // SetAllowlistScopedSkipped records how many port-scoped allowlist entries
 // the last applied desired state carried that this object cannot enforce
 // (Status.AllowlistScopedSkipped).

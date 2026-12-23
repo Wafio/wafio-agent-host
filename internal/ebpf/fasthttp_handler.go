@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/valyala/fasthttp"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 var errInvalidJSON = errors.New("body is not valid JSON (expected object or array)")
@@ -652,7 +653,7 @@ func (h *FastHTTPHandler) addPortPolicy(ctx *fasthttp.RequestCtx) {
 		valid []PortPolicyAPI
 	)
 	for _, req := range policies {
-		if req.Port == 0 {
+		if _, ok := hostpolicy.RuleProtocolNumber(req.Proto); req.Port == 0 && !ok {
 			errs = append(errs, "port is required")
 			continue
 		}
@@ -752,7 +753,7 @@ func (h *FastHTTPHandler) deletePortPolicy(ctx *fasthttp.RequestCtx) {
 	if req.Direction == "" {
 		req.Direction = string(ctx.QueryArgs().Peek("direction"))
 	}
-	if req.Port == 0 {
+	if _, ok := hostpolicy.RuleProtocolNumber(req.Proto); req.Port == 0 && !ok {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{
 			"error": "port is required (via JSON body or ?port=<n>)",
 		})

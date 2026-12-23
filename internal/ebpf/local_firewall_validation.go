@@ -294,7 +294,8 @@ type portPolicyMapKey struct {
 	direction string
 }
 
-// portPolicyKey mirrors the BPF map key: unknown protocols collapse to "any"
+// portPolicyKey mirrors the BPF map key: the protocol of a rule with port 0 goes by
+// one name however it was written, unknown protocols collapse to "any"
 // and unknown directions to "ingress", exactly as AddPortPolicy stores them
 // (protoStringToNum / directionStringToNum in manager.go).
 func portPolicyKey(p PortPolicyAPI) portPolicyMapKey {
@@ -302,6 +303,10 @@ func portPolicyKey(p PortPolicyAPI) portPolicyMapKey {
 	switch p.Proto {
 	case "tcp", "udp":
 		k.proto = p.Proto
+	default:
+		if n, ok := hostpolicy.RuleProtocolNumber(p.Proto); ok {
+			k.proto = hostpolicy.RuleProtocolName(n)
+		}
 	}
 	switch p.Direction {
 	case "egress", "both":

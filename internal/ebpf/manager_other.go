@@ -40,6 +40,7 @@ func (m *Manager) AddToAllowlistPorts(_ string, _ time.Duration, _ []PortScope) 
 	return ErrNotSupported
 }
 func (m *Manager) AllowlistPortsSupported() bool                 { return false }
+func (m *Manager) OtherProtocolsSupported() bool                 { return false }
 func (m *Manager) SetAllowlistScopedSkipped(_ int)               {}
 func (m *Manager) RemoveFromAllowlist(_ string) error            { return ErrNotSupported }
 func (m *Manager) ListAllowlist(_ int) ([]AllowlistEntry, error) { return nil, ErrNotSupported }

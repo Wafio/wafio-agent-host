@@ -20,6 +20,7 @@ import (
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 	"github.com/wafio/wafio-cp-backend/shared/agentcore"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
@@ -616,8 +617,9 @@ func reportedSSHPorts() []uint16 {
 // firewallFeatures lists the optional firewall capabilities this host agent
 // reports in host_info.firewall_features: "geo_allow" when its XDP object
 // and GeoIP dataset can enforce geo allow mode, "allowlist_ports" when its
-// XDP object matches allowlist port scopes (the loaded object decides, not
-// the agent version).
+// XDP object matches allowlist port scopes, "other_protocols" when both objects
+// apply the mode for protocols without ports (the loaded object decides, not the
+// agent version).
 func firewallFeatures() []string {
 	ebpfGRPCMu.Lock()
 	mgr := ebpfGRPCEBPFMgr
@@ -632,6 +634,9 @@ func firewallFeatures() []string {
 	}
 	if mgr.AllowlistPortsSupported() {
 		out = append(out, wafebpf.AllowlistFeaturePorts)
+	}
+	if mgr.OtherProtocolsSupported() {
+		out = append(out, hostpolicy.PortPolicyFeatureOtherProtocols)
 	}
 	return out
 }

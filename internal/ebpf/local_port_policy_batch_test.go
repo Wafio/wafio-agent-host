@@ -147,3 +147,24 @@ func TestLocalPortPolicyBatchSameKeyLastWins(t *testing.T) {
 		t.Fatalf("map holds %q, the guard validated allow", got.Action)
 	}
 }
+
+// Rules with port 0 have a slot for each protocol, whichever way it is written.
+func TestLocalPortPolicyBatchProtocolRules(t *testing.T) {
+	m := &fakePortPolicyMap{
+		cfg:    &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}},
+		rules:  map[portPolicyMapKey]PortPolicyAPI{},
+		failOn: 1,
+	}
+	rule := func(proto string) PortPolicyAPI {
+		return PortPolicyAPI{Proto: proto, Direction: "ingress", Action: "allow"}
+	}
+	if n, err := applyLocalPortPolicies(m, []PortPolicyAPI{rule("gre"), rule("esp"), rule("47")}); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if err := replacePortPolicies(m, []PortPolicyAPI{rule("50")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.rules[portPolicyKey(rule("esp"))]; !ok || len(m.rules) != 1 {
+		t.Fatalf("rules %v, want esp alone", m.rules)
+	}
+}
