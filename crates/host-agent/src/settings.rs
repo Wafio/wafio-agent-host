@@ -33,7 +33,6 @@ pub(crate) const VERSION: &str = match option_env!("WAFIO_AGENT_VERSION") {
 };
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:18089";
-const JAIL_TOKEN_NAME: &str = "host-agent-jail.token";
 const KUBERNETES_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 const KUBERNETES_CA: &str = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
 
@@ -101,8 +100,8 @@ pub(crate) struct LocalApi {
     pub(crate) address: String,
     pub(crate) token_file: PathBuf,
     pub(crate) token_group: Option<String>,
-    /// Where the token that only pushes jail entries goes, and who reads it. `None` without a group.
-    pub(crate) jail_token: Option<(PathBuf, String)>,
+    /// Who reads the token that only pushes jail entries; without it the group above does.
+    pub(crate) jail_token_group: Option<String>,
 }
 
 impl Settings {
@@ -111,13 +110,6 @@ impl Settings {
         let protect = protect(flags, env).context("invalid protected-process configuration")?;
         let map_scale = map_scale(flags, env)?;
         let lsm_deny = switch_or(flags, "lsm-deny", env, env_key!("LSM_DENY"))?;
-        // Checked as before, though the push it restricted is gone.
-        switch_or(
-            flags,
-            "server-require-https",
-            env,
-            env_key!("SERVER_REQUIRE_HTTPS"),
-        )?;
         let firewall = flags.switch("ebpf").unwrap_or(true);
         let trace = flags.switch("trace").unwrap_or(false);
         if !firewall && !trace {
@@ -128,6 +120,18 @@ impl Settings {
         let control = control(&texts, env, &machine.hostname);
         let geoip_flag = text("geoip-db", "");
         let (security_data_dir, component_paths) = security_data(&geoip_flag);
+        let mut warnings = texts.warnings();
+        // The push this restricted is gone, so a bad value must not keep the firewall down.
+        let https = env_key!("SERVER_REQUIRE_HTTPS");
+        if switch_or(flags, "server-require-https", env, https).is_err() {
+            warnings.push(texts::BAD_REQUIRE_HTTPS);
+        }
+        let proxied = ["HTTPS_PROXY", "https_proxy"]
+            .iter()
+            .any(|name| !env(name).is_empty());
+        if proxied && control.is_some() {
+            warnings.push(texts::NO_PROXY_SUPPORT);
+        }
         Ok(Self {
             firewall,
             interface: text("interface", "eth0"),
@@ -149,7 +153,7 @@ impl Settings {
             firewall_state: firewall_state(env),
             containers: containers(env, machine.in_kubernetes),
             metrics_address: non_empty(env(env_key!("METRICS_ADDR"))),
-            warnings: texts.warnings(),
+            warnings,
         })
     }
 }
@@ -211,17 +215,11 @@ fn local_api(listen: &str, texts: &Texts) -> Option<LocalApi> {
     if address.is_empty() {
         return None;
     }
-    let token_file = PathBuf::from(&texts.token_file);
-    let jail_token = [&texts.jail_token_group, &texts.token_group]
-        .into_iter()
-        .map(|group| group.trim())
-        .find(|group| !group.is_empty())
-        .map(|group| (token_file.with_file_name(JAIL_TOKEN_NAME), group.to_owned()));
     Some(LocalApi {
         address: address.to_owned(),
+        token_file: PathBuf::from(&texts.token_file),
         token_group: non_empty(texts.token_group.clone()),
-        token_file,
-        jail_token,
+        jail_token_group: non_empty(texts.jail_token_group.clone()),
     })
 }
 

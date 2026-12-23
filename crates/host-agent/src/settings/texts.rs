@@ -24,6 +24,15 @@ const NO_PUSH: &str = "WARNING: a server URL is configured, but telemetry is no 
 const GRPC_INCOMPLETE: &str = "WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or \
                                grpc-ca-cert; gRPC disabled";
 
+pub(super) const BAD_REQUIRE_HTTPS: &str = concat!(
+    "WARNING: ",
+    env_key!("SERVER_REQUIRE_HTTPS"),
+    " is not a boolean; the setting has no effect any more and is ignored"
+);
+
+pub(super) const NO_PROXY_SUPPORT: &str = "WARNING: HTTPS_PROXY is set, but the agent connects to the control plane \
+                                           directly, not through the proxy";
+
 /// An empty flag counts as not given.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Texts {

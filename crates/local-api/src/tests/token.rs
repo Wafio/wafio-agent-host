@@ -133,6 +133,7 @@ fn the_jail_token_goes_beside_the_full_one_for_a_group() {
     let (name, other) = (Some(name.as_str()), Some("wafio-no-such-group"));
     for (jail_group, token_group, expected) in [
         (None, name, 0o640),
+        (Some(" "), name, 0o640),
         (name, other, 0o640),
         (other, name, 0o600),
     ] {

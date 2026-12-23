@@ -246,27 +246,36 @@ fn a_server_url_without_grpc_draws_the_warnings() {
 }
 
 #[test]
-fn the_jail_token_goes_to_its_group_or_else_the_token_group() {
-    let jail = |args: &[&str], env: &[(&str, &str)]| {
-        resolve(args, env, &machine()).local_api.unwrap().jail_token
-    };
-    let beside = |group: &str| Some((PathBuf::from("/x/host-agent-jail.token"), group.to_owned()));
-    let file = "--local-api-token-file=/x/full.token";
-    assert_eq!(jail(&[file], &[]), None);
-    assert_eq!(
-        jail(&[file, "--local-api-token-group=waf"], &[]),
-        beside("waf")
-    );
-    let env = [("WAFIO_LOCAL_API_JAIL_TOKEN_GROUP", " jail ")];
-    assert_eq!(
-        jail(&[file, "--local-api-token-group=waf"], &env),
-        beside("jail")
-    );
-    assert!(
-        resolve(&["--listen", " "], &env, &machine())
-            .local_api
-            .is_none()
-    );
+fn the_local_api_takes_both_token_groups_and_is_off_without_an_address() {
+    let env = [("WAFIO_LOCAL_API_JAIL_TOKEN_GROUP", "jail")];
+    let args = ["--local-api-token-group=waf"];
+    let api = resolve(&args, &env, &machine()).local_api.unwrap();
+    assert_eq!(api.token_group.as_deref(), Some("waf"));
+    assert_eq!(api.jail_token_group.as_deref(), Some("jail"));
+    let off = resolve(&["--listen", " "], &env, &machine());
+    assert!(off.local_api.is_none());
+}
+
+#[test]
+fn a_require_https_value_nobody_reads_does_not_stop_the_start() {
+    let bad = [("WAFIO_SERVER_REQUIRE_HTTPS", "yes please")];
+    let settings = resolve(&[], &bad, &machine());
+    assert_eq!(settings.warnings.len(), 1);
+    assert!(settings.warnings[0].contains("WAFIO_SERVER_REQUIRE_HTTPS is not a boolean"));
+    let fine = [("WAFIO_SERVER_REQUIRE_HTTPS", "true")];
+    assert!(resolve(&[], &fine, &machine()).warnings.is_empty());
+}
+
+#[test]
+fn a_proxy_for_the_control_plane_is_said_to_be_unused() {
+    for name in ["HTTPS_PROXY", "https_proxy"] {
+        let proxy = [(name, "http://proxy:3128")];
+        let warnings = resolve(&GRPC, &proxy, &machine()).warnings;
+        assert_eq!(warnings.len(), 1, "{name}");
+        assert!(warnings[0].contains("not through the proxy"), "{name}");
+        // Without a control plane there is nothing it would have carried.
+        assert!(resolve(&[], &proxy, &machine()).warnings.is_empty());
+    }
 }
 
 #[test]
