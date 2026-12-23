@@ -70,7 +70,12 @@ impl Dialer {
 
     async fn channel(&mut self) -> Result<Channel, String> {
         // Read at each dial: a renewed file is used, and a missing one is waited for.
-        let tls = client_config(&self.files, &self.name).map_err(|error| error.to_string())?;
+        // Off the async workers, which a slow disk must not hold.
+        let (files, name) = (self.files.clone(), self.name.clone());
+        let tls = tokio::task::spawn_blocking(move || client_config(&files, &name))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
         let origin: Uri = format!("https://{}", self.server.authority())
             .parse()
             .map_err(|error| format!("control plane address: {error}"))?;

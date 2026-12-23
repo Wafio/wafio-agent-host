@@ -284,6 +284,34 @@ fn an_address_without_a_port_is_refused_at_the_start() {
     assert!(matches!(refused, Some(SetupError::Server(_))));
 }
 
+#[test]
+fn the_certificate_files_are_read_off_the_async_workers() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || held.recv());
+        let pki = pki();
+        let mut settings = settings_for(&pki, "127.0.0.1:9090".parse().expect("address"));
+        settings.tls.cert = pki.dir.path().join("missing");
+        let sink = Arc::new(Sink::default());
+        let mut dialer = Dialer::new(&settings, sink).expect("the address is good");
+        let mut dial = std::pin::pin!(dialer.dial());
+        // Read on this thread, the missing file would fail the dial at once.
+        tokio::select! {
+            biased;
+            _ = &mut dial => panic!("read on an async worker"),
+            () = tokio::task::yield_now() => {}
+        }
+        release.send(()).expect("still busy");
+        assert!(dial.await.is_err());
+        busy.await.expect("released").expect("released");
+    });
+}
+
 #[tokio::test]
 async fn files_no_dial_can_use_fail_the_dial() {
     let pki = pki();
