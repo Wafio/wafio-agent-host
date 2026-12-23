@@ -1,0 +1,141 @@
+//! Dials the control plane, on the endpoints the dataplane passes and no other.
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use tokio::{sync::mpsc, time::timeout};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Uri};
+use wafio_host_proto::AgentControlClient;
+
+use crate::{
+    BundleSink, SetupError, StreamSettings,
+    endpoint::{MAX_ENDPOINTS, Server},
+    stream::{Connection, Dial, Inbound},
+    tls::{chain, client_config},
+};
+
+pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const KEEPALIVE: Duration = Duration::from_secs(30);
+pub(crate) const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Messages waiting for the transport; a full queue holds the sender back.
+const QUEUE: usize = 4;
+
+pub(crate) struct Dialer {
+    server: Server,
+    tls: ClientTlsConfig,
+    sink: Arc<dyn BundleSink>,
+    /// Endpoints that proved to be the control plane, the last one first.
+    verified: Vec<SocketAddr>,
+}
+
+impl Dialer {
+    pub(crate) fn new(
+        settings: &StreamSettings,
+        sink: Arc<dyn BundleSink>,
+    ) -> Result<Self, SetupError> {
+        let server = Server::parse(&settings.server)
+            .ok_or_else(|| SetupError::Server(settings.server.clone()))?;
+        let name = settings
+            .server_name
+            .clone()
+            .unwrap_or_else(|| server.name().into());
+        let tls = client_config(&settings.tls, &name)?;
+        // What an earlier run left pinned is where a bad DNS answer is rolled back to.
+        let verified = sink.pin_control_plane(&[]);
+        Ok(Self {
+            server,
+            tls,
+            sink,
+            verified,
+        })
+    }
+
+    async fn channel(&mut self) -> Result<Channel, String> {
+        let origin: Uri = format!("https://{}", self.server.authority())
+            .parse()
+            .map_err(|error| format!("control plane address: {error}"))?;
+        // The dataplane must pass the control plane before the stream exists,
+        // so that a deny-all policy or a blocklist never cuts it.
+        let resolved = self.server.resolve().await.unwrap_or_else(|error| {
+            tracing::warn!(
+                "control plane pass-through not refreshed, keeping the previous: {error}"
+            );
+            Vec::new()
+        });
+        let targets = self.sink.pin_control_plane(&self.provisional(&resolved));
+        if targets.is_empty() {
+            return connect(Endpoint::from(origin.clone()), origin, self.tls.clone()).await;
+        }
+        let mut failure = String::new();
+        for target in targets {
+            let endpoint = Endpoint::from_shared(format!("https://{target}"))
+                .map_err(|error| chain(&error))?;
+            match connect(endpoint, origin.clone(), self.tls.clone()).await {
+                Ok(channel) => {
+                    self.keep(target, &resolved);
+                    return Ok(channel);
+                }
+                Err(error) => failure = format!("{target}: {error}"),
+            }
+        }
+        // Nothing answered as the control plane: take the new answers out again.
+        if !self.verified.is_empty() {
+            self.sink.pin_control_plane(&self.verified);
+        }
+        Err(format!(
+            "control plane unreachable on pinned endpoints: {failure}"
+        ))
+    }
+
+    /// What to pin for this attempt: DNS answers join the verified endpoints, they do not replace them.
+    fn provisional(&self, resolved: &[SocketAddr]) -> Vec<SocketAddr> {
+        if resolved.is_empty() {
+            return Vec::new();
+        }
+        let mut wanted = self.verified.clone();
+        wanted.extend(
+            resolved
+                .iter()
+                .filter(|answer| !self.verified.contains(answer)),
+        );
+        wanted.truncate(MAX_ENDPOINTS);
+        wanted
+    }
+
+    /// `target` completed the handshake: it stays, with the earlier ones DNS still names.
+    fn keep(&mut self, target: SocketAddr, resolved: &[SocketAddr]) {
+        self.verified
+            .retain(|known| *known != target && resolved.contains(known));
+        self.verified.insert(0, target);
+        // Leaves room for the answers of a control plane that moved.
+        self.verified.truncate(MAX_ENDPOINTS / 2);
+        self.sink.pin_control_plane(&self.verified);
+    }
+}
+
+async fn connect(endpoint: Endpoint, origin: Uri, tls: ClientTlsConfig) -> Result<Channel, String> {
+    let endpoint = endpoint
+        .origin(origin)
+        .tls_config(tls)
+        .map_err(|error| chain(&error))?
+        .http2_keep_alive_interval(KEEPALIVE)
+        .keep_alive_timeout(KEEPALIVE_TIMEOUT);
+    match timeout(DIAL_TIMEOUT, endpoint.connect()).await {
+        Ok(connected) => connected.map_err(|error| chain(&error)),
+        Err(_) => Err("connect timed out".into()),
+    }
+}
+
+impl Dial for Dialer {
+    async fn dial(&mut self) -> Result<Connection, String> {
+        let channel = self.channel().await?;
+        let (outbound, requests) = mpsc::channel(QUEUE);
+        let mut client = AgentControlClient::new(channel);
+        // The response headers come with the control plane's first message, after the hello.
+        let inbound = Box::pin(async move {
+            let response = client.stream(ReceiverStream::new(requests)).await?;
+            Ok(Box::pin(response.into_inner()) as Inbound)
+        });
+        Ok(Connection { outbound, inbound })
+    }
+}

@@ -24,6 +24,8 @@ pub struct FastBatch {
     pub enforcement: Vec<EnforcementEntry>,
     pub metrics: Option<FirewallMetrics>,
     pub forward: Option<ForwardReport>,
+    /// Trace events the forwarding filter kept back while this batch was drained. They count toward a full drain.
+    pub trace_filtered: usize,
 }
 
 /// Status and snapshots, every few seconds at most. Each part is JSON; `None` leaves it out.
@@ -48,6 +50,23 @@ pub struct BatchCounts {
 }
 
 impl FastBatch {
+    /// Metrics, events or held-back rule hits: something to send.
+    pub(crate) fn has_content(&self) -> bool {
+        self.metrics.is_some()
+            || self.counts().events > 0
+            || self
+                .forward
+                .as_ref()
+                .is_some_and(|report| !report.rule_hits.is_empty())
+    }
+
+    /// A kind reached `limit`, so more is probably waiting.
+    pub(crate) fn is_full(&self, limit: usize) -> bool {
+        self.firewall_events.len() >= limit
+            || self.trace_events.len() + self.trace_filtered >= limit
+            || self.enforcement.len() >= limit
+    }
+
     pub fn counts(&self) -> BatchCounts {
         let mut trace = ClassCounts::default();
         for record in &self.trace_events {

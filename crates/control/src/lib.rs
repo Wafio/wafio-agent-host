@@ -1,5 +1,4 @@
 //! The link to the control plane: one gRPC stream that sends telemetry and receives bundles.
-//!
 //! It knows the agent only through [`TelemetrySource`], [`BundleSink`] and [`HostReport`].
 
 #![forbid(unsafe_code)]
@@ -8,6 +7,8 @@
 mod backoff;
 mod batch;
 mod demand;
+mod dial;
+mod endpoint;
 mod error;
 mod host_info;
 mod interfaces;
@@ -18,10 +19,13 @@ mod rule_stats;
 mod send;
 mod settings;
 mod stream;
+#[cfg(test)]
+mod tests;
 mod tls;
 mod wire;
 
 pub use batch::{BatchCounts, FastBatch, SlowBatch, TraceRecord};
+pub use endpoint::control_plane_endpoints;
 pub use error::SetupError;
 pub use host_info::HostInfo;
 pub use interfaces::{BundleSink, HostReport, TelemetrySource};
