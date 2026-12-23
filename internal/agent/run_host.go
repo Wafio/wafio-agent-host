@@ -77,12 +77,14 @@ type HostConfig struct {
 
 	// Local API token. When the local listener runs
 	// (ListenAddr), RunHost generates a random token at start, writes it to
-	// LocalAPITokenFile (empty = DefaultLocalAPITokenFile; mode 0600, or 0640
-	// with LocalAPITokenGroup) and requires it as a Bearer token on every
-	// local route except /healthz. This holds when eBPF or tracing failed to
-	// start: the failure is logged and the listener still runs.
+	// localAPITokenPath and requires it as a Bearer token on every local route
+	// except /healthz. This holds when eBPF or tracing failed to start: the
+	// failure is logged and the listener still runs. splitTokens says when the
+	// token is root's alone and when LocalAPITokenGroup may read it.
 	LocalAPITokenFile  string
 	LocalAPITokenGroup string
+	// LocalAPITokenGroupByFlag: the group came from the command line.
+	LocalAPITokenGroupByFlag bool
 	// ServerRequireHTTPS refuses the HTTP push to a ServerURL that is neither
 	// https nor a loopback address. Off: it is pushed to, with a warning.
 	ServerRequireHTTPS bool
@@ -400,7 +402,7 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 
 	server := &fasthttp.Server{
 		Name:                         "wafio-agent",
-		Handler:                      withLocalAPIAuth(token, jailToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		Handler:                      withLocalAPIAuth(token, jailToken, localAPITokenPath(cfg), agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
 		HeaderReceived:               localAPIBodyLimit(token),
 		MaxRequestBodySize:           localAPIMaxOtherBody,
 		DisablePreParseMultipartForm: true,
