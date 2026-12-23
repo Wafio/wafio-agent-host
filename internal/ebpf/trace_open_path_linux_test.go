@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,11 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = events.Close() })
+	candidates, err := ringbuf.NewReader(coll.Maps[traceMapPriorityEvents])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = candidates.Close() })
 
 	dir := t.TempDir()
 	existing := filepath.Join(dir, "existing")
@@ -176,6 +182,18 @@ func TestKernelOpenPathOnUntouchedPage(t *testing.T) {
 			}
 			if e.Aux != 0 {
 				t.Errorf("the wait left aux %d in the event", e.Aux)
+			}
+
+			// With a Kill policy on the file name, the path read at exit sends the open
+			// to the ring of the kill candidates.
+			if err := errors.Join(coll.Maps[traceMapPriorityNames].Put(traceNameHash(filepath.Base(tc.path)), uint8(1)),
+				coll.Maps[traceMapPriorityCtl].Put(uint32(0), [2]uint32{1, 1})); err != nil {
+				t.Fatal(err)
+			}
+			tc.openAndClose(untouchedPage(t, dir, tc.name+" named by a policy", tc.path))
+			_, _, err = nextOpen(candidates, func(path string) bool { return path == tc.path })
+			if off := coll.Maps[traceMapPriorityCtl].Put(uint32(0), [2]uint32{}); err != nil || off != nil {
+				t.Errorf("no kill candidate for %q: %v, %v", tc.path, err, off)
 			}
 		})
 	}

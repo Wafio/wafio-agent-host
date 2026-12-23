@@ -3030,6 +3030,10 @@ static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const vo
 {
     bpf_probe_read_kernel(a, sizeof(*a), sa);
     if (family == 2) {
+        /* AF_UNSPEC stands for AF_INET here; the kernel refuses any other family, and a
+         * CAN socket has its own. */
+        if (a->sin6_family != 0 && a->sin6_family != 2)
+            return 0;
         a->sin6_family = 2;
         return 1;
     }
@@ -3040,9 +3044,8 @@ static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const vo
 /* <protocol>_sendmsg(sk, msg, len). A send on a connected socket names no address
  * and stops at one read. A DNS or QUIC server names one in every reply:
  * TRACE_SENDMSG_PER_SEC of a process are recorded. */
-static __always_inline int trace_proto_send(struct pt_regs *ctx, __u16 family)
+static __always_inline int trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family)
 {
-    struct msghdr *msg = (struct msghdr *)ctx->si;
     const void *sa = BPF_CORE_READ(msg, msg_name);
     if (!sa)
         return 0;
@@ -3060,7 +3063,7 @@ static __always_inline int trace_proto_send(struct pt_regs *ctx, __u16 family)
     if (!evt) return 0;
 
     evt->detail = call.fd;
-    evt->flags  = (__u32)ctx->dx; /* datagram length */
+    evt->flags  = len;
     trace_mark_call(evt, TRACE_CALL_SENDMSG);
     trace_set_addr(evt, &to);
 
@@ -3073,13 +3076,21 @@ static __always_inline int trace_proto_send(struct pt_regs *ctx, __u16 family)
 SEC("kprobe/udp_sendmsg")
 int trace_ipv4_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send(ctx, 2);
+    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 2);
+}
+
+/* raw_sendmsg on a kernel that refuses the kprobe because a module has a function of
+ * that name too (can_raw). This program names the kernel's own by its type. */
+SEC("fentry/raw_sendmsg")
+int trace_raw_sendmsg(__u64 *ctx)
+{
+    return trace_proto_send((const struct msghdr *)ctx[1], (__u32)ctx[2], 2);
 }
 
 SEC("kprobe/udpv6_sendmsg")
 int trace_ipv6_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send(ctx, 10);
+    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 10);
 }
 
 /* tcp_v4_connect and tcp_v6_connect(sk, address, length): connect() comes here too,

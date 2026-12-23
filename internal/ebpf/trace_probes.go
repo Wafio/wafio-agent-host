@@ -11,8 +11,8 @@ type traceProbe struct {
 	name     string // tracepoint name (e.g. "sys_enter_execve")
 	raw      bool   // use stable raw tracepoint args instead of formatted event record
 	kprobe   bool   // name is a kernel function, the program a kprobe on it
-	// instead: the program for ia32Syscalls, on a kernel that has the function name
-	// but allows no probe on it.
+	// instead: the program for a kernel that has the function name but refuses a probe
+	// on it: an fentry program on the same function, or a multi-kprobe on ia32Syscalls.
 	instead string
 	// onDemand: attached while a policy needs its events (demandProbe), not at start.
 	onDemand bool
@@ -132,7 +132,7 @@ var traceProbes = []traceProbe{
 	// connection of a server is an accept, so that one waits for a policy.
 	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, onDemand: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "udp_sendmsg", kprobe: true, optional: true},
-	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, optional: true},
+	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, instead: "trace_raw_sendmsg", optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "ping_v4_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "udpv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "rawv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},

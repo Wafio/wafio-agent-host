@@ -319,7 +319,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	}
 	for _, p := range traceProbes {
 		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok && !p.mayBeAbsent &&
-			functions["__ia32_sys_"+call] == nil && functions["__ia32_compat_sys_"+call] == nil {
+			!functions["__ia32_sys_"+call] && !functions["__ia32_compat_sys_"+call] {
 			t.Errorf("%s has no 32-bit function", call)
 		}
 	}
@@ -355,7 +355,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 		{"x32", "x32_sys_call", func(uint32) []byte { return []byte{0xb8, 110, 0, 0, 0x40, 0x0f, 0x05, 0xc3} }, unix.SYS_GETPPID | 1<<30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if functions[tc.dispatcher] == nil {
+			if !functions[tc.dispatcher] {
 				t.Skipf("this kernel has no %s", tc.dispatcher)
 			}
 			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
@@ -387,7 +387,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	}
 
 	t.Run("32-bit program", func(t *testing.T) {
-		if functions["ia32_sys_call"] == nil {
+		if !functions["ia32_sys_call"] {
 			t.Skip("this kernel has no ia32_sys_call")
 		}
 		code := append(int80(brk, 0), int80(1, 0)...) // brk, exit
@@ -588,35 +588,16 @@ func TestKernelAttachFunction(t *testing.T) {
 	}
 }
 
-// A name that a module has too leads to the function of the kernel itself by its
-// address, and one that is not alone there leads nowhere.
-func TestOffsetFromStart(t *testing.T) {
-	const table = `ffffffff81000000 T _stext
-ffffffff81043f60 t raw_sendmsg
-ffffffff8125fc29 t raw_sendmsg.cold
-ffffffff82000000 D raw_sendmsg
-ffffffffc0a01230 t raw_sendmsg	[can_raw]
-ffffffff81050000 T udp_sendmsg
-ffffffff81060000 t show
-ffffffff81070000 t show
+// The functions are found by their names: the agent sees no address.
+func TestKernelFunctions(t *testing.T) {
+	const table = `0000000000000000 t raw_sendmsg
+0000000000000000 t raw_sendmsg	[can_raw]
+0000000000000000 t udp_sendmsg.cold
+0000000000000000 D show
 `
-	names := []string{"_stext", "raw_sendmsg", "udp_sendmsg", "show", "absent"}
-	found, err := kernelFunctions(strings.NewReader(table), names)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if found["absent"] != nil || len(found["udp_sendmsg"]) != 1 {
-		t.Errorf("found %v", found)
-	}
-	for _, name := range names {
-		offset, ok := offsetFromStart(found, name)
-		if want := name == "raw_sendmsg"; ok != want || (ok && offset != 0x43f60) {
-			t.Errorf("%s: offset %#x, %t", name, offset, ok)
-		}
-	}
-	hidden, err := kernelFunctions(strings.NewReader("0 T _stext\n0 t raw_sendmsg\n0 t raw_sendmsg [can_raw]\n"), names)
-	if _, ok := offsetFromStart(hidden, "raw_sendmsg"); ok || err != nil {
-		t.Errorf("an offset without addresses, %v", err)
+	found, err := kernelFunctions(strings.NewReader(table), []string{"raw_sendmsg", "udp_sendmsg", "show"})
+	if want := map[string]bool{"raw_sendmsg": true, "udp_sendmsg": false, "show": false}; err != nil || !maps.Equal(found, want) {
+		t.Errorf("found %v, want %v (%v)", found, want, err)
 	}
 }
 
@@ -820,6 +801,14 @@ func TestTraceExecHelper(t *testing.T) {
 // every event.
 func attachedTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
 	t.Helper()
+	coll, events := enabledTrace(t)
+	attachTraceProbes(t, coll)
+	return coll, events
+}
+
+// enabledTrace loads the object with every event on and attaches none of its programs.
+func enabledTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("attaching the trace programs needs root")
 	}
@@ -832,7 +821,6 @@ func attachedTrace(t *testing.T) (*cebpf.Collection, *ringbuf.Reader) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = events.Close() })
-	attachTraceProbes(t, coll)
 	return coll, events
 }
 
