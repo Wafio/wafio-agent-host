@@ -61,7 +61,7 @@ const traceProcProtected uint32 = 1
 //   - traceEvtArgsUnreadable (TRACE_EVT_ARGS_UNREADABLE): openat2's open_how
 //     could not be read at the tracepoint; the kernel recorded O_RDWR.
 //   - traceEvtDirfds (TRACE_EVT_DIRFDS): a rename event carries its old
-//     dirfd in Detail and its new dirfd in Aux.
+//     dirfd in Detail and its new dirfd in Aux; a chown event its dirfd in Aux.
 //   - traceEvtOpenResult (TRACE_EVT_OPEN_RESULT): an open event whose RetVal
 //     is the result of the open (a descriptor or a negative errno). Without
 //     it the result was not recorded: an older object, an exit probe that is
@@ -70,11 +70,13 @@ const traceProcProtected uint32 = 1
 //     left the kernel before it returned. An open held for its path is
 //     judged, enforced and routed at exit, so it may carry the result as a
 //     kill candidate or after a kernel Kill.
-//   - traceEvtPathLate (TRACE_EVT_PATH_LATE): an open whose path the entry
+//   - traceEvtPathLate (TRACE_EVT_PATH_LATE): an event whose path the entry
 //     probe could not read. With an empty Filename the path was lost (the
-//     open could not wait for its exit probe, or left before it ran); with
+//     event could not wait for its exit probe, or left before it ran); with
 //     one it was read at exit, from memory another thread may have rewritten
-//     since the kernel copied the path.
+//     since the kernel copied the path. An exec has the kernel's copy.
+//
+// The others are in trace_event_marks.go.
 const (
 	traceEvtArgsUnreadable uint32 = 1 << 8
 	traceEvtDirfds         uint32 = 1 << 9
@@ -296,6 +298,8 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 		te.Filename = ""
 	}
 
+	decodeMarkedArgs(r, &te)
+
 	te.ActivityOutcome = "attempt"
 	if r.EventType == TraceExecExit || r.EventType == TraceConnExit ||
 		(r.EventType == TraceOpen && r.ProcFlags&traceEvtOpenResult != 0) {
@@ -316,17 +320,7 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	}
 	// Build richer description based on event type
 	te.Description = buildDescription(te)
-	if r.EventType == TraceOpen && r.ProcFlags&traceEvtArgsUnreadable != 0 {
-		te.ArgsUnreadable = true
-		te.Description += " [open_how unreadable: treated as read-write]"
-	}
-	if r.EventType == TraceOpen && r.ProcFlags&traceEvtPathLate != 0 {
-		if te.Filename == "" {
-			te.Description += " [path unreadable]"
-		} else {
-			te.Description += " [path read at exit]"
-		}
-	}
+	describeMarks(r, &te)
 
 	// Clean absolute paths, materialize relative file paths
 	// against the process CWD (AT_FDCWD only) and re-derive the exact-path

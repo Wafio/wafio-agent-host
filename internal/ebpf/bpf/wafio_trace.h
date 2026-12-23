@@ -92,6 +92,9 @@
 #define TRACE_ARGS_LEN      1024
 #define TRACE_MAX_ARGS      9    /* argv[1..8] slots captured per exec */
 #define TRACE_ARG_CHUNK     128  /* max bytes copied per argument (8×128 = buffer) */
+/* AT_FDCWD as a u32 dirfd, also for the syscalls without one (open, creat,
+ * unlink, chmod): their relative paths are CWD-relative. */
+#define TRACE_AT_FDCWD ((__u32)-100)
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE CONFIG: per-event-type enable/disable (key=0, single entry)
@@ -153,7 +156,7 @@ struct trace_priority_ctl {
  * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
     __u32 defer;
-    __u32 _pad;
+    __u32 late; /* the exit probes of trace_late_pending are attached too */
 };
 
 /* trace_open_stats indexes (per-CPU counters read by the agent): how open
@@ -267,7 +270,7 @@ struct wafio_event {
 
     /* ── identity flags (8 bytes) ─────────────────────────────────────── */
     __u32 proc_flags;       /* TRACE_PROC_* | TRACE_EVT_* */
-    __u32 aux;              /* event-specific; rename: new dirfd (TRACE_EVT_DIRFDS) */
+    __u32 aux;              /* event-specific; a second dirfd (TRACE_EVT_DIRFDS) */
 };
 /* 1440 bytes total: 1408-byte core, 8-byte signal result, 8-byte exact process
  * identity, 8-byte identity flags. Userspace accepts 1432-byte events from
@@ -280,19 +283,42 @@ struct wafio_event {
 #define TRACE_PROC_PROTECTED 1
 /* proc_flags bits 8+ describe the event, not the process;
  * objects before them always leave these bits and aux zero. */
-/* openat2: open_how was unreadable at the tracepoint (a not-resident page
- * may still be readable to the syscall), so flags carry O_RDWR: fail closed. */
+/* An argument other than the path was unreadable at entry (a not-resident page
+ * may still be readable to the syscall): an address, an argument list, a rename
+ * target, module parameters. openat2: open_how, so flags carry O_RDWR. */
 #define TRACE_EVT_ARGS_UNREADABLE (1u << 8)
-/* rename events: detail = old dirfd, aux = new dirfd (AT_FDCWD for rename). */
+/* rename events: detail = old dirfd, aux = new dirfd (AT_FDCWD for rename).
+ * chown events: aux = dirfd. */
 #define TRACE_EVT_DIRFDS          (1u << 9)
 /* open events: ret_val is the result of the open, a descriptor or a negative
  * errno. Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
-/* open events: the path could not be read when the entry probe ran. An empty
- * filename means it was lost; with a filename it was read at exit, after the
- * syscall mapped the page, from user memory another thread may have rewritten
- * since the kernel copied the path. */
+/* The path could not be read when the entry probe ran. An empty filename means
+ * it was lost; with a filename it was read at exit, after the syscall mapped the
+ * page, from user memory another thread may have rewritten since the kernel
+ * copied the path. An exec takes the kernel's own copy instead. */
 #define TRACE_EVT_PATH_LATE       (1u << 11)
+/* The path is longer than filename, which holds its first 255 bytes. args then
+ * holds struct trace_path_tail at TRACE_TAIL_OFF, len 0 when it is unknown. */
+#define TRACE_EVT_PATH_CUT        (1u << 12)
+/* args holds a directory read during the syscall (trace_record_dir): the names
+ * of its path, leaf first, one per TRACE_DIR_NAME bytes, empty at a mount point.
+ * A rename uses the slots from TRACE_DIR_RENAME on, for the new dirfd, and keeps
+ * its new name before them. */
+#define TRACE_EVT_DIR             (1u << 13)
+#define TRACE_DIR_NAME   64
+#define TRACE_DIR_SLOTS  16
+#define TRACE_DIR_RENAME 8
+/* rename events: the new path did not fit args. */
+#define TRACE_EVT_ARGS_CUT        (1u << 14)
+
+/* The last 255 bytes of a cut path. */
+struct trace_path_tail {
+    __u32 len;              /* bytes of the whole path without the NUL */
+    __u32 _pad;
+    char  tail[TRACE_FILENAME_LEN];
+};
+#define TRACE_TAIL_OFF 640  /* args slots 5-7; an exec keeps its first five */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  GENERIC SYSCALL ENTER CONTEXT
@@ -339,5 +365,6 @@ struct trace_sockaddr_in6 {
     __u8  sin6_addr[16];
     __u32 sin6_scope_id;
 };
+#define TRACE_SOCKADDR_IN6_MIN 24 /* the kernel takes one without the scope id */
 
 #endif /* __WAFIO_TRACE_H__ */

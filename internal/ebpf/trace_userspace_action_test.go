@@ -25,7 +25,7 @@ func TestSimulateNeverSignals(t *testing.T) {
 	sim := addPolicy(t, pe, EnforcementPolicy{Name: "dry run", Enabled: true, Action: "simulate", MatchComm: "xmrig"})
 	var fx recordedEffects
 	evt := TraceEvent{EventName: "execve", Comm: "xmrig", PID: 4242}
-	if !applyUserspacePolicy(&evt, pe, fx.effects()) {
+	if !applyUserspacePolicy(&evt, &evt, pe, fx.effects()) {
 		t.Fatal("simulate verdict not applied")
 	}
 	if len(fx.kills) != 0 {
@@ -44,7 +44,7 @@ func TestUserspaceKillUsesSignalPath(t *testing.T) {
 	kill := addPolicy(t, pe, EnforcementPolicy{Name: "kill miner", Enabled: true, Action: "kill", MatchComm: "xmrig"})
 	var fx recordedEffects
 	evt := TraceEvent{EventName: "execve", Comm: "xmrig", PID: 7}
-	applyUserspacePolicy(&evt, pe, fx.effects())
+	applyUserspacePolicy(&evt, &evt, pe, fx.effects())
 	if len(fx.kills) != 1 || fx.kills[0] != kill.ID || evt.Action != ActionKill {
 		t.Fatalf("kill: signal calls %v, action %d", fx.kills, evt.Action)
 	}
@@ -61,7 +61,7 @@ func TestUserspacePolicySkipsKernelKillAndLowerVerdicts(t *testing.T) {
 	var fx recordedEffects
 	for _, kernel := range []uint32{ActionKill, ActionAlert} {
 		evt := TraceEvent{EventName: "execve", Comm: "xmrig", Action: kernel, PolicyID: 99}
-		if applyUserspacePolicy(&evt, pe, fx.effects()) {
+		if applyUserspacePolicy(&evt, &evt, pe, fx.effects()) {
 			t.Fatalf("kernel action %d overridden by simulate", kernel)
 		}
 		if evt.Action != kernel || evt.PolicyID != 99 {

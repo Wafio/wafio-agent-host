@@ -23,8 +23,13 @@ import (
 //     fired at the process's next traced syscall. Protected processes are
 //     never targeted (trace_protect.go).
 type PolicyEngine struct {
-	mu                sync.RWMutex
-	policies          map[uint32]*EnforcementPolicy
+	mu       sync.RWMutex
+	policies map[uint32]*EnforcementPolicy
+	// fullCoverage names the policies that chose full coverage: only they match the
+	// paths that policyView leaves out. Nothing sets it yet.
+	// shortcut: a set by ID because the shared policy type has no field for the
+	// choice; read that field once it exists.
+	fullCoverage      map[uint32]bool
 	nextID            uint32
 	enforcementLog    []EnforcementLogEntry
 	maxLogEntries     int
@@ -318,6 +323,12 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 // Evaluate checks an event against all userspace policies and returns
 // the highest-priority action to take. Also logs enforcement actions.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
+	return pe.evaluate(evt, &evt)
+}
+
+// evaluate is Evaluate for an event that a policy without full coverage sees as
+// standard (policyView).
+func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 
@@ -330,7 +341,11 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			continue
 		}
 
-		if !pe.matchPolicy(p, evt) {
+		seen := standard
+		if pe.fullCoverage[p.ID] {
+			seen = &evt
+		}
+		if !pe.matchPolicy(p, *seen) {
 			continue
 		}
 		pAction := ParseActionName(p.Action)

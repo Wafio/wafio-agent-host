@@ -406,7 +406,7 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 		if sym, ok := kprobeSyms[probe.name]; ok {
 			if kl, ok := tm.attachKprobeTwin(coll, probe, sym, droppedReason); ok {
 				tm.links = append(tm.links, kl)
-				tm.linkNames = append(tm.linkNames, probe.name)
+				tm.linkNames = append(tm.linkNames, probe.label())
 				tm.kprobeNames = append(tm.kprobeNames, probe.name)
 				continue
 			}
@@ -417,13 +417,7 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 			continue
 		}
 
-		var tp link.Link
-		var err error
-		if probe.raw {
-			tp, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: prog})
-		} else {
-			tp, err = link.Tracepoint(probe.group, probe.name, prog, nil)
-		}
+		tp, err := attachProbe(probe, prog)
 		if err != nil {
 			if probe.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
 				// A legacy syscall this architecture/kernel does not have
@@ -433,12 +427,12 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 				tm.log.Printf("tracepoint %s/%s absent on this kernel, skipping", probe.group, probe.name)
 				continue
 			}
-			tm.probeFailures[probe.name] = err.Error()
+			tm.probeFailures[probe.label()] = err.Error()
 			tm.log.Printf("attach %s/%s failed: %v, skipping", probe.group, probe.name, err)
 			continue
 		}
 		tm.links = append(tm.links, tp)
-		tm.linkNames = append(tm.linkNames, probe.name)
+		tm.linkNames = append(tm.linkNames, probe.label())
 	}
 
 	if len(tm.links) == 0 {
@@ -627,15 +621,30 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		// identity-verified pidfd SIGKILL, else a deferred kernel request; the
 		// outcome lands in the enforcement log. Simulate never delivers a
 		// signal: it's a dry run (trace_userspace_action.go).
-		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
-		// Kill chains of the control plane's correlation rules.
-		tm.correlate(&evt)
+		tm.applyStored(record.RawSample, &evt, usEffects)
 
 		// Recent and per-category rings, and the at-most-once push queue
 		// (overflow and send failure can lose data) unless the stream's
 		// filter holds the event back.
 		tm.events.record(evt, traceEventCategory(evt.EventType))
 	}
+}
+
+// applyStored runs the userspace policies and the kill chains of the control plane's
+// correlation rules on what they see of an event (policyView), and puts the outcome
+// on evt.
+func (tm *TraceManager) applyStored(sample []byte, evt *TraceEvent, fx userspaceActionEffects) {
+	view := policyView(sample, evt)
+	applyUserspacePolicy(evt, view, tm.policyEngine, fx)
+	copyOutcome(view, evt)
+	tm.correlate(view)
+	copyOutcome(evt, view)
+}
+
+// copyOutcome puts what was done about the event from on to.
+func copyOutcome(to, from *TraceEvent) {
+	to.Action, to.ActionName, to.PolicyID = from.Action, from.ActionName, from.PolicyID
+	to.SignalOutcome, to.SignalError = from.SignalOutcome, from.SignalError
 }
 
 // RecordEvent stores evt as a trace ring reader does: in the query rings and,
@@ -876,7 +885,7 @@ func (tm *TraceManager) noteMissingProgram(probe traceProbe, droppedReason map[s
 	if !rejected {
 		reason = "program missing from BPF object"
 	}
-	tm.probeFailures[probe.name] = reason
+	tm.probeFailures[probe.label()] = reason
 	tm.log.Printf("trace program %q not available (%s), skipping", probe.funcName, reason)
 }
 

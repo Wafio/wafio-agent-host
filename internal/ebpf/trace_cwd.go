@@ -35,8 +35,8 @@ func isFileEventType(t uint32) bool {
 
 // fileEventDirfd returns the directory fd a relative Filename is relative
 // to, for the hooks that record it (openat, unlinkat and fchmodat keep it in
-// detail). fchownat does not record its: known is false. Rename events
-// record both of theirs only with traceEvtDirfds (renameDirfds).
+// detail). A chown event has its in aux, and a rename event both of its own,
+// only with traceEvtDirfds (renameDirfds).
 func fileEventDirfd(eventType, detail uint32) (dirfd uint32, known bool) {
 	switch eventType {
 	case TraceOpen, TraceUnlink, TraceChmod:
@@ -113,7 +113,8 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 }
 
 // resolveRelativeFileEvent rewrites relative paths on file syscalls against
-// the process CWD read from /proc/<pid>/cwd at event time. The
+// the directory the kernel recorded during the syscall (joinRecordedDir) or,
+// without one, the process CWD read from /proc/<pid>/cwd at event time. The
 // kernel only sees the raw relative string (openat(AT_FDCWD, "shadow")), so
 // rules like starts_with "/etc/" never matched; resolving here restores
 // absolute context before rule evaluation. When the process already exited
@@ -129,12 +130,16 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	if !isFileEventType(r.EventType) {
 		return
 	}
+	joinRecordedDir(r, te)
 	relFn := te.Filename != "" && !filepath.IsAbs(te.Filename)
 	relArgs := r.EventType == TraceRename && te.Args != "" && !filepath.IsAbs(te.Args)
 	fnDirfd, fnKnown := fileEventDirfd(r.EventType, r.Detail)
 	oldDirfd, newDirfd, renameKnown := renameDirfds(r)
 	if renameKnown {
 		fnDirfd, fnKnown = oldDirfd, true
+	}
+	if r.EventType == TraceChown && r.ProcFlags&traceEvtDirfds != 0 {
+		fnDirfd, fnKnown = r.Aux, true
 	}
 	if relFn && fnKnown && fnDirfd != atFDCWDDetail {
 		relFn = false

@@ -21,7 +21,7 @@ typedef int32_t __s32; typedef int64_t __s64;
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_ctl") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
-struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux; };
+struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail; };
 
 /* Maps: identity tokens dispatched by address. */
 static int trace_config_map, trace_priority_rules, trace_stats, trace_priority_stats, trace_priority_ctl, trace_priority_names, trace_shed_stats, trace_keep_names;
@@ -112,7 +112,12 @@ static __u64 bpf_ringbuf_query(void *ringp, __u64 flags) {
   struct ring *r = ringp;
   return flags == BPF_RB_RING_SIZE ? (__u64)r->cap * 100 : (__u64)r->n * 100;
 }
+/* The kernel walks and long-path reads run in the lab only. */
+static int dir_calls, tail_calls;
+static int trace_record_dir(__u32 dirfd, __u32 first) { (void)dirfd; (void)first; dir_calls++; return 0; }
+static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
 ` + bpfSourceHelper(t, "wafio_trace.c", "trace_prio_stat") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_read_path") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_prio_ctl") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_is_kill_candidate") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_name_hash_byte") +
@@ -155,6 +160,7 @@ static __u64 name_hash(const char *name) {
 static void reset(void) {
   memset(stats, 0, sizeof stats); memset(prio, 0, sizeof prio); memset(shed, 0, sizeof shed);
   memset(open_stats, 0, sizeof open_stats); memset(pending, 0, sizeof pending);
+  dir_calls = tail_calls = 0;
   page_mapped = 1; enforce_calls = 0; kernel_kill_min = 0;
   trace_events.n = 0; trace_priority_events.n = 0;
 }
@@ -487,5 +493,31 @@ int main(void) { printf("%u\n", (unsigned)TRACE_NOISE_TYPES); return 0; }
 	}
 	if got := strings.TrimSpace(out); got != strconv.FormatUint(want, 10) {
 		t.Fatalf("TRACE_NOISE_TYPES = %s, want %d (file/network-only types)", got, want)
+	}
+}
+
+// An open whose path is longer than the event holds is a kill candidate: the name
+// that would select it is not in the copy.
+func TestTraceCutPathRoute(t *testing.T) {
+	out := tracePriorityHarness(t, `
+int main(void) {
+  cfg0.enabled = 1; cfg0.event_mask_lo = 0xffffffffu; cfg0.min_severity = SEV_INFO;
+  ctl0.attached = 1; ctl0.open_names = 1;
+  static char path[400];
+  memset(path, 'a', 399); path[0] = '/';
+  reset(); page_mapped = 1;
+  struct wafio_event o = { TRACE_EVENT_OPEN, SEV_INFO, TRACE_ACTION_MONITOR, 0, "" };
+  trace_open_enter(&o, path, 0);
+  EXPECT(trace_priority_events.n == 1 && (trace_priority_events.flags[0] & TRACE_EVT_PATH_CUT) && tail_calls == 1, "cut path not marked and routed");
+  reset();
+  struct wafio_event s = { TRACE_EVENT_OPEN, SEV_INFO, TRACE_ACTION_MONITOR, 0, "" };
+  trace_open_enter(&s, "sub/file", 0);
+  EXPECT(trace_events.n == 1 && !(trace_events.flags[0] & TRACE_EVT_PATH_CUT) && dir_calls == 1, "relative path did not record its directory");
+  printf("ok\n");
+  return failures != 0;
+}
+`)
+	if !strings.Contains(out, "ok") {
+		t.Fatal(out)
 	}
 }

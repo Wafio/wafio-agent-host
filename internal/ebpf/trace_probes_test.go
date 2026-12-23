@@ -30,8 +30,12 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 	if len(inSource) < 30 {
 		t.Fatalf("parsed only %d tracepoint programs from wafio_trace.c", len(inSource))
 	}
-	seen := map[string]bool{}
+	seen, labels := map[string]bool{}, map[string]bool{}
 	for _, p := range traceProbes {
+		if labels[p.label()] {
+			t.Errorf("two probes are %s in the status", p.label())
+		}
+		labels[p.label()] = true
 		want := p.group + "/" + p.name
 		if p.raw {
 			want = "raw/" + p.name

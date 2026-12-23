@@ -33,11 +33,19 @@ struct {
     __uint(max_entries, 1 << 24);
 } trace_events SEC(".maps");
 
+/* An event, then the user strings of it that were unreadable at entry (0: none):
+ * the value of trace_scratch and of trace_late_pending. */
+struct trace_held {
+    struct wafio_event evt;
+    __u64 path; /* of filename */
+    __u64 args; /* of args */
+};
+
 /* Event preparation must not depend on userspace export capacity. */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __type(key, __u32);
-    __type(value, struct wafio_event);
+    __type(value, struct trace_held);
     __uint(max_entries, 1);
 } trace_scratch SEC(".maps");
 
@@ -540,6 +548,16 @@ struct {
     __uint(max_entries, TRACE_OPEN_STATS);
 } trace_open_stats SEC(".maps");
 
+/* Exec, unlink, rename, chmod and chown events whose path was unreadable at
+ * entry, until the exit probe reads it again (trace_late_hold): key = pid_tgid.
+ * Apart from trace_open_pending, which blocked opens can fill. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key,   __u64);
+    __type(value, struct trace_held);
+    __uint(max_entries, 256);
+} trace_late_pending SEC(".maps");
+
 /* Plain loads and stores only. __sync_val_compare_and_swap and
  * __sync_lock_test_and_set compile to BPF cmpxchg/xchg at every -mcpu, which
  * the verifier accepts only from Linux 5.12; inlined into every program, they
@@ -793,6 +811,8 @@ static __always_inline int trace_open_name_candidate(const struct wafio_event *e
     struct trace_priority_ctl *ctl = trace_prio_ctl();
     if (!ctl || !ctl->attached || !ctl->open_names)
         return 0;
+    if (evt->proc_flags & TRACE_EVT_PATH_CUT)
+        return 1; /* the names below end where the copy does */
     int modifies = (evt->flags & 3) || (evt->flags & 01000);
     __u64 h = TRACE_FNV64_OFFSET;
     int nonempty = 0;
@@ -822,6 +842,7 @@ static __always_inline int trace_open_name_candidate(const struct wafio_event *e
  *  - an absolute path that filepath.Clean changes ("//", "/./", "/../", a
  *    trailing "/", "/." or "/.."): the agent cleans it and re-derives the
  *    severity (/etc//shadow, /tmp/../etc/sudoers.d/x);
+ *  - a path that could not be read, or whose end did not fit;
  *  - a component in trace_keep_names (agent-written: credential, auth and
  *    persistence names, the filename terms of Kill/Alert/Simulate policies):
  *    any entry keeps a write that has it as any component, TRACE_KEEP_NAME
@@ -835,6 +856,8 @@ static __always_inline int trace_open_keep(const struct wafio_event *evt)
 {
     if (evt->filename[0] != '/' && ((evt->flags & 3) || (evt->flags & 01000)))
         return 1;
+    if (!evt->filename[0] || (evt->proc_flags & TRACE_EVT_PATH_CUT))
+        return 1; /* the path, or the end of it, is not known here */
     __u64 h = TRACE_FNV64_OFFSET;
 #pragma clang loop unroll(disable)
     for (__u32 i = 0; i < TRACE_FILENAME_LEN; i++) {
@@ -968,6 +991,249 @@ static __always_inline void submit_event_routed(struct wafio_event *evt, int ope
 static __always_inline void submit_event(struct wafio_event *evt)
 {
     submit_event_routed(evt, 0);
+}
+
+/* The open file behind a descriptor of this process, or 0. */
+static __always_inline struct file *trace_fd_file(__u32 fd)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
+    struct file **fds = BPF_CORE_READ(fdt, fd), *file = 0;
+    if (fd < BPF_CORE_READ(fdt, max_fds))
+        bpf_probe_read_kernel(&file, sizeof(file), &fds[fd]);
+    return file;
+}
+
+/* read_argv_into copies argv[1..] into evt->args as NUL-separated strings
+ * (long arguments must survive: the old scheme truncated every
+ * argument at 31 bytes).
+ *
+ * Verifier safety: fixed compile-time slot offsets via X-macro expansion:
+ * every probe_write touches evt->args + <literal>, which the verifier bounds
+ * statically. 8 slots × 128 bytes (127 usable per argument). Zero padding
+ * between slots is invisible to the userspace NUL-split join.
+ *
+ * A NULL pointer ends the list. What follows it is other memory of the
+ * process, its environment on a fresh stack, and must not be reported. An exec
+ * with an empty list has that NULL in argv[0]. A pointer or string that cannot
+ * be read marks the event TRACE_EVT_ARGS_UNREADABLE. */
+#define READ_ARG_SLOT(N)                                                       \
+	do {                                                                   \
+		arg = NULL;                                                    \
+		if (bpf_probe_read_user(&arg, sizeof(arg), &argv[N]))          \
+			goto unreadable;                                       \
+		if (!arg)                                                      \
+			return;                                                \
+		if (bpf_probe_read_user_str(                                   \
+			evt->args + ((N) - 1) * TRACE_ARG_CHUNK,               \
+			TRACE_ARG_CHUNK, arg) < 0)                             \
+			evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;          \
+	} while (0)
+
+static __always_inline void
+read_argv_into(struct wafio_event *evt, const char * const *argv)
+{
+	const char *arg = NULL;
+
+	if (bpf_probe_read_user(&arg, sizeof(arg), &argv[0]))
+		goto unreadable;
+	if (!arg)
+		return;
+	READ_ARG_SLOT(1); READ_ARG_SLOT(2); READ_ARG_SLOT(3); READ_ARG_SLOT(4);
+	READ_ARG_SLOT(5); READ_ARG_SLOT(6); READ_ARG_SLOT(7); READ_ARG_SLOT(8);
+	return;
+unreadable:
+	evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
+}
+
+/* ── Paths ──────────────────────────────────────────────────────────────────
+ * trace_path_tail and trace_record_dir are functions of their own: the verifier
+ * walks their loops once per program, not once per state of the caller. */
+
+/* The end of a path that fills filename, into struct trace_path_tail of the scratch
+ * event; its len stays 0 when the path cannot be read to its end. */
+__noinline int trace_path_tail(__u64 path)
+{
+    __u32 zero = 0, off = 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (!held)
+        return 0;
+    struct trace_path_tail *t = (struct trace_path_tail *)(held->evt.args + TRACE_TAIL_OFF);
+    t->len = 0;
+#pragma clang loop unroll(full)
+    for (int i = 0; i <= 4096 / (TRACE_FILENAME_LEN - 1); i++) { /* PATH_MAX */
+        long n = bpf_probe_read_user_str(t->tail, sizeof(t->tail), (const char *)(path + off));
+        if (n <= 0)
+            return 0;
+        if (n < TRACE_FILENAME_LEN) {
+            __u32 len = off + (__u32)n - 1;
+            if (len > TRACE_FILENAME_LEN - 1)
+                bpf_probe_read_user_str(t->tail, sizeof(t->tail),
+                                        (const char *)(path + len - (TRACE_FILENAME_LEN - 1)));
+            t->len = len;
+            return 0;
+        }
+        off += TRACE_FILENAME_LEN - 1;
+    }
+    return 0;
+}
+
+/* The path of a directory fd (TRACE_AT_FDCWD: the working directory), name by name from the leaf up, into the args slots of the scratch
+ * event from first on. Marks the event TRACE_EVT_DIR when it all fits; if not,
+ * or when the file is deleted, the agent asks /proc as before. */
+__noinline int trace_record_dir(__u32 dirfd, __u32 first)
+{
+    __u32 zero = 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (!held)
+        return 0;
+    struct path at = {};
+    if (dirfd == TRACE_AT_FDCWD) {
+        struct task_struct *task = (void *)bpf_get_current_task();
+        BPF_CORE_READ_INTO(&at, task, fs, pwd);
+    } else {
+        struct file *file = trace_fd_file(dirfd);
+        BPF_CORE_READ_INTO(&at, file, f_path);
+    }
+    struct dentry *d = at.dentry;
+    if (!d || !at.mnt || (BPF_CORE_READ(d, d_parent) != d && !BPF_CORE_READ(d, d_hash.pprev)))
+        return 0;
+    struct mount *mnt = (struct mount *)((char *)at.mnt - bpf_core_field_offset(struct mount, mnt));
+#pragma clang loop unroll(full)
+    for (__u32 i = 0; i < TRACE_DIR_SLOTS; i++) {
+        if (i < first)
+            continue;
+        char *slot = held->evt.args + i * TRACE_DIR_NAME;
+        if (d == BPF_CORE_READ(mnt, mnt.mnt_root)) {
+            struct mount *parent = BPF_CORE_READ(mnt, mnt_parent);
+            *slot = 0;
+            if (parent == mnt) {
+                held->evt.proc_flags |= TRACE_EVT_DIR;
+                return 1;
+            }
+            d = BPF_CORE_READ(mnt, mnt_mountpoint);
+            mnt = parent;
+            continue;
+        }
+        struct dentry *up = BPF_CORE_READ(d, d_parent);
+        long n = bpf_probe_read_kernel_str(slot, TRACE_DIR_NAME, BPF_CORE_READ(d, d_name.name));
+        if (up == d || n <= 1 || n >= TRACE_DIR_NAME)
+            return 0; /* a pipe or a socket has no directory */
+        d = up;
+    }
+    return 0;
+}
+
+/* The path argument of an event: into filename, with the directory a relative
+ * one starts from and the end of one that does not fit. */
+static __always_inline void
+trace_read_path(struct wafio_event *evt, __u32 dirfd, const char *fn)
+{
+    long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    if (n <= 0)
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+    else if (n >= TRACE_FILENAME_LEN) {
+        evt->proc_flags |= TRACE_EVT_PATH_CUT;
+        trace_path_tail((__u64)fn);
+    } else if (n > 1 && evt->filename[0] != '/')
+        trace_record_dir(dirfd, 0);
+}
+
+/* The path of an exec, after its arguments: the end of a long one takes the last
+ * three of them. A relative one gets no directory, args holds the arguments. */
+static __always_inline void trace_read_exec_path(struct wafio_event *evt, const char *fn)
+{
+    long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    if (n <= 0)
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+    else if (n >= TRACE_FILENAME_LEN) {
+        evt->proc_flags |= TRACE_EVT_PATH_CUT;
+        trace_path_tail((__u64)fn);
+    }
+}
+
+/* A name that is no path of a file event: a device, a mount point, a memfd. */
+static __always_inline void trace_read_name(struct wafio_event *evt, const char *str)
+{
+    long n = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), str);
+    if (n <= 0)
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+    else if (n >= TRACE_FILENAME_LEN)
+        evt->proc_flags |= TRACE_EVT_PATH_CUT;
+}
+
+/* A second user string, into args. */
+static __always_inline void trace_read_args(struct wafio_event *evt, const char *str)
+{
+    if (bpf_probe_read_user_str(evt->args, sizeof(evt->args), str) <= 0)
+        evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
+}
+
+/* Hold an event whose path was unreadable at entry for the exit probe of its
+ * call. 0: the agent did not arm it or the map is full, and the event leaves now,
+ * marked.
+ * shortcut: an x32 call through a kprobe twin has no exit probe, its event leaves
+ * when the thread exits; tell the twins' x32 calls apart if that matters. */
+static __always_inline int trace_late_hold(struct wafio_event *evt, const void *path, const void *args)
+{
+    __u32 zero = 0;
+    struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
+    if (!ctl || !ctl->late)
+        return 0;
+    struct trace_held *held = (struct trace_held *)evt;
+    held->path = (__u64)path;
+    held->args = (__u64)args;
+    __u64 key = bpf_get_current_pid_tgid();
+    return !bpf_map_update_elem(&trace_late_pending, &key, held, BPF_NOEXIST);
+}
+
+/* sys_exit of a call whose events may be held: the syscall mapped the pages, so
+ * the strings read now. The end of a cut path stays unknown. */
+static __always_inline int trace_late_exit(__u32 type)
+{
+    __u64 key = bpf_get_current_pid_tgid();
+    struct trace_held *held = bpf_map_lookup_elem(&trace_late_pending, &key);
+    if (!held)
+        return 0;
+    if (held->evt.event_type == type) {
+        if (held->path &&
+            bpf_probe_read_user_str(held->evt.filename, sizeof(held->evt.filename),
+                                    (const char *)held->path) >= TRACE_FILENAME_LEN)
+            held->evt.proc_flags |= TRACE_EVT_PATH_CUT;
+        if (held->args && (type == TRACE_EVENT_EXECVE || type == TRACE_EVENT_EXECVEAT))
+            read_argv_into(&held->evt, (const char * const *)held->args);
+        else if (held->args)
+            bpf_probe_read_user_str(held->evt.args, sizeof(held->evt.args), (const char *)held->args);
+    }
+    submit_event(&held->evt);
+    bpf_map_delete_elem(&trace_late_pending, &key);
+    return 0;
+}
+
+/* sched_process_exit of a thread that died inside the call. */
+static __always_inline void trace_late_flush(void)
+{
+    __u64 key = bpf_get_current_pid_tgid();
+    struct trace_held *held = bpf_map_lookup_elem(&trace_late_pending, &key);
+    if (!held)
+        return;
+    submit_event(&held->evt);
+    bpf_map_delete_elem(&trace_late_pending, &key);
+}
+
+/* The last step of a path event: enforced now, exported now or, when its path was
+ * unreadable and nothing killed for it, by the exit probe. */
+static __always_inline int
+trace_path_submit(struct wafio_event *evt, const void *path, const void *args)
+{
+    enforce_check(evt);
+    int late = evt->proc_flags & (TRACE_EVT_PATH_LATE | TRACE_EVT_ARGS_UNREADABLE);
+    if (late && evt->action != TRACE_ACTION_KILL &&
+        trace_late_hold(evt, (late & TRACE_EVT_PATH_LATE) ? path : 0,
+                        (late & TRACE_EVT_ARGS_UNREADABLE) ? args : 0))
+        return 0;
+    submit_event(evt);
+    return 0;
 }
 
 /* ── Open results ───────────────────────────────────────────────────────────
@@ -1136,11 +1402,9 @@ static __always_inline void
 trace_open_enter(struct wafio_event *evt, const char *fn, __u32 kind)
 {
     bump_stat(TRACE_EVENT_OPEN);
-    if (bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn) <= 0) {
-        evt->proc_flags |= TRACE_EVT_PATH_LATE;
-        if (trace_open_hold_path(evt, fn, kind))
-            return;
-    }
+    trace_read_path(evt, evt->detail, fn);
+    if ((evt->proc_flags & TRACE_EVT_PATH_LATE) && trace_open_hold_path(evt, fn, kind))
+        return;
     trace_open_severity(evt);
     enforce_check(evt);
     trace_open_submit(evt, kind); /* routed here, exported with the result */
@@ -1153,7 +1417,8 @@ trace_open_enter(struct wafio_event *evt, const char *fn, __u32 kind)
  * address was bad for the syscall too) leaves empty, still marked. */
 static __always_inline int trace_open_late_path(struct wafio_event *pend, const char *fn)
 {
-    bpf_probe_read_user_str(pend->filename, sizeof(pend->filename), fn);
+    if (bpf_probe_read_user_str(pend->filename, sizeof(pend->filename), fn) >= TRACE_FILENAME_LEN)
+        pend->proc_flags |= TRACE_EVT_PATH_CUT;
     trace_open_severity(pend);
     enforce_check(pend);
     return trace_route(pend, 1);
@@ -1272,41 +1537,6 @@ static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32
  *  PROCESS HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* read_argv_into copies argv[1..] into evt->args as NUL-separated strings
- * (long arguments must survive: the old scheme truncated every
- * argument at 31 bytes).
- *
- * Verifier safety: fixed compile-time slot offsets via X-macro expansion:
- * every probe_write touches evt->args + <literal>, which the verifier bounds
- * statically. 8 slots × 128 bytes (127 usable per argument). Zero padding
- * between slots is invisible to the userspace NUL-split join.
- *
- * A NULL pointer ends the list. What follows it is other memory of the
- * process, its environment on a fresh stack, and must not be reported. An exec
- * with an empty list has that NULL in argv[0]. */
-#define READ_ARG_SLOT(N)                                                       \
-	do {                                                                   \
-		arg = NULL;                                                    \
-		bpf_probe_read_user(&arg, sizeof(arg), &argv[N]);              \
-		if (!arg)                                                      \
-			return;                                                \
-		bpf_probe_read_user_str(                                       \
-			evt->args + ((N) - 1) * TRACE_ARG_CHUNK,               \
-			TRACE_ARG_CHUNK, arg);                                 \
-	} while (0)
-
-static __always_inline void
-read_argv_into(struct wafio_event *evt, const char * const *argv)
-{
-	const char *arg = NULL;
-
-	bpf_probe_read_user(&arg, sizeof(arg), &argv[0]);
-	if (!arg)
-		return;
-	READ_ARG_SLOT(1); READ_ARG_SLOT(2); READ_ARG_SLOT(3); READ_ARG_SLOT(4);
-	READ_ARG_SLOT(5); READ_ARG_SLOT(6); READ_ARG_SLOT(7); READ_ARG_SLOT(8);
-}
-
 /* ── execve(): command execution ─────────────────────────────────────────── */
 static __always_inline int sys_enter_execve_args(const __u64 *a)
 {
@@ -1318,22 +1548,20 @@ static __always_inline int sys_enter_execve_args(const __u64 *a)
 
     /* args[0] = const char *filename */
     const char *fn = (const char *)a[0];
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
 
     /* Read argv[1..TRACE_MAX_ARGS-1] into evt->args as NUL-separated strings
      * (see read_argv_into for the extraction and verifier-safety notes). */
     const char * const *argv = (const char * const *)a[1];
     if (argv)
         read_argv_into(evt, argv);
+    trace_read_exec_path(evt, fn);
 
     /* Bump severity for suspicious executables */
     if (evt->uid == 0)
         evt->severity = SEV_LOW; /* root exec is noteworthy */
 
     bump_stat(TRACE_EVENT_EXECVE);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, fn, argv);
 }
 
 SEC("tracepoint/syscalls/sys_enter_execve")
@@ -1365,17 +1593,15 @@ static __always_inline int sys_enter_execveat_args(const __u64 *a)
     evt->flags  = (__u32)a[4]; /* AT_ flags */
     evt->detail = (__u32)a[0]; /* dirfd */
     const char *fn = (const char *)a[1];
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
 
     /* Capture argv[1..] the same way as execve (see read_argv_into). */
     const char * const *argv = (const char * const *)a[2];
     if (argv)
         read_argv_into(evt, argv);
+    trace_read_exec_path(evt, fn);
 
     bump_stat(TRACE_EVENT_EXECVEAT);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, fn, argv);
 }
 
 SEC("tracepoint/syscalls/sys_enter_execveat")
@@ -1424,8 +1650,9 @@ int trace_sched_process_fork(struct bpf_raw_tracepoint_args *ctx)
 SEC("tracepoint/sched/sched_process_exit")
 int trace_sched_process_exit(struct sched_process_exit_ctx *ctx)
 {
-    /* Before the exit event: the open it waited for happened first. */
+    /* Before the exit event: the calls these waited for happened first. */
     trace_open_flush();
+    trace_late_flush();
     if (should_trace(TRACE_EVENT_EXIT, SEV_INFO)) {
         struct wafio_event *evt = new_event(TRACE_EVENT_EXIT, SEV_INFO);
         if (evt) {
@@ -1441,6 +1668,44 @@ int trace_sched_process_exit(struct sched_process_exit_ctx *ctx)
     }
     /* After the event, so it still carries the process's identity flag. */
     protect_on_exit();
+    return 0;
+}
+
+/* ── sched_process_exec: the strings of a held exec ──────────────────────── */
+/* bprm->filename is the kernel's copy of the path, and the arguments lie one
+ * after the other on the stack the kernel built. A program of its own keeps the
+ * protected-set maintenance below small. */
+SEC("raw_tracepoint/sched_process_exec")
+int trace_exec_late(struct bpf_raw_tracepoint_args *ctx)
+{
+    /* The exec of a thread took over the leader's id: args[1] is its own. */
+    __u64 key = (bpf_get_current_pid_tgid() >> 32 << 32) | (__u32)ctx->args[1];
+    struct trace_held *held = bpf_map_lookup_elem(&trace_late_pending, &key);
+    if (!held)
+        return 0;
+    if (held->path) {
+        struct linux_binprm *bprm = (void *)ctx->args[2];
+        if (bpf_probe_read_kernel_str(held->evt.filename, sizeof(held->evt.filename),
+                                      BPF_CORE_READ(bprm, filename)) >= TRACE_FILENAME_LEN)
+            held->evt.proc_flags |= TRACE_EVT_PATH_CUT;
+    }
+    __u32 zero = 0;
+    struct trace_held *scratch = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (held->args && scratch) {
+        struct task_struct *task = (void *)bpf_get_current_task();
+        __u64 at = BPF_CORE_READ(task, mm, arg_start), end = BPF_CORE_READ(task, mm, arg_end);
+        long n = bpf_probe_read_user_str(scratch->evt.args, sizeof(scratch->evt.args), (void *)at);
+        if (n > 0 && at + n <= end) { /* past argv[0] */
+            __u64 len = end - (at + n);
+            if (len > sizeof(held->evt.args))
+                len = sizeof(held->evt.args);
+            __builtin_memset(held->evt.args, 0, sizeof(held->evt.args));
+            if (!bpf_probe_read_user(held->evt.args, len, (void *)(at + n)))
+                held->evt.proc_flags &= ~TRACE_EVT_ARGS_UNREADABLE;
+        }
+    }
+    submit_event(&held->evt);
+    bpf_map_delete_elem(&trace_late_pending, &key);
     return 0;
 }
 
@@ -1547,9 +1812,6 @@ int trace_sys_enter_prctl(struct syscall_enter_ctx *ctx)
  *  FILE SYSTEM HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* AT_FDCWD as the u32 detail field, for the syscalls without a dirfd
- * (open, creat, unlink, chmod): their relative paths are CWD-relative. */
-#define TRACE_AT_FDCWD ((__u32)-100)
 /* creat(path, mode) == open(path, O_CREAT | O_WRONLY | O_TRUNC, mode). */
 #define TRACE_CREAT_FLAGS 01101
 /* O_RDWR: what an openat2 with an unreadable open_how is taken to request. */
@@ -1718,12 +1980,72 @@ trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
     evt->detail = dirfd;
     evt->flags  = flags;
 
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    trace_read_path(evt, dirfd, fn);
 
     bump_stat(TRACE_EVENT_UNLINK);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, fn, 0);
+}
+
+/* The exit side of the path calls: a path the entry probe could not read
+ * (trace_late_exit). */
+SEC("tracepoint/syscalls/sys_exit_execveat")
+int trace_sys_exit_execveat(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_EXECVEAT);
+}
+
+SEC("tracepoint/syscalls/sys_exit_unlinkat")
+int trace_sys_exit_unlinkat(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_UNLINK);
+}
+
+SEC("tracepoint/syscalls/sys_exit_unlink")
+int trace_sys_exit_unlink(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_UNLINK);
+}
+
+SEC("tracepoint/syscalls/sys_exit_renameat2")
+int trace_sys_exit_renameat2(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_RENAME);
+}
+
+SEC("tracepoint/syscalls/sys_exit_renameat")
+int trace_sys_exit_renameat(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_RENAME);
+}
+
+SEC("tracepoint/syscalls/sys_exit_rename")
+int trace_sys_exit_rename(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_RENAME);
+}
+
+SEC("tracepoint/syscalls/sys_exit_fchmodat")
+int trace_sys_exit_fchmodat(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHMOD);
+}
+
+SEC("tracepoint/syscalls/sys_exit_fchmodat2")
+int trace_sys_exit_fchmodat2(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHMOD);
+}
+
+SEC("tracepoint/syscalls/sys_exit_chmod")
+int trace_sys_exit_chmod(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHMOD);
+}
+
+SEC("tracepoint/syscalls/sys_exit_fchownat")
+int trace_sys_exit_fchownat(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHOWN);
 }
 
 static __always_inline int sys_enter_unlinkat_args(const __u64 *a)
@@ -1770,6 +2092,31 @@ int trace_ksys_unlink(struct pt_regs *ctx)
 }
 #endif
 
+/* The two paths of a rename event. args holds the new one and shares its space
+ * with the directory of the new dirfd, or with the end of a long old path. The
+ * directory serves the old path too when both dirfds are the same. */
+static __always_inline void
+trace_read_rename(struct wafio_event *evt, const char *old_name, const char *new_name)
+{
+    long new_len = bpf_probe_read_user_str(evt->args, sizeof(evt->args), new_name);
+    long old_len = bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), old_name);
+    if (new_len <= 0)
+        evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
+    if (new_len >= TRACE_ARGS_LEN || (new_len > TRACE_TAIL_OFF && old_len >= TRACE_FILENAME_LEN))
+        evt->proc_flags |= TRACE_EVT_ARGS_CUT;
+    if (old_len <= 0) {
+        evt->proc_flags |= TRACE_EVT_PATH_LATE;
+    } else if (old_len >= TRACE_FILENAME_LEN) {
+        evt->proc_flags |= TRACE_EVT_PATH_CUT;
+        evt->args[TRACE_TAIL_OFF - 1] = 0;
+        trace_path_tail((__u64)old_name);
+        return;
+    }
+    if (new_len > 1 && new_len <= TRACE_DIR_RENAME * TRACE_DIR_NAME &&
+        (evt->args[0] != '/' || (evt->filename[0] != '/' && evt->detail == evt->aux)))
+        trace_record_dir(evt->aux, TRACE_DIR_RENAME);
+}
+
 /* ── rename event: renameat2() and rename()/renameat() ───────────────────── */
 /* Both directory fds are recorded: detail = old dirfd, aux =
  * new dirfd, marked TRACE_EVT_DIRFDS; the agent resolves each relative path
@@ -1789,13 +2136,10 @@ trace_rename_paths(__u32 old_dirfd, const char *old_name, __u32 new_dirfd,
     evt->aux = new_dirfd;
     evt->proc_flags |= TRACE_EVT_DIRFDS;
 
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), old_name);
-    bpf_probe_read_user_str(evt->args, sizeof(evt->args), new_name);
+    trace_read_rename(evt, old_name, new_name);
 
     bump_stat(TRACE_EVENT_RENAME);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, old_name, new_name);
 }
 
 static __always_inline int sys_enter_renameat2_args(const __u64 *a)
@@ -1880,16 +2224,14 @@ trace_chmod_path(__u32 dirfd, const char *fn, __u32 mode)
     evt->detail = dirfd;
     evt->flags  = mode; /* mode bits */
 
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    trace_read_path(evt, dirfd, fn);
 
     /* SUID/SGID bit → high severity */
     if (evt->flags & 06000)
         evt->severity = SEV_HIGH;
 
     bump_stat(TRACE_EVENT_CHMOD);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, fn, 0);
 }
 
 static __always_inline int sys_enter_fchmodat_args(const __u64 *a)
@@ -1971,18 +2313,18 @@ static __always_inline int sys_enter_fchownat_args(const __u64 *a)
     /* args[0]=dfd, args[1]=filename, args[2]=uid, args[3]=gid, args[4]=flags */
     evt->detail = (__u32)a[2]; /* target uid */
     evt->flags  = (__u32)a[3]; /* target gid */
+    evt->aux    = (__u32)a[0];
+    evt->proc_flags |= TRACE_EVT_DIRFDS;
 
     const char *fn = (const char *)a[1];
-    bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), fn);
+    trace_read_path(evt, evt->aux, fn);
 
     /* Changing ownership to root → high */
     if (evt->detail == 0)
         evt->severity = SEV_HIGH;
 
     bump_stat(TRACE_EVENT_CHOWN);
-    enforce_check(evt);
-    submit_event(evt);
-    return 0;
+    return trace_path_submit(evt, fn, 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_fchownat")
@@ -2005,6 +2347,30 @@ int trace_ksys_fchownat(struct pt_regs *ctx)
  *  NETWORK HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* The socket address at sa, into the event. An address that cannot be read marks
+ * it TRACE_EVT_ARGS_UNREADABLE and leaves the family 0. */
+static __always_inline void trace_read_addr(struct wafio_event *evt, const void *sa)
+{
+    struct trace_sockaddr_in6 a = {};
+    long bad = bpf_probe_read_user(&a.sin6_family, sizeof(a.sin6_family), sa);
+    if (a.sin6_family == 2)
+        bad = bpf_probe_read_user(&a, sizeof(struct trace_sockaddr_in), sa);
+    else if (a.sin6_family == 10)
+        bad = bpf_probe_read_user(&a, TRACE_SOCKADDR_IN6_MIN, sa);
+    if (bad) {
+        evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
+        return;
+    }
+    evt->addr_family = a.sin6_family;
+    if (a.sin6_family == 2 /* AF_INET */) {
+        evt->port = trace_ntohs(a.sin6_port);
+        __builtin_memcpy(evt->addr, &((const struct trace_sockaddr_in *)&a)->sin_addr, 4);
+    } else if (a.sin6_family == 10 /* AF_INET6 */) {
+        evt->port = trace_ntohs(a.sin6_port);
+        __builtin_memcpy(evt->addr, a.sin6_addr, 16);
+    }
+}
+
 /* ── connect(): outbound connection ──────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_connect")
 int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
@@ -2018,34 +2384,15 @@ int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
     if (!sa_ptr || addrlen < 2)
         return 0;
 
-    /* Read address family first */
-    __u16 family = 0;
-    bpf_probe_read_user(&family, sizeof(family), sa_ptr);
-
     struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
     if (!evt) return 0;
 
-    evt->detail      = (__u32)ctx->args[0]; /* fd */
-    evt->addr_family = family;
+    evt->detail = (__u32)ctx->args[0]; /* fd */
+    trace_read_addr(evt, sa_ptr);
 
-    if (family == 2 /* AF_INET */) {
-        struct trace_sockaddr_in sa = {};
-        bpf_probe_read_user(&sa, sizeof(sa), sa_ptr);
-        evt->port = trace_ntohs(sa.sin_port);
-        __builtin_memcpy(evt->addr, &sa.sin_addr, 4);
-
-        /* DNS query → medium severity */
-        if (evt->port == 53)
-            evt->severity = SEV_MEDIUM;
-    } else if (family == 10 /* AF_INET6 */) {
-        struct trace_sockaddr_in6 sa6 = {};
-        bpf_probe_read_user(&sa6, sizeof(sa6), sa_ptr);
-        evt->port = trace_ntohs(sa6.sin6_port);
-        __builtin_memcpy(evt->addr, sa6.sin6_addr, 16);
-
-        if (evt->port == 53)
-            evt->severity = SEV_MEDIUM;
-    }
+    /* DNS query → medium severity */
+    if (evt->port == 53)
+        evt->severity = SEV_MEDIUM;
 
     bump_stat(TRACE_EVENT_CONNECT);
     enforce_check(evt);
@@ -2085,26 +2432,11 @@ int trace_sys_enter_bind(struct syscall_enter_ctx *ctx)
     if (!sa_ptr || addrlen < 2)
         return 0;
 
-    __u16 family = 0;
-    bpf_probe_read_user(&family, sizeof(family), sa_ptr);
-
     struct wafio_event *evt = new_event(TRACE_EVENT_BIND, SEV_LOW);
     if (!evt) return 0;
 
-    evt->detail      = (__u32)ctx->args[0]; /* fd */
-    evt->addr_family = family;
-
-    if (family == 2) {
-        struct trace_sockaddr_in sa = {};
-        bpf_probe_read_user(&sa, sizeof(sa), sa_ptr);
-        evt->port = trace_ntohs(sa.sin_port);
-        __builtin_memcpy(evt->addr, &sa.sin_addr, 4);
-    } else if (family == 10) {
-        struct trace_sockaddr_in6 sa6 = {};
-        bpf_probe_read_user(&sa6, sizeof(sa6), sa_ptr);
-        evt->port = trace_ntohs(sa6.sin6_port);
-        __builtin_memcpy(evt->addr, sa6.sin6_addr, 16);
-    }
+    evt->detail = (__u32)ctx->args[0]; /* fd */
+    trace_read_addr(evt, sa_ptr);
 
     /* Binding to privileged port → medium */
     if (evt->port > 0 && evt->port < 1024)
@@ -2170,40 +2502,25 @@ int trace_sys_enter_listen(struct syscall_enter_ctx *ctx)
 /* ── sendto(): unconnected UDP egress ──────────────────────────────────────
  *  connect()-based coverage is blind to UDP sends that never call connect:
  *  hardcoded-IP C2 beacons and DNS exfiltration both ship via sendto.
- *  args[0]=fd, args[1]=buf, args[2]=len, args[4]=dest sockaddr, args[5]=addrlen
  */
 SEC("tracepoint/syscalls/sys_enter_sendto")
 int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
 {
-    if (!should_trace(TRACE_EVENT_SENDTO, SEV_INFO))
-        return 0;
-
+    /* args[0]=fd, args[1]=buf, args[2]=len, args[4]=dest sockaddr,
+     * args[5]=addrlen. A connected socket names no destination. */
     void *sa_ptr = (void *)ctx->args[4];
     __u32 addrlen = (__u32)ctx->args[5];
     if (!sa_ptr || addrlen < 2)
         return 0;
-
-    __u16 family = 0;
-    bpf_probe_read_user(&family, sizeof(family), sa_ptr);
+    if (!should_trace(TRACE_EVENT_SENDTO, SEV_INFO))
+        return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_SENDTO, SEV_INFO);
     if (!evt) return 0;
 
-    evt->detail      = (__u32)ctx->args[0]; /* fd */
-    evt->flags       = (__u32)ctx->args[2]; /* datagram length (capped) */
-    evt->addr_family = family;
-
-    if (family == 2 /* AF_INET */) {
-        struct trace_sockaddr_in sa = {};
-        bpf_probe_read_user(&sa, sizeof(sa), sa_ptr);
-        evt->port = trace_ntohs(sa.sin_port);
-        __builtin_memcpy(evt->addr, &sa.sin_addr, 4);
-    } else if (family == 10 /* AF_INET6 */) {
-        struct trace_sockaddr_in6 sa6 = {};
-        bpf_probe_read_user(&sa6, sizeof(sa6), sa_ptr);
-        evt->port = trace_ntohs(sa6.sin6_port);
-        __builtin_memcpy(evt->addr, sa6.sin6_addr, 16);
-    }
+    evt->detail = (__u32)ctx->args[0]; /* fd */
+    evt->flags  = (__u32)ctx->args[2]; /* datagram length (capped) */
+    trace_read_addr(evt, sa_ptr);
 
     bump_stat(TRACE_EVENT_SENDTO);
     enforce_check(evt);
@@ -2263,6 +2580,7 @@ int trace_sys_enter_bpf(struct syscall_enter_ctx *ctx)
 SEC("tracepoint/syscalls/sys_exit_execve")
 int trace_sys_exit_execve(struct syscall_exit_ctx *ctx)
 {
+    trace_late_exit(TRACE_EVENT_EXECVE); /* a failed one: no sched_process_exec */
     __u32 sev = (ctx->ret < 0) ? SEV_LOW : SEV_INFO;
     if (!should_trace(TRACE_EVENT_EXEC_EXIT, sev))
         return 0;
@@ -2407,7 +2725,7 @@ static __always_inline int sys_enter_finit_module_args(const __u64 *a)
 
     const char *params = (const char *)a[1];
     if (params)
-        bpf_probe_read_user_str(evt->args, sizeof(evt->args), params);
+        trace_read_args(evt, params);
 
     bump_stat(TRACE_EVENT_MODULE_LOAD);
     enforce_check(evt);
@@ -2444,7 +2762,7 @@ static __always_inline int sys_enter_init_module_args(const __u64 *a)
 
     const char *params = (const char *)a[2];
     if (params)
-        bpf_probe_read_user_str(evt->args, sizeof(evt->args), params);
+        trace_read_args(evt, params);
 
     bump_stat(TRACE_EVENT_INIT_MODULE);
     enforce_check(evt);
@@ -2482,11 +2800,11 @@ static __always_inline int sys_enter_mount_args(const __u64 *a)
 
     const char *dev = (const char *)a[0];
     if (dev)
-        bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), dev);
+        trace_read_name(evt, dev);
 
     const char *dir = (const char *)a[1];
     if (dir)
-        bpf_probe_read_user_str(evt->args, sizeof(evt->args), dir);
+        trace_read_args(evt, dir);
 
     bump_stat(TRACE_EVENT_MOUNT);
     enforce_check(evt);
@@ -2524,7 +2842,7 @@ static __always_inline int sys_enter_umount_args(const __u64 *a)
 
     const char *name = (const char *)a[0];
     if (name)
-        bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), name);
+        trace_read_name(evt, name);
 
     bump_stat(TRACE_EVENT_UMOUNT);
     enforce_check(evt);
@@ -2601,7 +2919,7 @@ static __always_inline int sys_enter_memfd_create_args(const __u64 *a)
 
     const char *name = (const char *)a[0];
     if (name)
-        bpf_probe_read_user_str(evt->filename, sizeof(evt->filename), name);
+        trace_read_name(evt, name);
 
     bump_stat(TRACE_EVENT_MEMFD);
     enforce_check(evt);

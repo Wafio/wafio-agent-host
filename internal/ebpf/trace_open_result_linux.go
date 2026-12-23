@@ -28,12 +28,18 @@ const (
 // traceOpenCtl mirrors struct trace_open_ctl (wafio_trace.h).
 type traceOpenCtl struct {
 	Defer uint32
-	Pad   uint32
+	Late  uint32
 }
 
 // openResultSyscalls are the open syscalls whose entry probe records the open
 // and whose exit probe adds the result.
 var openResultSyscalls = []string{"openat", "openat2", "open", "creat"}
+
+// lateSyscalls are the other calls whose event waits for their exit when the
+// path was unreadable at entry (trace_late_pending). execve also needs the probe
+// that finishes a successful exec.
+var lateSyscalls = []string{"execve", "execveat", "unlinkat", "unlink", "renameat2", "renameat", "rename",
+	"fchmodat", "fchmodat2", "chmod", "fchownat"}
 
 // openResultReady reports whether the kernel may hold opens back for their
 // result: every open entry probe that is attached has its exit probe attached
@@ -41,8 +47,17 @@ var openResultSyscalls = []string{"openat", "openat2", "open", "creat"}
 // until the thread's next open or exit, so one missing probe turns the whole
 // feature off and every open leaves at entry, as an attempt.
 func openResultReady(attached []string) bool {
+	return exitProbesReady(attached, openResultSyscalls)
+}
+
+// latePathReady is openResultReady for the events of trace_late_pending.
+func latePathReady(attached []string) bool {
+	return exitProbesReady(attached, lateSyscalls) && slices.Contains(attached, "sched_process_exec_late")
+}
+
+func exitProbesReady(attached, syscalls []string) bool {
 	entered := false
-	for _, syscall := range openResultSyscalls {
+	for _, syscall := range syscalls {
 		if !slices.Contains(attached, "sys_enter_"+syscall) {
 			continue
 		}
@@ -63,15 +78,25 @@ func (tm *TraceManager) armOpenResult() {
 		tm.log.Printf("open results unavailable: trace object predates them; open events carry no result")
 		return
 	}
-	if !openResultReady(tm.linkNames) {
+	var ctl traceOpenCtl
+	if openResultReady(tm.linkNames) {
+		ctl.Defer = 1
+	} else {
 		tm.log.Printf("open results off: an open exit probe is not attached; open events carry no result")
+	}
+	if latePathReady(tm.linkNames) {
+		ctl.Late = 1
+	} else {
+		tm.log.Printf("late paths off: an exit probe is not attached; an exec, unlink, rename, chmod or chown whose path is unreadable at entry is recorded without it")
+	}
+	if ctl == (traceOpenCtl{}) {
 		return
 	}
-	if err := tm.openCtlMap.Put(uint32(0), traceOpenCtl{Defer: 1}); err != nil {
+	if err := tm.openCtlMap.Put(uint32(0), ctl); err != nil {
 		tm.log.Printf("open results off: arming the kernel failed: %v", err)
 		return
 	}
-	tm.openResultArmed = true
+	tm.openResultArmed = ctl.Defer == 1
 }
 
 // readOpenResultCounters sums trace_open_stats: open events exported with

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -71,7 +72,7 @@ func TestKprobeTwinsAreTheUserStringSyscalls(t *testing.T) {
 		"renameat2", "renameat", "rename", "fchmodat", "fchmodat2", "chmod", "fchownat",
 		"finit_module", "init_module", "mount", "umount", "memfd_create"}
 	for _, p := range traceProbes {
-		want := p.group == "syscalls" && slices.Contains(copies70, p.syscall())
+		want := strings.HasPrefix(p.name, "sys_enter_") && slices.Contains(copies70, p.syscall())
 		if p.kprobeTwin != want {
 			t.Errorf("%s: kprobeTwin = %v, want %v", p.name, p.kprobeTwin, want)
 		}

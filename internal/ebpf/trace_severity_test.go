@@ -28,7 +28,7 @@ func TestTraceSyscallSeverity(t *testing.T) {
 #define AF_RXRPC 33
 #define IPPROTO_ESP 50
 struct syscall_enter_ctx { unsigned long args[6]; };
-struct wafio_event { __u32 detail, flags, severity, uid, gid; __u16 addr_family; char filename[256]; char args[256]; __u32 proc_flags, aux; };
+struct wafio_event { __u32 detail, flags, severity, uid, gid; __u16 addr_family; char filename[256]; char args[1024]; __u32 proc_flags, aux; };
 static struct wafio_event event;
 static __u64 identity;
 struct cred { struct { __u32 val; } euid, egid; };
@@ -46,23 +46,28 @@ static void submit_event(struct wafio_event *e) {}
 static void submit_event_routed(struct wafio_event *e, int open_name) {}
 static void trace_open_release_stale(void) {}
 static void trace_open_submit(struct wafio_event *e, __u32 kind) {}
+static int trace_record_dir(__u32 dirfd, __u32 first) { return 0; }
+static int trace_path_tail(__u64 path) { return 0; }
+static int trace_path_submit(struct wafio_event *e, const void *path, const void *args) { return 0; }
 static int trace_open_hold_path(struct wafio_event *e, const char *fn, __u32 kind) { return 0; }
 static long bpf_probe_read_user_str(char *dst, unsigned long n, const char *src) { snprintf(dst,n,"%s",src); return (long)strlen(src) + 1; }
 static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { if (!src) { memset(dst,0,n); return -14; } memcpy(dst,src,n); return 0; }
 `)
 	for _, line := range strings.Split(string(header), "\n") {
-		if strings.HasPrefix(line, "#define SEV_") || strings.HasPrefix(line, "#define TRACE_EVENT_") || strings.HasPrefix(line, "#define TRACE_EVT_") || strings.HasPrefix(line, "#define TRACE_OPEN_KIND_") {
+		if strings.HasPrefix(line, "#define SEV_") || strings.HasPrefix(line, "#define TRACE_EVENT_") || strings.HasPrefix(line, "#define TRACE_EVT_") || strings.HasPrefix(line, "#define TRACE_OPEN_KIND_") ||
+			strings.HasPrefix(line, "#define TRACE_DIR_") ||
+			regexp.MustCompile(`^#define (TRACE_AT_FDCWD|TRACE_TAIL_OFF|TRACE_FILENAME_LEN|TRACE_ARGS_LEN)\b`).MatchString(line) {
 			c.WriteString(line + "\n")
 		}
 	}
 	c.WriteString(regexp.MustCompile(`(?s)enum bpf_cmd \{.*?\};`).FindString(string(kernel)) + "\n")
 	for _, line := range strings.Split(string(source), "\n") {
-		if strings.HasPrefix(line, "#define TRACE_AT_FDCWD") || strings.HasPrefix(line, "#define TRACE_CREAT_FLAGS") || strings.HasPrefix(line, "#define TRACE_O_RDWR") {
+		if strings.HasPrefix(line, "#define TRACE_CREAT_FLAGS") || strings.HasPrefix(line, "#define TRACE_O_RDWR") {
 			c.WriteString(line + "\n")
 		}
 	}
 	// An open's path decides its severity in helpers the entry and the exit probe share.
-	for _, name := range []string{"trace_open_severity", "trace_open_enter"} {
+	for _, name := range []string{"trace_read_path", "trace_read_name", "trace_read_rename", "trace_open_severity", "trace_open_enter"} {
 		body := regexp.MustCompile(`(?s)static __always_inline void\s+` + name + `\(.*?\n\}`).FindString(string(source))
 		if body == "" {
 			t.Fatalf("missing helper %s", name)
@@ -85,7 +90,7 @@ static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { i
 	}
 	c.WriteString(tpArgs)
 	for _, name := range []string{"bpf", "setuid", "setgid", "ptrace", "openat", "openat2", "open", "creat",
-		"unlinkat", "unlink", "renameat2", "renameat", "rename", "fchmodat", "fchmodat2", "chmod", "socket", "memfd_create"} {
+		"unlinkat", "unlink", "renameat2", "renameat", "rename", "fchmodat", "fchmodat2", "chmod", "socket", "memfd_create", "fchownat"} {
 		if shared := regexp.MustCompile(`(?s)static __always_inline int sys_enter_` + name + `_args\(.*?\n\}`).FindString(string(source)); shared != "" {
 			c.WriteString(shared + "\n")
 		}
@@ -172,6 +177,10 @@ int main(void) {
  FIELDS(fchmodat,4,(unsigned long)"rel",0640,0,0,4,0640,"rel","");
  FIELDS(fchmodat2,4,(unsigned long)"rel",0640,0x100,0,4,0640,"rel","");
  FIELDS(chmod,(unsigned long)"rel",0640,0,0,0,TRACE_AT_FDCWD,0640,"rel","");
+ /* fchownat: detail = uid, aux = dirfd. */
+ FIELDS(fchownat,7,(unsigned long)"rel",33,34,0,33,34,"rel","");
+ if (event.aux != 7 || event.proc_flags != TRACE_EVT_DIRFDS) { fprintf(stderr,"fchownat: aux %u marks %x\n",event.aux,event.proc_flags); failures++; }
+ CHECK(fchownat,0,(unsigned long)"/tmp/x",0,0,0,SEV_HIGH);
  /* Real uid/gid can remain zero after only effective credentials are dropped. */
  struct syscall_enter_ctx root = {{0}};
  identity=0; credentials.euid.val=1000; credentials.egid.val=1000;

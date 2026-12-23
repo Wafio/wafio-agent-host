@@ -8,6 +8,7 @@ type traceProbe struct {
 	group    string // tracepoint group (e.g. "syscalls" or "sched")
 	name     string // tracepoint name (e.g. "sys_enter_execve")
 	raw      bool   // use stable raw tracepoint args instead of formatted event record
+	as       string // name in the status, when another program has the same tracepoint
 	// optional: added after the objects were last verifier-checked on a real
 	// kernel (legacy file syscalls). A kernel that rejects it drops only this
 	// program (createDroppingOptional), not the whole trace object.
@@ -49,6 +50,7 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_exit_setuid", group: "syscalls", name: "sys_exit_setuid", optional: true, maintenance: true},
 	{funcName: "trace_sys_exit_setreuid", group: "syscalls", name: "sys_exit_setreuid", optional: true, maintenance: true},
 	{funcName: "trace_sys_exit_setresuid", group: "syscalls", name: "sys_exit_setresuid", optional: true, maintenance: true},
+	{funcName: "trace_exec_late", group: "sched", name: "sched_process_exec", as: "sched_process_exec_late", raw: true, optional: true},
 	{funcName: "trace_sched_process_fork", group: "sched", name: "sched_process_fork", raw: true},
 	{funcName: "trace_sys_enter_kill", group: "syscalls", name: "sys_enter_kill"},
 	{funcName: "trace_sys_enter_prctl", group: "syscalls", name: "sys_enter_prctl"},
@@ -68,6 +70,20 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_renameat", group: "syscalls", name: "sys_enter_renameat", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_chmod", group: "syscalls", name: "sys_enter_chmod", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_fchmodat2", group: "syscalls", name: "sys_enter_fchmodat2", kprobeTwin: true, optional: true, mayBeAbsent: true},
+
+	// Exec, unlink, rename, chmod and chown whose path the entry probe could not
+	// read: read again when the exec is done or the call returns. The kernel
+	// holds an event for it only once all of them are attached (armOpenResult).
+	{funcName: "trace_sys_exit_execveat", group: "syscalls", name: "sys_exit_execveat", optional: true},
+	{funcName: "trace_sys_exit_unlinkat", group: "syscalls", name: "sys_exit_unlinkat", optional: true},
+	{funcName: "trace_sys_exit_renameat2", group: "syscalls", name: "sys_exit_renameat2", optional: true},
+	{funcName: "trace_sys_exit_fchmodat", group: "syscalls", name: "sys_exit_fchmodat", optional: true},
+	{funcName: "trace_sys_exit_fchownat", group: "syscalls", name: "sys_exit_fchownat", optional: true},
+	{funcName: "trace_sys_exit_unlink", group: "syscalls", name: "sys_exit_unlink", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_rename", group: "syscalls", name: "sys_exit_rename", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_renameat", group: "syscalls", name: "sys_exit_renameat", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_chmod", group: "syscalls", name: "sys_exit_chmod", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_fchmodat2", group: "syscalls", name: "sys_exit_fchmodat2", optional: true, mayBeAbsent: true},
 
 	// The result of an open: the exit side of the four open syscalls. Each adds
 	// ret_val to the open event the entry probe recorded; the kernel holds the
@@ -98,6 +114,14 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_memfd_create", group: "syscalls", name: "sys_enter_memfd_create", kprobeTwin: true},
 	{funcName: "trace_sys_enter_dup3", group: "syscalls", name: "sys_enter_dup3"},
 	{funcName: "trace_sys_enter_pipe2", group: "syscalls", name: "sys_enter_pipe2"},
+}
+
+// label names the probe in the status and in the list of attached probes.
+func (p traceProbe) label() string {
+	if p.as != "" {
+		return p.as
+	}
+	return p.name
 }
 
 // optionalTracePrograms lists the trace programs whose verifier rejection

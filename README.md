@@ -439,6 +439,26 @@ each value the start time of that process in clock ticks (field 22 of
 `/proc/<pid>/stat`). The image map is the `hash` with `key 16B` and the budget map
 is the `array`.
 
+### What the trace records
+
+A path is the one the call names, made absolute with the directory of that moment:
+the working directory or the directory descriptor. The kernel records that directory
+with the event when its names are up to 63 bytes long and at most 16 levels deep (8
+for a rename), else the agent asks `/proc` when it reads the event. Symbolic links
+in a path stay as they are. The event says how sure its values are:
+
+- `[path read at exit]`: the page of the path was not in memory when the call
+  started, so it was read when the call returned. An `exec` has the kernel's own copy
+  and needs no mark.
+- `[path unreadable]`, `[arguments unreadable]`, `[address unreadable]`: the value could
+  not be read. `args_unreadable` is set.
+- `[path of N bytes, the middle is missing]`: the event holds 255 bytes from each end
+  of a path. Up to 510 bytes it is whole.
+- `path_unresolved`: the directory of the path had no name any more when the agent
+  looked.
+
+The marks do not change what a policy matches.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the
