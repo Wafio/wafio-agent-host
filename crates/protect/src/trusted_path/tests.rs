@@ -152,6 +152,10 @@ fn the_system_directories_take_no_link_with_or_without_openat2() {
         assert!(open_trusted(&host, root.as_fd(), "/opt/app/bin/agentd".as_ref(), false).is_none());
         assert!(open_trusted(&host, root.as_fd(), "/opt/app/bin/agentd".as_ref(), true).is_some());
     }
+    // The file itself is no link either: this one resolves, so only the open refuses it.
+    tree.link("agentd", "root/releases/v1/linked");
+    let linked = |follow| open_trusted(&host, root.as_fd(), "/releases/v1/linked".as_ref(), follow);
+    assert!(linked(false).is_none() && linked(true).is_some());
     let dots = open_dir_without_links(false, root.as_fd(), &PathBuf::from("/releases/../releases"));
     assert_eq!(dots.err(), Some(Errno::INVAL));
 }

@@ -25,8 +25,9 @@ pub(crate) struct Verified {
     pub configured: bool,
     /// The unit the path is bound to.
     pub unit: Option<String>,
-    /// Basename of the executable.
-    pub name: OsString,
+    pub exe: OsString,
+    /// All four user ids are root.
+    pub root: bool,
     /// The image it ran. The id and the start time survive an exec, so a later read counts only if it is this file.
     pub file: Option<FileInfo>,
 }
@@ -37,9 +38,34 @@ impl Verified {
         match &self.unit {
             Some(unit) => image::of_unit(unit),
             None if self.configured => Some(image::of_path()),
-            None => Some(image::of_name(&self.name.to_string_lossy())),
+            None => {
+                let name = Path::new(&self.exe).file_name().unwrap_or_default();
+                Some(image::of_name(&name.to_string_lossy()))
+            }
         }
     }
+
+    /// The order in which the kernel set takes the matches, lowest first. Any user can start copies of a configured
+    /// path, so those go last.
+    fn rank(&self) -> u8 {
+        match (&self.unit, self.configured, self.root) {
+            (None, false, _) => 0,
+            (Some(_), ..) => 1,
+            (None, true, true) => FIRST_CONFIGURED,
+            (None, true, false) => FIRST_CONFIGURED + 1,
+        }
+    }
+}
+
+const FIRST_CONFIGURED: u8 = 2;
+
+/// Keeps what the kernel set takes: at most `limit` matches, at most `configured` of them from configured paths that no
+/// unit bounds.
+pub(crate) fn keep_first(found: &mut Vec<Verified>, limit: usize, configured: usize) {
+    // Stable, so lower process ids stay first within a rank.
+    found.sort_by_key(Verified::rank);
+    let daemons = found.partition_point(|process| process.rank() < FIRST_CONFIGURED);
+    found.truncate(daemons.saturating_add(configured).min(limit));
 }
 
 #[derive(Default)]
@@ -74,6 +100,12 @@ pub(crate) fn scan(
     for pid in pids {
         examine(host, roster, leads, pid, &mut scan);
     }
+    let running = scan.found.iter().filter_map(|p| Some((&p.exe, p.file?)));
+    let at_paths = leads
+        .walked
+        .iter()
+        .filter_map(|(path, walk)| Some((path, walk.file?)));
+    leads.seen.remember(running.chain(at_paths));
     scan.untrusted.extend(leads.untrusted.iter().cloned());
     Ok(scan)
 }
@@ -103,8 +135,9 @@ fn examine(host: &Host, roster: &Roster, leads: &Leads, pid: u32, scan: &mut Sca
         start_ticks,
         configured: roster.exes.contains(&exe),
         unit: roster.units.get(&exe).cloned(),
-        name: Path::new(&exe).file_name().unwrap_or_default().into(),
+        root: identity.root_uids == Check::Yes,
         file: identity.image,
+        exe,
     });
 }
 

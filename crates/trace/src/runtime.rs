@@ -81,22 +81,21 @@ impl TraceRuntime {
         todo!()
     }
 
-    /// Drops the progress and the arms of the chains before.
-    ///
-    /// A list equal to the current one changes nothing. Another one replaces the tracker and calls
-    /// `Enforcer::clear_arms` with the tracker still locked, so no step of the old chains arms afterwards.
+    /// Drops the progress and the arms of the chains before. An equal list in the same order changes nothing; another
+    /// one replaces the tracker and calls `Enforcer::clear_arms` with the tracker still locked, so no step of the old
+    /// chains arms afterwards.
     pub fn set_kill_chains(&self, chains: Vec<KillChain>) {
         todo!()
     }
 
     /// Called with [`StreamFilter::Off`] when a stream ends, and before the last batch of a stop, then for each filter a
-    /// stream carries. An event queued under another filter is decided again at the drain.
+    /// stream carries. An event queued under another filter is decided again at the drain. Hits not reported yet stay.
     pub fn set_forward_filter(&self, filter: StreamFilter) {
         todo!()
     }
 
     /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the digest
-    /// and keeps the hits.
+    /// and keeps the hits. A hit is a suppressed or unstored event with a rule id.
     pub fn take_forward_report(&self) -> ForwardReport {
         todo!()
     }
