@@ -243,20 +243,25 @@ func TestKernelResetOfUnknownConnection(t *testing.T) {
 			name    string
 			entry   uint32 // marks of a stale inbound or a host-opened entry, 0 none
 			flags   byte
+			options int // bytes past the 20 of the TCP header
 			payload int
 			want    uint32
 		}{
-			{"rst", 0, 0x04, 0, tcOK},
-			{"rst-ack", 0, 0x14, 0, tcOK},
-			{"rst on a stale entry", ConnVerified, 0x04, 0, tcOK},
-			{"rst with data", 0, 0x14, 8, tcShot},
-			{"rst of a host flow", ConnOutbound, 0x14, 0, tcShot},
-			{"rst of a host flow seen from the peer", ConnReply, 0x14, 0, tcShot},
-			{"ack", 0, 0x10, 0, tcShot},
-			{"ack on a stale entry", ConnVerified, 0x10, 0, tcShot},
-			{"fin-ack", 0, 0x11, 0, tcShot},
-			{"syn-ack", 0, 0x12, 0, tcShot},
-			{"syn", 0, 0x02, 0, tcShot},
+			{"rst", 0, 0x04, 0, 0, tcOK},
+			{"rst-ack", 0, 0x14, 0, 0, tcOK},
+			{"rst with timestamps", 0, 0x14, 12, 0, tcOK},
+			{"signed rst", 0, 0x14, 20, 0, tcOK},
+			{"rst with longer options", 0, 0x14, 24, 0, tcShot},
+			{"rst with full options", 0, 0x04, 40, 0, tcShot},
+			{"rst on a stale entry", ConnVerified, 0x04, 0, 0, tcOK},
+			{"rst with data", 0, 0x14, 0, 8, tcShot},
+			{"rst of a host flow", ConnOutbound, 0x14, 0, 0, tcShot},
+			{"rst of a host flow seen from the peer", ConnReply, 0x14, 0, 0, tcShot},
+			{"ack", 0, 0x10, 0, 0, tcShot},
+			{"ack on a stale entry", ConnVerified, 0x10, 0, 0, tcShot},
+			{"fin-ack", 0, 0x11, 0, 0, tcShot},
+			{"syn-ack", 0, 0x12, 0, 0, tcShot},
+			{"syn", 0, 0x02, 0, 0, tcShot},
 		} {
 			t.Run(fam.name+"/"+tc.name, func(t *testing.T) {
 				port := freeTCPPort(t)
@@ -272,7 +277,12 @@ func TestKernelResetOfUnknownConnection(t *testing.T) {
 					putPacketMap(t, xdp, mapConntrack, key, ConnVal{FirstSeenNs: 1, LastSeenNs: monoNow(t) - idle, FlagsSeen: tc.entry})
 					entries = 1
 				}
-				p := withTCPPayload(fam.pkt(fam.local, fam.remote, port, 50000, tc.flags), tc.payload, true)
+				p := withTCPPayload(fam.pkt(fam.local, fam.remote, port, 50000, tc.flags), tc.options+tc.payload, true)
+				doff := 46 // byte 12 of the TCP header behind Ethernet and IPv4
+				if fam.name == "ipv6" {
+					doff = 66
+				}
+				p[doff] = byte(5+tc.options/4) << 4
 				if got := runTC(t, c, p); got != tc.want {
 					t.Errorf("verdict %d, want %d", got, tc.want)
 				}

@@ -619,17 +619,17 @@ tc_inbound_state(struct ip_key *local, struct ip_key *remote,
  * segment no socket takes, a SYN on a closed port or data of a connection the
  * host lost.
  * off_flags and flags are bytes 12 and 13 of the TCP header. Only RST or
- * RST|ACK with the reserved/AE bits clear, a header of at least 20 bytes, no
- * payload (nothing past the header up to skb_len, the length of the whole
- * packet from l4_offset's origin, so bytes past the IP length count too)
- * and not a fragment (the rest of its datagram would follow it). Anything else
- * with RST set goes through the check: a reset carrying data or other flags
- * passed egress Deny All. */
+ * RST|ACK with the reserved/AE bits clear, at most 20 bytes of options (an MD5
+ * or the longest TCP-AO signature; the timestamps take 12), no payload (nothing
+ * past the header up to skb_len, the length of the whole packet from l4_offset's
+ * origin, so bytes past the IP length count too) and not a fragment (the rest of
+ * its datagram would follow it). Anything else with RST set goes through the
+ * check. */
 static __always_inline int
 tc_bare_rst(__u8 off_flags, __u8 flags, __u32 l4_offset, __u32 skb_len, int fragment) {
     __u32 doff = off_flags >> 4;
     return !fragment && (off_flags & 0x0f) == 0 && (flags == 0x04 || flags == 0x14) &&
-           doff >= 5 && skb_len == l4_offset + doff * 4;
+           doff >= 5 && doff <= 10 && skb_len == l4_offset + doff * 4;
 }
 
 /* tc_drop_event: the drop event is built in a per-CPU scratch
