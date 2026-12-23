@@ -8,9 +8,8 @@ use std::{
 };
 
 use ring::rand::{SecureRandom, SystemRandom};
-use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, timeout, timeout_at};
+use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, timeout_at};
 use wafio_host_proto::agent::v1::{AgentMessage, Heartbeat, agent_message::Kind};
-use wafio_host_trace_rules::StreamFilter;
 
 use crate::{
     BatchCounts, FastBatch, SlowBatch,
@@ -30,8 +29,6 @@ pub(crate) const BATCHES_PER_TICK: usize = 4;
 pub(crate) const MAX_BODY_BYTES: usize = 4 << 20;
 /// A batch with more long text is cut before it is encoded: a byte of text can be six of JSON.
 const MAX_TEXT_BYTES: usize = MAX_BODY_BYTES / 6;
-/// How long a stop waits for the sink to take the filter off, out of `FINAL_FLUSH`.
-pub(crate) const FILTER_OFF: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(250);
 /// One batch a second compresses about twice as well as four smaller ones.
 pub(crate) const BATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -297,7 +294,7 @@ impl Session<'_> {
         self.agent.source.release_outcome_hold();
         let started = Instant::now();
         // No decision runs after this, so the last report holds every hit it can. A busy sink must not cost the last batch.
-        let _ = timeout(FILTER_OFF, self.agent.set_filter(StreamFilter::Off)).await;
+        self.agent.filter_off_at_stop().await;
         if timeout_at(started + FINAL_FLUSH, self.last_batches())
             .await
             .is_ok()

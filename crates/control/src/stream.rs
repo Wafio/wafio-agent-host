@@ -5,6 +5,7 @@ use std::{
     future::Future,
     pin::{Pin, pin},
     sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
+    time::Duration,
 };
 
 use tokio::{
@@ -26,7 +27,6 @@ use crate::{
     dial::Dialer,
     interfaces::off_task,
     retention::Retention,
-    send::FILTER_OFF,
 };
 
 /// What the agent announces in its hello.
@@ -37,6 +37,8 @@ pub const FEATURES: &[&str] = &[
 ];
 const POLICY_SOURCE_ID: &str = "ebpf:policy_source";
 const DEFAULT_POLICY_SOURCE: &str = r#"{"source":"default"}"#;
+/// How long a stop waits for the sink to take the filter off, out of `FINAL_FLUSH`.
+const FILTER_OFF: Duration = Duration::from_millis(500);
 
 pub(crate) type Inbound = Pin<Box<dyn Stream<Item = Result<ServerMessage, Status>> + Send>>;
 
@@ -74,6 +76,19 @@ impl Agent {
             drop(turn);
         })
         .await;
+    }
+
+    /// A stop does not wait long for a busy sink.
+    pub(crate) async fn filter_off_at_stop(&self) {
+        if timeout(FILTER_OFF, self.set_filter(StreamFilter::Off))
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "[ebpf-grpc] stopping: the forward filter was busy for {FILTER_OFF:?} and stays on: the events it holds \
+                 back are not sent; the firewall and the trace policies are not affected"
+            );
+        }
     }
 
     /// Runs `f` on the retention, then reports what it lost outside the lock.
@@ -200,9 +215,9 @@ async fn session(
     let mut session = Session::new(agent, connection.outbound);
     session.welcome = Mutex::new(Some(welcome));
     let ended = session.run(connection.inbound, stop).await;
-    // The stream's filter ends with it. A stop does not wait long for a busy sink.
+    // The stream's filter ends with it.
     if stop.is_cancelled() {
-        let _ = timeout(FILTER_OFF, agent.set_filter(StreamFilter::Off)).await;
+        agent.filter_off_at_stop().await;
     } else {
         agent.set_filter(StreamFilter::Off).await;
     }
