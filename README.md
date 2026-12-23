@@ -223,8 +223,10 @@ records nothing for these:
 - the file name of a path written with `..`, which may step back over a symlink
   (the path cleaned as text is matched as any other);
 - a path below `/proc/self/root`, read without that prefix;
-- a relative exec path joined to the directory of the process, when the file
-  there is the program that runs;
+- a relative exec path, joined to the directory of the process when the file
+  there is the program that runs. Otherwise (a script, or a process that has
+  exited or moved) only its file name is known, so `./payload` run from any
+  directory can match a policy that names `/usr/bin/payload`;
 - a path or address the kernel could not read from the process.
 
 With full coverage a match found only this way records an alert, also for a Kill
