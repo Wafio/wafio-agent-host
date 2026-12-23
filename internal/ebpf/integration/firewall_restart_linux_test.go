@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,10 +152,17 @@ func labUpper(t *testing.T, n *labNet, kind string) {
 
 // labAgent is the firewall part of the agent on n.
 type labAgent struct {
-	t      *testing.T
-	n      *labNet
-	starts int
-	stop   func()
+	t    *testing.T
+	n    *labNet
+	stop func()
+}
+
+// labRestartPin is the pin path all starts of a labAgent share.
+const labRestartPin = "restart"
+
+// labOpen refuses nothing.
+func labOpen() map[string]any {
+	return labRules(map[string]any{"port_policy_config": ebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "allow"}})
 }
 
 // labRules lets the containers reach labWebPort of others and be reached on
@@ -181,8 +190,7 @@ func labRules(more map[string]any) map[string]any {
 func (a *labAgent) start(state map[string]any, between func(m *ebpf.Manager)) {
 	t := a.t
 	t.Helper()
-	a.starts++
-	m := startLabFirewall(t, a.n, ebpf.ComputeMapSizes(0.001, labCPUs(t)), "restart"+strconv.Itoa(a.starts))
+	m := startLabFirewall(t, a.n, ebpf.ComputeMapSizes(0.001, labCPUs(t)), labRestartPin)
 	if between != nil {
 		between(m)
 	}
@@ -218,7 +226,7 @@ func (a *labAgent) start(state map[string]any, between func(m *ebpf.Manager)) {
 		}
 	}
 	cfg, err := m.GetPortPolicyConfig()
-	if err != nil || cfg.DefaultIngress != "deny" {
+	if want := state["port_policy_config"].(ebpf.PortPolicyConfigAPI); err != nil || cfg.DefaultIngress != want.DefaultIngress {
 		t.Fatalf("the saved policy is not back: %+v (%v)", cfg, err)
 	}
 }
@@ -315,8 +323,39 @@ func TestVMScenarioContainerFlowsSurviveRestart(t *testing.T) {
 	}
 }
 
-// A connection that the policy refuses does not outlive a restart, whoever
-// opened it while no agent ran.
+// The connections of containers go on after an agent that was killed, too.
+func TestVMScenarioContainerFlowsSurviveKill(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	web := labServer(n, labWebPort)
+	labServer(ct, labWebPort)
+	kill := startAgentChild(t, n, labPin(labRestartPin))
+	flows := []labFlow{
+		{"download", ct, n, web, ct.peerAddr},
+		{"published port", n, ct, net.JoinHostPort(n.hostAddr.String(), strconv.Itoa(labPublishedPort)), n.peerAddr},
+	}
+	for _, f := range flows {
+		f.open(t)
+		defer f.close()
+	}
+	kill()
+	a := &labAgent{t: t, n: n}
+	a.start(labRules(nil), nil)
+	defer a.stop()
+	for _, f := range flows {
+		if got := f.transfer("pushbytes %d", labTailBytes, 10*time.Second, nil); got != "ok" {
+			t.Errorf("%s: transfer after the start: %s", f.name, got)
+		}
+	}
+}
+
+// A connection that the policy refuses does not outlive a restart, whenever it
+// was opened. One that a client opened while no agent ran meets the policy in both
+// directions, for the answers too.
 func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 	if !vmScenariosEnabled() {
 		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
@@ -343,36 +382,53 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 		s["config"] = cfg
 		return s
 	}
+	answers := func() map[string]any {
+		return labRules(map[string]any{"port_policy_config": ebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}})
+	}
+	blocked := labRules(map[string]any{"blocklist": []ebpf.BlocklistEntry{{IP: n.peerAddr2.String()}}})
+	const (
+		before  = "before the restart"
+		without = "without an agent"
+		during  = "before the policy"
+	)
 	for _, tc := range []struct {
 		labFlow
+		opened  string
 		state   map[string]any
 		between func(m *ebpf.Manager)
-		early   bool // opened while no agent runs, not between the attach and the policy
-		size    int  // of the transfer after the start; one segment shows that no answer leaves
+		size    int // of the transfer after the start; one segment shows that no answer leaves
 		want    string
 	}{
-		{labFlow{"allowed port", n, ct, published, n.peerAddr}, labRules(nil), nil, true, 1000, "ok"},
-		{labFlow{"allowed server", ct, n, web, ct.peerAddr}, labRules(nil), nil, true, 1000, "ok"},
-		{labFlow{"refused port", n, ct, container, n.peerAddr}, labRules(nil), nil, true, 1000, "timeout"},
-		{labFlow{"refused server", ct, n, other, ct.peerAddr}, labRules(nil), nil, true, 1000, "timeout"},
-		{labFlow{"refused port, answers allowed", n, ct, container, n.peerAddr},
-			labRules(map[string]any{"port_policy_config": ebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}}),
-			nil, true, labTailBytes, "timeout"},
-		{labFlow{"blocked client", n, ct, published, n.peerAddr2},
-			labRules(map[string]any{"blocklist": []ebpf.BlocklistEntry{{IP: n.peerAddr2.String()}}}), nil, true, 1000, "timeout"},
-		{labFlow{"allowed country", n, ct, published, n.peerAddr}, withGeo(), geo("198.18.0.0/15"), true, 1000, "ok"},
-		{labFlow{"other country", n, ct, published, n.peerAddr}, withGeo(), geo("203.0.113.0/24"), true, 1000, "timeout"},
-		{labFlow{"allowed port, before the policy", n, ct, published, n.peerAddr}, labRules(nil), nil, false, 1000, "ok"},
-		{labFlow{"refused port, before the policy", n, ct, container, n.peerAddr}, labRules(nil), nil, false, 1000, "timeout"},
-		{labFlow{"refused server, before the policy", ct, n, other, ct.peerAddr}, labRules(nil), nil, false, 1000, "timeout"},
+		{labFlow{"allowed port", n, ct, published, n.peerAddr}, before, labRules(nil), nil, 1000, "ok"},
+		{labFlow{"allowed server", ct, n, web, ct.peerAddr}, before, labRules(nil), nil, 1000, "ok"},
+		{labFlow{"refused port", n, ct, container, n.peerAddr}, before, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"refused server", ct, n, other, ct.peerAddr}, before, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"refused port, answers allowed", n, ct, container, n.peerAddr}, before, answers(), nil, labTailBytes, "timeout"},
+		{labFlow{"blocked client", n, ct, published, n.peerAddr2}, before, blocked, nil, 1000, "timeout"},
+		{labFlow{"allowed country", n, ct, published, n.peerAddr}, before, withGeo(), geo("198.18.0.0/15"), 1000, "ok"},
+		{labFlow{"other country", n, ct, published, n.peerAddr}, before, withGeo(), geo("203.0.113.0/24"), 1000, "timeout"},
+		{labFlow{"allowed port", n, ct, published, n.peerAddr}, without, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"allowed port, answers allowed", n, ct, published, n.peerAddr}, without, answers(), nil, labTailBytes, "ok"},
+		{labFlow{"allowed server", ct, n, web, ct.peerAddr}, without, labRules(nil), nil, 1000, "ok"},
+		{labFlow{"refused port", n, ct, container, n.peerAddr}, without, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"refused port, answers allowed", n, ct, container, n.peerAddr}, without, answers(), nil, labTailBytes, "timeout"},
+		{labFlow{"refused server", ct, n, other, ct.peerAddr}, without, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"allowed port", n, ct, published, n.peerAddr}, during, labRules(nil), nil, 1000, "ok"},
+		{labFlow{"refused port", n, ct, container, n.peerAddr}, during, labRules(nil), nil, 1000, "timeout"},
+		{labFlow{"refused server", ct, n, other, ct.peerAddr}, during, labRules(nil), nil, 1000, "timeout"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.early {
+		t.Run(tc.name+", opened "+tc.opened, func(t *testing.T) {
+			switch tc.opened {
+			case before:
+				a.start(labOpen(), nil)
+				tc.open(t)
+				a.stop()
+			case without:
 				tc.open(t)
 			}
 			defer tc.close()
 			a.start(tc.state, func(m *ebpf.Manager) {
-				if !tc.early {
+				if tc.opened == during {
 					tc.open(t)
 				}
 				if got := tc.transfer("pushbytes %d", 1000, 3*time.Second, nil); got != "ok" {
@@ -390,8 +446,79 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 	}
 }
 
+// Geo allow mode spares the connections that are open when it is set, and so does
+// taking connections over once more while the agent runs.
+func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	labServer(ct, labWebPort)
+	ln, err := net.Listen("tcp", netip.AddrPortFrom(n.hostAddr, labPublishedPort+1).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	state := labRules(nil)
+	cfg := state["config"].(ebpf.FullConfigAPI)
+	cfg.Global.EnableGeoblock = true
+	state["config"] = cfg
+	state["port_policies"] = append(state["port_policies"].([]ebpf.PortPolicyAPI),
+		ebpf.PortPolicyAPI{Port: labPublishedPort + 1, Proto: "tcp", Direction: "ingress", Action: "allow"})
+	for _, tc := range []struct {
+		name string
+		port uint16
+		use  func(t *testing.T) string
+	}{
+		{"host", labPublishedPort + 1, func(*testing.T) string {
+			n.send("holdwrite")
+			return n.expect("holdwrite", 8*time.Second)
+		}},
+		{"container", labPublishedPort, func(t *testing.T) string {
+			ct.expect("push-accepted", 5*time.Second)
+			defer func() { ct.send("forget"); ct.expect("forget", 5*time.Second) }()
+			return labFlow{client: n, server: ct}.transfer("pushbytes %d", labTailBytes, 5*time.Second, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *ebpf.Manager
+			a := &labAgent{t: t, n: n}
+			a.start(state, func(started *ebpf.Manager) { m = started })
+			defer a.stop()
+			open := func() string {
+				n.send("hold %s %s", netip.AddrPortFrom(n.hostAddr, tc.port), n.peerAddr)
+				return n.expect("hold ", 10*time.Second)
+			}
+			if got := open(); got != "ok" {
+				t.Fatalf("connection: %s", got)
+			}
+			if err := m.ApplyGeoRanges(ebpf.GeoModeAllow, []string{"ID"}, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}); err != nil {
+				t.Fatal(err)
+			}
+			m.TakeOverForwarded(t.Context())
+			if got := tc.use(t); got != "ok" {
+				t.Errorf("the open connection: %s", got)
+			}
+			if got := open(); got != "timeout" {
+				t.Errorf("a new connection from another country: %s, want timeout", got)
+			}
+		})
+	}
+}
+
 // Without a control plane the firewall starts open. A connection of a container
-// that is open then goes on when the local API sets a default deny.
+// from before the restart goes on when the local API sets a default deny again.
 func TestVMScenarioRestartWithoutControlPlane(t *testing.T) {
 	if !vmScenariosEnabled() {
 		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
@@ -401,8 +528,6 @@ func TestVMScenarioRestartWithoutControlPlane(t *testing.T) {
 	labNAT(t, n, ct)
 	labServer(ct, labWebPort)
 	f := labFlow{"published port", n, ct, netip.AddrPortFrom(n.hostAddr, labPublishedPort).String(), n.peerAddr}
-	f.open(t)
-	defer f.close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -416,16 +541,7 @@ func TestVMScenarioRestartWithoutControlPlane(t *testing.T) {
 		EBPFEnabled: true, EBPFInterface: n.hostIf, EBPFXDPMode: "skb", EBPFMapScale: "0.001",
 		EBPFXDPObject: filepath.Join(objects, "wafio_xdp.o"), EBPFTCObject: filepath.Join(objects, "wafio_tc.o"),
 		EBPFPinPath: fmt.Sprintf("/sys/fs/bpf/wafio-vmtest-%d-alone", os.Getpid())}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- agent.RunHost(ctx, cfg) }()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-		_ = os.RemoveAll(cfg.EBPFPinPath)
-	}()
+	t.Cleanup(func() { _ = os.RemoveAll(cfg.EBPFPinPath) })
 
 	call := func(method, path string, body any) (int, error) {
 		raw, err := json.Marshal(body)
@@ -446,27 +562,45 @@ func TestVMScenarioRestartWithoutControlPlane(t *testing.T) {
 		defer resp.Body.Close()
 		return resp.StatusCode, nil
 	}
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		status, err := call(http.MethodGet, "/healthz", nil)
-		if status == http.StatusOK {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("the agent does not answer: status %d, %v", status, err)
-		}
-	}
 	rules := labRules(nil)
-	for _, step := range []struct {
-		method, path, part string
-	}{
-		{http.MethodPut, "/api/ebpf/config", "config"},
-		{http.MethodPost, "/api/ebpf/port-policies", "port_policies"},
-		{http.MethodPut, "/api/ebpf/port-policies/config", "port_policy_config"},
-	} {
-		if status, err := call(step.method, step.path, rules[step.part]); status != http.StatusOK && status != http.StatusCreated {
-			t.Fatalf("%s: status %d, %v", step.path, status, err)
+	start := func() (stop func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- agent.RunHost(ctx, cfg) }()
+		stop = sync.OnceFunc(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+		t.Cleanup(stop)
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			status, err := call(http.MethodGet, "/healthz", nil)
+			if status == http.StatusOK {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the agent does not answer: status %d, %v", status, err)
+			}
 		}
+		for _, step := range []struct {
+			method, path, part string
+		}{
+			{http.MethodPut, "/api/ebpf/config", "config"},
+			{http.MethodPost, "/api/ebpf/port-policies", "port_policies"},
+			{http.MethodPut, "/api/ebpf/port-policies/config", "port_policy_config"},
+		} {
+			if status, err := call(step.method, step.path, rules[step.part]); status != http.StatusOK && status != http.StatusCreated {
+				t.Fatalf("%s: status %d, %v", step.path, status, err)
+			}
+		}
+		return stop
 	}
+	stop := start()
+	f.open(t)
+	defer f.close()
+	stop()
+	start()
 	if got := f.transfer("pushbytes %d", labTailBytes, 10*time.Second, nil); got != "ok" {
 		t.Errorf("transfer after the start: %s", got)
 	}
@@ -511,10 +645,12 @@ func TestVMScenarioRestartUnderStreams(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for i := range restarts {
+				a.start(labOpen(), nil)
 				n.send("pull %s %d", tc.dst, streams)
 				if got := n.expect("pull ", 10*time.Second); got != "ok" {
 					t.Fatalf("connections: %s", got)
 				}
+				a.stop()
 				a.start(tc.state, func(m *ebpf.Manager) {
 					time.Sleep(200 * time.Millisecond)
 					if tc.country == "" {
@@ -525,8 +661,14 @@ func TestVMScenarioRestartUnderStreams(t *testing.T) {
 					}
 				})
 				time.Sleep(500 * time.Millisecond) // what was on its way arrives
-				n.send("pulled 1000")
-				if got := atoi(n.expect("pulled", 5*time.Second)); got != tc.want {
+				got := 0
+				for range 8 { // a segment lost on the way comes again after a second or more
+					n.send("pulled 1000")
+					if got = atoi(n.expect("pulled", 5*time.Second)); got >= tc.want {
+						break
+					}
+				}
+				if got != tc.want {
 					t.Errorf("restart %d: %d of %d connections go on, want %d", i+1, got, streams, tc.want)
 				}
 				a.stop()

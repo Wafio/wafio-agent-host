@@ -7,7 +7,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -26,9 +28,9 @@ const (
 	ctTCPCloseWait   = 5
 )
 
-// placeTries bounds placeInbound. With a stream at full speed one try in twenty
+// holdTries bounds holdInbound. With a stream at full speed one try in twenty
 // meets a packet that undoes it.
-const placeTries = 20
+const holdTries = 20
 
 var (
 	// takeoverLimit bounds how long a very large table keeps the agent from its
@@ -135,15 +137,68 @@ func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry 
 }
 
 // TakeOverForwarded lets the TCP connections this host already forwards through
-// the interface go on; a UDP flow recovers with its next packet. Call it once,
-// with the saved policy in the maps and before the control plane connects: a
-// connection that the policy in force would not let open ends, also one opened
-// between the attach and the policy. A push may land meanwhile.
+// the interface go on; a UDP flow recovers with its next packet. Call it after a
+// start, with the saved policy in the maps and before the control plane connects,
+// and when XDP is back under a running agent. A connection that the policy in
+// force would not let open ends, also one opened between the attach and the
+// policy; what geo allow mode spares goes on. A push may land meanwhile.
 func (m *Manager) TakeOverForwarded(ctx context.Context) {
-	err := errors.Join(m.dropRefused(), m.copyForwarded(ctx))
+	earlier, err := m.earlierConnections()
+	defer func() { _ = earlier.Close() }() // may be nil
+	err = errors.Join(err, m.dropRefused(), m.copyForwarded(ctx, earlier), m.pinConnections())
 	if err != nil && !errors.Is(err, errNotRunning) {
 		m.log.Printf("WARN: take over forwarded connections: %v; some may have to reconnect", err)
 	}
+}
+
+// pinnedConnections is where the connection table outlives the agent, so that
+// the next start knows which connections the firewall saw open, also after a
+// crash. A version that changes the entries or their marks needs another name.
+func (m *Manager) pinnedConnections() string { return filepath.Join(m.cfg.PinPath, mapConntrack) }
+
+// earlierConnections opens the table of the agent that ran before, nil when
+// there is none.
+func (m *Manager) earlierConnections() (*ebpf.Map, error) {
+	path := m.pinnedConnections()
+	for _, p := range []string{m.cfg.PinPath, path} {
+		var st unix.Stat_t
+		switch err := unix.Lstat(p, &st); {
+		case errors.Is(err, unix.ENOENT):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", p, err)
+		case int(st.Uid) != os.Geteuid() || st.Mode&0o022 != 0: // a link has mode 0777
+			return nil, fmt.Errorf("%s is not private to the agent", p)
+		}
+	}
+	earlier, err := ebpf.LoadPinnedMap(path, &ebpf.LoadPinOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("open the earlier connections: %w", err)
+	}
+	if earlier.KeySize() != uint32(binary.Size(ConnKey{})) || earlier.ValueSize() != uint32(binary.Size(ConnVal{})) {
+		_ = earlier.Close()
+		return nil, fmt.Errorf("%s holds other entries", path)
+	}
+	return earlier, nil
+}
+
+// pinConnections leaves the table of this agent for the next start.
+func (m *Manager) pinConnections() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conntrackMap == nil {
+		return errNotRunning
+	}
+	m.takenOver = m.conntrackMap
+	path := m.pinnedConnections()
+	_ = m.conntrackMap.Unpin() // else Pin takes a path it knows for done
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("replace the earlier connections: %w", err)
+	}
+	if err := m.conntrackMap.Pin(path); err != nil {
+		return fmt.Errorf("keep the connections for the next start: %w", err)
+	}
+	return nil
 }
 
 var errNotRunning = errors.New("the firewall is not running")
@@ -178,8 +233,9 @@ func (m *Manager) dropRefused() error {
 	var v ConnVal
 	iter := m.conntrackMap.Iterate()
 	for iter.Next(&k, &v) {
+		out := v.FlagsSeen&ConnOutbound != 0
 		opened := k.Proto == unix.IPPROTO_UDP || k.Proto == unix.IPPROTO_TCP && v.FlagsSeen&(0x02|ConnOutbound) != 0
-		if opened && v.FlagsSeen&ConnReply == 0 && !policy.admits(k, v.FlagsSeen&ConnOutbound != 0) {
+		if opened && v.FlagsSeen&ConnReply == 0 && !policy.admits(k, out) && !policy.spares(k, v) {
 			refused = append(refused, ctEntry{k, v.FlagsSeen})
 		}
 	}
@@ -188,7 +244,7 @@ func (m *Manager) dropRefused() error {
 		// Only this mark says that a client opened it. An entry kept for a UDP flow
 		// of the host would make its next packet an answer.
 		if r.mark&ConnVerified != 0 {
-			m.placeInbound(policy, r.key, 1)
+			m.holdInbound(r.key, policy.refusedVal())
 		} else if e := m.conntrackMap.Delete(r.key); e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
 			err = errors.Join(err, e)
 		}
@@ -196,65 +252,97 @@ func (m *Manager) dropRefused() error {
 	return err
 }
 
-// placeInbound gives the connection k of a client an entry in the TCP state if the
-// policy admits it, and removes the outbound entry that TC makes of answers it sees
-// first. A refused connection gets one too when its answers may leave: it marks them
-// as answers and lets nothing in, and without it TC would make that entry again.
+// neverFresh is a time of last use that no uptime makes recent.
+const neverFresh = math.MaxUint64
+
+// refusedVal is the entry of a connection that the policy refuses: the client
+// stays out, and the answers meet the egress policy without TC taking them for a
+// connection of the host. Geo allow mode does not spare one that starts now.
+func (p *flowPolicy) refusedVal() ConnVal {
+	return ConnVal{FirstSeenNs: p.now, LastSeenNs: neverFresh, TCPState: 1}
+}
+
+// accepted reports whether the programs saw a client open the connection and the
+// host accept it.
+func (v ConnVal) accepted() bool {
+	return v.FlagsSeen&(ConnVerified|ConnReply|ConnOutbound) == ConnVerified
+}
+
+func hasAccepted(conns *ebpf.Map, k ConnKey) bool {
+	var v ConnVal
+	return found(conns, k, &v) && v.accepted()
+}
+
+// holdInbound gives the connection k of a client the entry v, unless the one of
+// the programs says as much, and removes the outbound entry that TC makes of
+// answers it sees first.
 //
 // The programs run meanwhile. While the outbound entry exists, XDP lets the client
 // in and marks the other as an entry of replies, and then TC makes the outbound one
 // again. So only a look that finds both as they should be ends this. A try ends with
 // the client out, the last one too.
-func (m *Manager) placeInbound(policy *flowPolicy, k ConnKey, state uint32) (admitted, written bool) {
-	v := ConnVal{FirstSeenNs: policy.now, LastSeenNs: policy.now, TCPState: state, FlagsSeen: ConnVerified | ConnHostAcked}
+func (m *Manager) holdInbound(k ConnKey, v ConnVal) (written bool) {
 	answers := reverseKey(k)
-	admitted = policy.admits(k, false)
-	none := !admitted && !policy.admits(answers, true)
-	for range placeTries {
+	for range holdTries {
 		var present ConnVal
-		exists := m.conntrackMap.Lookup(k, &present) == nil
-		// Geo allow mode spares a connection older than itself.
-		right := exists && present.FlagsSeen&(ConnVerified|ConnReply) == ConnVerified &&
-			(admitted || present.FirstSeenNs >= v.FirstSeenNs)
-		switch {
-		case none:
-			right = !exists
-			_ = m.conntrackMap.Delete(k)
-		case !right && m.conntrackMap.Update(k, v, ebpf.UpdateAny) == nil:
+		right := found(m.conntrackMap, k, &present)
+		if v.LastSeenNs == neverFresh {
+			// XDP changes both with every packet it lets in.
+			right = right && present.LastSeenNs == neverFresh && present.FlagsSeen&ConnReply == 0
+		} else {
+			right = right && present.accepted()
+		}
+		if !right && m.conntrackMap.Update(k, v, ebpf.UpdateAny) == nil {
 			written = true
 		}
 		if errors.Is(m.conntrackMap.Delete(answers), ebpf.ErrKeyNotExist) && right {
 			break
 		}
 	}
-	return admitted, written
+	return written
 }
 
-// takeOver writes e if the policy in force admits it. taken is false when the
-// programs already had such an entry.
-func (m *Manager) takeOver(e ctEntry, closing bool) (admitted, taken bool, err error) {
+// takeOver writes e if the policy in force admits it and counts the result. The
+// entry of a client's connection lets the answers past the egress policy, and the
+// kernel's table does not tell where the client's packets came in. So only a
+// connection that the programs accepted gets one, before the restart or since; the
+// packets of any other meet the policy in both directions.
+func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOverCount) error {
 	policy, release, err := m.lockPolicy()
 	if err != nil {
-		return false, false, err
+		return err
 	}
 	defer release()
-	state := uint32(1)
+	outbound := e.mark&ConnOutbound != 0
+	v := ConnVal{FirstSeenNs: policy.now, LastSeenNs: policy.now, TCPState: 1, FlagsSeen: e.mark}
 	if closing {
-		state = 2
+		v.TCPState = 2
 	}
-	if e.mark&ConnOutbound == 0 {
-		admitted, taken = m.placeInbound(policy, e.key, state)
-		return admitted, taken, nil
+	var present ConnVal
+	switch admitted := policy.admits(e.key, outbound); {
+	case !admitted && found(m.conntrackMap, e.key, &present) && policy.spares(e.key, present):
+		m.holdInbound(e.key, present)
+	case !admitted:
+		n.refused++
+		if !outbound {
+			m.holdInbound(e.key, policy.refusedVal())
+		}
+	case outbound:
+		if m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil {
+			n.taken++
+		}
+	case !hasAccepted(earlier, e.key) && !hasAccepted(m.conntrackMap, e.key):
+		n.unseen++
+	case m.holdInbound(e.key, v):
+		n.taken++
 	}
-	if !policy.admits(e.key, true) {
-		return false, false, nil
-	}
-	v := ConnVal{FirstSeenNs: policy.now, LastSeenNs: policy.now, TCPState: state, FlagsSeen: e.mark}
-	return true, m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil, nil
+	return nil
 }
 
-// copyForwarded writes the connections of the kernel's table that the policy admits.
-func (m *Manager) copyForwarded(ctx context.Context) error {
+type takeOverCount struct{ taken, refused, unseen int }
+
+// copyForwarded takes over the connections of the kernel's table.
+func (m *Manager) copyForwarded(ctx context.Context, earlier *ebpf.Map) error {
 	// Asking a kernel without the table would load it.
 	if _, err := os.Stat(ctCountPath); err != nil {
 		return nil
@@ -294,7 +382,8 @@ func (m *Manager) copyForwarded(ctx context.Context) error {
 	if err := s.SetReceiveTimeout(&wait); err != nil {
 		return err
 	}
-	start, taken, refused := time.Now(), 0, 0
+	start := time.Now()
+	var n takeOverCount
 	var failed error
 	req := nl.NewNetlinkRequest(int(netlink.ConntrackTable)<<8|nl.IPCTNL_MSG_CT_GET, unix.NLM_F_DUMP)
 	req.Sockets = map[int]*nl.SocketHandle{unix.NETLINK_NETFILTER: {Socket: s}}
@@ -309,22 +398,17 @@ func (m *Manager) copyForwarded(ctx context.Context) error {
 			return true
 		}
 		for _, e := range f.entries(over, route) {
-			admitted, written, err := m.takeOver(e, f.closing)
-			if err != nil {
+			if err := m.takeOver(e, f.closing, earlier, &n); err != nil {
 				failed = err
 				s.Close()
 				return false
 			}
-			if !admitted {
-				refused++
-			} else if written {
-				taken++
-			}
 		}
 		return true
 	})
-	if taken+refused > 0 {
-		m.log.Printf("took over %d forwarded connections in %v, %d refused by the policy", taken, time.Since(start).Round(time.Millisecond), refused)
+	if n != (takeOverCount{}) {
+		m.log.Printf("took over %d forwarded connections in %v, %d refused by the policy, %d the firewall did not see open",
+			n.taken, time.Since(start).Round(time.Millisecond), n.refused, n.unseen)
 	}
 	switch {
 	case failed != nil:

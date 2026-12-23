@@ -795,32 +795,44 @@ which marks the host degraded in the fleet view. The agent logs a WARN when a ma
 becomes full, at most once every 10 minutes for each map. A full map during a flood
 is the table doing its job: raise the scale only when it is full without one.
 
-**Restart and upgrade.** Nothing is pinned: every start creates its maps at the
-size it computes, so a change of size or of the agent version cannot meet an old
-map. Every restart loses the conntrack table, the detection counters, the jail,
-the bandwidth accounting and the geoip cache, whatever the size; the policy comes
-back from the last good state. Inbound flows to allowed ports pass and TC adopts
-them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers on
-the host's next outbound packet. A TCP connection the host forwards, of a container
-or a guest, has no socket here: with the policy back, and before it connects to the
-control plane, the start copies those that cross the interface from the kernel's own
-table (netfilter conntrack, which address translation uses). The interface may be a
-member of a bond or a bridge, or carry VLANs. The start copies only connections that
-both sides use and that the policy would let open now (IP lists, jail, geo, port
-policy). A forwarded connection that the policy refuses ends, also one opened before
-the policy was back. The log says how many were taken over and refused. 240000
-connections take about 6 seconds, or 14 with half a CPU; after 30 seconds the start
-goes on without the rest. Every packet still meets the port policy. Jail entries
-return when the WAF agent jails the address again. Geo allow mode starts its grace
-again; a forwarded connection must come from an allowed country. The start takes the
-connections from the kernel's own table. As on any container host, set `rp_filter` to 1
-and drop `NET_RAW` for containers that do not need it. The last good restore
-cannot fail on size, because the egress capacity does not depend on the scale. TC
-takes size and flags of every shared map from the XDP map, so a size difference
-between two objects cannot switch the firewall off. On a kernel that attaches TC
-through a legacy clsact filter (before 6.6), a start removes the `wafio_` filters that
-a killed agent left behind. Between the old programs detaching and the new ones
-attaching the host runs unfiltered; `docs/lab.md` has the measured time.
+**Restart and upgrade.** Every start creates its maps at the size it computes, so a
+change of size or of the agent version cannot meet an old map. One map outlives the
+agent: the conntrack table, pinned as `wafio_conntrack` in `--pin-path`
+(`/sys/fs/bpf/wafio`, for root only). The next start reads there which connections
+the firewall accepted, also after a crash, and then puts its own table in that place.
+The table keeps its memory while the agent is stopped, about 10 MB at the smallest
+scale and 76 MB at full scale; after an uninstall, remove the directory or reboot.
+Every restart begins with an empty conntrack table and loses the detection counters,
+the jail, the bandwidth accounting and the geoip cache, whatever the size; the policy
+comes back from the last good state. Inbound flows to allowed ports pass and TC
+adopts them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers
+on the host's next outbound packet.
+
+A TCP connection the host forwards, of a container or a guest, has no socket here:
+with the policy back, and before it connects to the control plane, the start copies
+those that cross the interface from the kernel's own table (netfilter conntrack,
+which address translation uses). The interface may be a member of a bond or a bridge,
+or carry VLANs. The start copies only connections that both sides use and that the
+policy would let open now (IP lists, jail, geo, port policy). A forwarded connection
+that the policy refuses ends, also one opened before the policy was back. One that a
+client opened must also have been accepted by the firewall, before the restart or
+after the attach. When a client opened it while no agent ran, it goes on under egress
+allow; under egress Deny All the client has to connect again. The first start after
+an upgrade from a version that did not keep the table (2.3.0 and older) treats all of
+them this way. The log says how many connections were taken over, how many were
+refused and how many the firewall did not see open. 240000 connections take about 7
+seconds, or twice that with half a CPU; after 30 seconds the start goes on without
+the rest. Every packet still meets the port policy. Jail entries return when the WAF
+agent jails the address again. Geo allow mode starts its grace again; a forwarded
+connection must come from an allowed country.
+
+The last good restore cannot fail on size, because the egress capacity does not
+depend on the scale. TC takes size and flags of every shared map from the XDP map, so
+a size difference between two objects cannot switch the firewall off. On a kernel
+that attaches TC through a legacy clsact filter (before 6.6), a start removes the
+`wafio_` filters that a killed agent left behind. Between the old programs detaching
+and the new ones attaching the host runs unfiltered; `docs/lab.md` has the measured
+time.
 
 **Known limits.** Under egress Deny All, a DNAT or container flow whose entry was
 evicted is cut until the client reconnects: the socket proof sees only sockets of

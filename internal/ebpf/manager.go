@@ -81,6 +81,7 @@ type Manager struct {
 	rateStateMap       *ebpf.Map
 	synStateMap        *ebpf.Map
 	conntrackMap       *ebpf.Map
+	takenOver          *ebpf.Map // conntrackMap once TakeOverForwarded ran on it
 	geoipMap           *ebpf.Map
 	geoBlockedMap      *ebpf.Map
 	geoCIDR4Map        *ebpf.Map
@@ -665,12 +666,6 @@ func (m *Manager) cleanup() {
 		m.tcColl = nil
 	}
 	m.resetSamplesLocked()
-
-	if m.cfg.PinPath != "" {
-		if err := os.RemoveAll(m.cfg.PinPath); err != nil {
-			m.log.Printf("WARN: remove pin path %s: %v", m.cfg.PinPath, err)
-		}
-	}
 
 	m.configMap = nil
 	m.allow4Map = nil
