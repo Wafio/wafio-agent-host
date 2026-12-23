@@ -1,6 +1,7 @@
 //! BPF-LSM at boot: the kernel command line that `lsm enable|disable|status` manages, and what a run does about the
 //! kernel it finds.
 
+pub(crate) mod command;
 #[cfg(test)]
 mod tests;
 

@@ -1,0 +1,25 @@
+Download security data required by the host/eBPF agent onto this machine.
+
+Run this command once after deploying the agent binary, and periodically
+to keep data up-to-date. No control-plane connection is needed.
+
+Components downloaded (host-agent profile):
+  geoip-country  GeoIP country database for XDP geo-blocking
+
+GeoIP provider:
+  • Default: DB-IP free databases (no account or license key required)
+  • With --maxmind-key: MaxMind GeoLite2 (free account at maxmind.com)
+
+After running, start the agent with:
+  --geoip-db  <dir>/geoip/country.mmdb
+
+Usage:
+  wafio-host-agent fetch-data [flags]
+
+Flags:
+      --dir string           Directory to store downloaded security data (default "/etc/wafio/security-data")
+      --force[=true|false]   Re-download even if files already exist
+  -h, --help[=true|false]    help for fetch-data
+      --maxmind-key string   MaxMind GeoLite2 license key (free at maxmind.com; overrides WAFIO_MAXMIND_LICENSE_KEY env)
+      --only string          Comma-separated subset to download: geoip-country (alias geoip)
+      --profile string       Preset component set; only "host-agent" exists here (the WAF set is wafio-waf-agent fetch-data) (default "host-agent")

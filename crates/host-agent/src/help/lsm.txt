@@ -1,0 +1,23 @@
+With BPF-LSM denial on, a Kill policy also fails the operation (exec, open,
+connect, module load, bpf) before it takes effect; the kill still follows.
+
+  enable   add bpf to the kernel's LSM list at boot (GRUB) when it is missing,
+           and set WAFIO_LSM_DENY=1; then reboot, or restart the agent
+           when the kernel already runs BPF-LSM
+  disable  set WAFIO_LSM_DENY=0 and remove the GRUB setting; restart the
+           agent to stop denying at once
+  status   show the kernel's LSM list, the GRUB setting and WAFIO_LSM_DENY
+
+Usage:
+  wafio-host-agent lsm [command]
+
+Available Commands:
+  disable     Turn BPF-LSM denial off
+  enable      Turn BPF-LSM denial on
+  status      Show the BPF-LSM settings
+
+Flags:
+      --env-file string     the agent's environment file (default "/etc/wafio/host-agent.env")
+  -h, --help[=true|false]   help for lsm
+
+Use "wafio-host-agent lsm [command] --help" for more information about a command.

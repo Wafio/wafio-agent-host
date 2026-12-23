@@ -1,0 +1,53 @@
+wafio-host-agent attaches XDP/TC programs to a network interface to perform
+kernel-level L3/L4 firewalling (block-list, allow-list, geo-block, rate limit,
+SYN-flood mitigation) and/or runtime security tracing (syscall monitoring,
+process attestation).
+
+Exactly one instance should run per host/VM/K8s-node. It streams telemetry to
+a WAFio control plane over gRPC with mutual TLS (--grpc-server, --grpc-client-cert,
+--grpc-client-key and --grpc-ca-cert). Without a complete gRPC setup it sends no
+telemetry.
+
+For HTTP/WAF inspection, deploy wafio-waf-agent alongside this binary.
+
+Usage:
+  wafio-host-agent [flags]
+  wafio-host-agent [command]
+
+Available Commands:
+  fetch-data  Download security data required by the host agent
+  help        Help about any command
+  lsm         Switch BPF-LSM denial of Kill policies on or off for this host
+
+Flags:
+      --agent-api-key string                      DEPRECATED: the control plane ignores it; kept so old unit files still start
+      --agent-name string                         friendly process name shown in the control plane (defaults to hostname)
+      --ebpf[=true|false]                         enable eBPF kernel-level firewall (requires CAP_BPF) (default true)
+      --ebpf-map-scale string                     size of the preallocated eBPF maps: auto (by host memory) or a number above 0 and at most 1 (env WAFIO_EBPF_MAP_SCALE) (default "auto")
+      --geoip-db string                           path to MaxMind GeoLite2-Country.mmdb (enables geo-blocking)
+      --grpc-ca-cert string                       mTLS CA cert PEM file     (e.g. /etc/wafio/agent/ca.crt)
+      --grpc-client-cert string                   mTLS client cert PEM file (e.g. /etc/wafio/agent/client.crt)
+      --grpc-client-key string                    mTLS client key PEM file  (e.g. /etc/wafio/agent/client.key)
+      --grpc-server string                        control plane gRPC address (host:port, e.g. wafio.example.com:9090)
+      --grpc-server-name string                   SNI override for gRPC TLS verification (defaults to grpc-server hostname)
+  -h, --help[=true|false]                         help for wafio-host-agent
+      --host-key string                           WAFio Host Key (wafh_...) issued in the web panel; identifies the host on the gRPC stream
+      --interface string                          network interface for XDP/TC attachment (default "eth0")
+      --listen string                             local control/callback HTTP listen address (default "127.0.0.1:18089")
+      --local-api-jail-token-group string         group allowed to read host-agent-jail.token (beside the token file), which authorizes the jail push alone (default: --local-api-token-group; env WAFIO_LOCAL_API_JAIL_TOKEN_GROUP)
+      --local-api-token-file string               where the per-start local API token is written (default /run/wafio/host-agent.token; env WAFIO_LOCAL_API_TOKEN_FILE)
+      --local-api-token-group string              group allowed to read the token file (mode 0640 instead of 0600), e.g. the WAF agent's service group for IP-jail pushes (env WAFIO_LOCAL_API_TOKEN_GROUP)
+      --lsm-deny[=true|false]                     Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM (env WAFIO_LSM_DENY; see wafio-host-agent lsm enable)
+      --pin-path string                           bpffs pin path for eBPF maps (default "/sys/fs/bpf/wafio")
+      --protected-exe-paths strings               absolute executable paths never killed by enforcement, comma-separated (env WAFIO_PROTECTED_EXE_PATHS)
+      --protected-processes strings               extra executable basenames never killed by enforcement, comma-separated; added to the built-in sshd,sshd-session,sshd-auth,systemd,systemd-journald,containerd,dockerd,kubelet,systemd-executor,nginx (env WAFIO_PROTECTED_PROCESSES)
+      --protected-replace-defaults[=true|false]   replace the built-in protected names and unit-bound paths (WAF agent, systemd-networkd) instead of extending them (env WAFIO_PROTECTED_REPLACE_DEFAULTS)
+      --server-require-https[=true|false]         no longer used; kept so old unit files still start (env WAFIO_SERVER_REQUIRE_HTTPS)
+      --server-url string                         no longer used: telemetry goes over the gRPC stream only; kept so old unit files still start
+      --tc-obj string                             path to compiled TC BPF object (default "/etc/wafio/ebpf/wafio_tc.o")
+      --trace[=true|false]                        enable eBPF runtime security tracing
+      --trace-obj string                          path to compiled trace BPF object (default "/etc/wafio/ebpf/wafio_trace.o")
+      --xdp-mode string                           XDP attach mode: auto|skb|driver|hw (default "auto")
+      --xdp-obj string                            path to compiled XDP BPF object (default "/etc/wafio/ebpf/wafio_xdp.o")
+
+Use "wafio-host-agent [command] --help" for more information about a command.

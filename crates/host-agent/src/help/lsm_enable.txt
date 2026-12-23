@@ -1,0 +1,10 @@
+Turn BPF-LSM denial on
+
+Usage:
+  wafio-host-agent lsm enable [flags]
+
+Flags:
+  -h, --help[=true|false]   help for enable
+
+Global Flags:
+      --env-file string   the agent's environment file (default "/etc/wafio/host-agent.env")
