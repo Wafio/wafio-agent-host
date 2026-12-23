@@ -48,6 +48,9 @@ type firewallEnv struct {
 	geoAllow bool
 	// allowlistPorts: the attached XDP object matches allowlist port scopes.
 	allowlistPorts bool
+	// acceptRefused judges a refused policy against the one in force; nil
+	// without a firewall.
+	acceptRefused func(wafebpf.FirewallSafetyInput, bool, error) ([]wafebpf.FirewallWarning, error)
 }
 
 // The SSH ports of the running host; replaced in tests.
@@ -71,6 +74,7 @@ func currentFirewallEnv() firewallEnv {
 		env.exemptions = mgr.HostFirewallEnv().Exemptions
 		env.geoAllow = mgr.GeoAllowSupported()
 		env.allowlistPorts = mgr.AllowlistPortsSupported()
+		env.acceptRefused = mgr.AcceptRefusedSSH
 	}
 	env.controlPlaneUnpinned = cfg != nil && pinnedCPEndpoints.Load() == nil
 	return env
@@ -146,8 +150,12 @@ func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.Fire
 	// Same guard as the control plane and the local API; objects
 	// without the exemptions refuse states that need them.
 	warnings, err := wafebpf.ValidateHostFirewall(in, env.exemptions)
-	if err != nil && s.saved {
+	switch {
+	case err == nil:
+	case s.saved:
 		warnings, err = restoreDespite(in, env.exemptions, err)
+	case env.acceptRefused != nil:
+		warnings, err = env.acceptRefused(in, env.exemptions, err)
 	}
 	if err != nil {
 		return nil, err

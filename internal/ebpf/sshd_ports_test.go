@@ -58,3 +58,58 @@ func TestIsSSHDaemon(t *testing.T) {
 		}
 	}
 }
+
+// A change is refused only when it takes SSH access away: root's sshd on 22, a
+// user's on 2222, and a policy in force that opens 2222 only.
+func TestGuardJudgesAChangeAgainstThePolicyInForce(t *testing.T) {
+	conntrack := &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}}
+	denyAll := &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}
+	allowAll := &PortPolicyConfigAPI{DefaultIngress: "allow", DefaultEgress: "allow"}
+	allow := func(ports ...uint16) (rules []PortPolicyAPI) {
+		for _, p := range ports {
+			rules = append(rules, PortPolicyAPI{Port: p, Proto: "tcp", Direction: "ingress", Action: "allow"})
+		}
+		return rules
+	}
+	env := HostFirewallEnv{Exemptions: true, SSHPorts: []uint16{22}, NamedSSHPorts: []uint16{22, 2222}}
+	inForce := func(policy *PortPolicyConfigAPI, ports ...uint16) fakeFirewallState {
+		return fakeFirewallState{cfg: conntrack, policy: policy, rules: allow(ports...), env: env}
+	}
+	for _, tc := range []struct {
+		name   string
+		state  fakeFirewallState
+		pushed []uint16
+		accept bool
+		report []uint16
+	}{
+		{"22 was not open: 2222 alone stays", inForce(denyAll, 2222), []uint16{2222, 80}, true, []uint16{22, 2222}},
+		{"22 was not open: 2222 is taken away", inForce(denyAll, 2222), []uint16{80}, false, []uint16{22, 2222}},
+		{"no SSH port was open", inForce(denyAll, 80), []uint16{80, 443}, true, []uint16{22}},
+		{"no SSH port was open, nothing allowed", inForce(denyAll, 80), nil, false, []uint16{22}},
+		{"22 is taken away", inForce(denyAll, 22, 2222), []uint16{2222}, false, []uint16{22}},
+		{"no policy in force", inForce(allowAll), []uint16{2222}, false, []uint16{22}},
+	} {
+		in := FirewallSafetyInput{Config: conntrack, PortPolicyConfig: denyAll, PortPolicies: allow(tc.pushed...), SSHPorts: env.SSHPorts}
+		_, refusal := ValidateHostFirewall(in, true)
+		if refusal == nil {
+			t.Fatalf("%s: the strict check passes", tc.name)
+		}
+		warnings, err := judgeRefusedSSH(tc.state, in, true, refusal)
+		if (err == nil) != tc.accept {
+			t.Errorf("%s: %v, want accept = %v", tc.name, err, tc.accept)
+		}
+		if tc.accept && (len(warnings) != 1 || !strings.Contains(warnings[0].Message, "22/tcp")) {
+			t.Errorf("%s: warnings %v, want one that names 22/tcp", tc.name, warnings)
+		}
+		// The local API judges a write the same way.
+		ch := localFirewallChange{upserts: allow(tc.pushed...)}
+		if tc.accept {
+			if _, err := validateLocalFirewallChange(tc.state, ch); err != nil {
+				t.Errorf("%s: local write refused: %v", tc.name, err)
+			}
+		}
+		if got := reportedSSHPorts(tc.state); !slices.Equal(got, tc.report) {
+			t.Errorf("%s: reported %v, want %v", tc.name, got, tc.report)
+		}
+	}
+}

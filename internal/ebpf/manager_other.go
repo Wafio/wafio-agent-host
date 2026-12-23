@@ -85,7 +85,7 @@ func (m *Manager) ListEgressBlocklist(_ int) ([]EgressBlocklistEntry, error) {
 func (m *Manager) SetControlPlaneEndpoints(_ []netip.AddrPort) error { return ErrNotSupported }
 func (m *Manager) ExpectControlPlane()                               {}
 func (m *Manager) HostFirewallEnv() HostFirewallEnv {
-	return HostFirewallEnv{SSHPorts: DetectSSHDPorts()}
+	return HostFirewallEnv{SSHPorts: DetectSSHDPorts(), NamedSSHPorts: NamedSSHPorts()}
 }
 func (m *Manager) LiveBlocks() ([]BlocklistEntry, []EgressBlocklistEntry, error) {
 	return nil, nil, ErrNotSupported

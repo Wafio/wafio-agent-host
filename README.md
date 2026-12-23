@@ -141,6 +141,12 @@ At start the agent restores the saved policy. If this check refuses it, but it
 allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 
+A change to a running firewall is refused only when it takes SSH access away.
+When the policy in force does not open the required port either, the change is
+applied and the log names the port, as long as it keeps an SSH port that is open
+now. In that state the agent also reports the open SSH ports to the control
+plane, so that the policy can still be edited there.
+
 ### Kill with BPF-LSM
 
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`

@@ -75,3 +75,27 @@ func TestRefusedFirewallPartLeavesTheTracePolicies(t *testing.T) {
 		t.Fatalf("trace policies %v", got)
 	}
 }
+
+// A policy pushed to a running host is judged against the one in force; the
+// restore of the saved policy is not.
+func TestRefusedPolicyIsJudgedAgainstTheOneInForce(t *testing.T) {
+	denyAll := &wafebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}
+	cfg := &wafebpf.FullConfigAPI{Global: wafebpf.GlobalConfigAPI{EnableConntrack: true}}
+	asked := 0
+	env := firewallEnv{sshPorts: []uint16{22}, exemptions: true,
+		acceptRefused: func(wafebpf.FirewallSafetyInput, bool, error) ([]wafebpf.FirewallWarning, error) {
+			asked++
+			return []wafebpf.FirewallWarning{{Code: "SSH_ALLOW_REQUIRED"}}, nil
+		}}
+	s := &ebpfDesiredState{Config: cfg, PortPolicyConfig: denyAll}
+	if warnings, err := validateEBPFStateWith(s, env); err != nil || len(warnings) != 1 || asked != 1 {
+		t.Fatalf("warnings %v, error %v, asked %d times", warnings, err, asked)
+	}
+	namedWas := namedSSHPorts
+	t.Cleanup(func() { namedSSHPorts = namedWas })
+	namedSSHPorts = func() []uint16 { return nil }
+	s.saved = true
+	if _, err := validateEBPFStateWith(s, env); err == nil || asked != 1 {
+		t.Fatalf("error %v, asked %d times, want the restore judged alone", err, asked)
+	}
+}
