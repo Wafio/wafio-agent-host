@@ -119,7 +119,9 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk; do ln -s busybox $r/bin/$a; done
   cp /usr/sbin/nft /bin/sleep $r/bin/
   cp -L --parents $(ldd /usr/sbin/nft /bin/sleep | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
-  mkdir $r/images; truncate -s 16M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal $r/images.ext4
+  # usr-bin/true is mounted over /usr/bin: a program there on a file system with generations.
+  mkdir -p $r/images /tmp/seed/usr-bin; cp /bin/busybox /tmp/seed/usr-bin/true
+  truncate -s 16M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal -d /tmp/seed $r/images.ext4
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -137,7 +139,7 @@ for k in "${kernels[@]}"; do
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
   grep -E '^(LAB-BEGIN|LAB-NO-RESULT|--- )' "$log" || true
-  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT|--- SKIP: TestVMScenario)' "$log"; then
+  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT| *--- SKIP: TestVMScenario)' "$log"; then
     echo "   FAILED (see $log)"
     failed=$((failed + 1))
   fi
