@@ -163,7 +163,8 @@ func validateEBPFStateWith(s *ebpfDesiredState, env firewallEnv) ([]wafebpf.Fire
 // port that a process named sshd or dropbear listens on (22 when none does):
 // the check of the SSH port must not leave the host without a firewall.
 func restoreDespite(in wafebpf.FirewallSafetyInput, exemptions bool, refusal error) ([]wafebpf.FirewallWarning, error) {
-	if code, _ := wafebpf.FirewallErrorCode(refusal); code != "SSH_ALLOW_REQUIRED" && code != "WILDCARD_BLOCK_NEEDS_ALLOWLIST" {
+	code, _ := wafebpf.FirewallErrorCode(refusal)
+	if code != "SSH_ALLOW_REQUIRED" && code != "WILDCARD_BLOCK_NEEDS_ALLOWLIST" {
 		return nil, refusal
 	}
 	in.SSHPorts = namedSSHPorts()
@@ -171,8 +172,8 @@ func restoreDespite(in wafebpf.FirewallSafetyInput, exemptions bool, refusal err
 	if err != nil {
 		return nil, refusal
 	}
-	log.Printf("[ebpf-grpc] warning: the saved firewall policy is restored, though it does not open the port SSH is found on now; allow that port in the policy: %v", refusal)
-	return warnings, nil
+	// The apply logs it: the parse runs the same check and drops the warnings.
+	return append(warnings, wafebpf.FirewallWarning{Code: code, Message: "the saved firewall policy is restored, though it does not open the port SSH is found on now; allow that port in the policy: " + refusal.Error()}), nil
 }
 
 // normalizeEBPFState rewrites values an older control plane may still

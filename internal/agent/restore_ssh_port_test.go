@@ -2,7 +2,11 @@ package agent
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 // A saved policy that the check of the SSH port refuses is restored when it
@@ -33,9 +37,16 @@ func TestSavedPolicyIsRestoredWhereTheSSHCheckGotStricter(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			// The apply checks the same state again.
-			if _, err := validateEBPFStateWith(state, currentFirewallEnv()); err != nil {
+			// The apply checks the same state again, and logs what it returns.
+			warnings, err := validateEBPFStateWith(state, currentFirewallEnv())
+			if err != nil {
 				t.Errorf("%s, restoring=%t, at the apply: %v", tc.name, restoring, err)
+			}
+			said := slices.ContainsFunc(warnings, func(w wafebpf.FirewallWarning) bool {
+				return strings.Contains(w.Message, "saved firewall policy is restored")
+			})
+			if !said {
+				t.Errorf("%s, restoring=%t: no warning about the restore in %v", tc.name, restoring, warnings)
 			}
 		}
 	}
