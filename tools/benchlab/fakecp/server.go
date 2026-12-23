@@ -43,6 +43,8 @@ type server struct {
 	gen    atomic.Int64
 	// profile is the firewall profile pushed on the next connect.
 	profile atomic.Value
+	// desired is the last bundle of /push/raw; it replaces the profile on connect.
+	desired atomic.Value
 }
 
 func (s *server) Stream(stream agentv1.AgentControl_StreamServer) error {
@@ -98,9 +100,20 @@ func (s *server) greet(hello *agentv1.Hello) error {
 			return err
 		}
 	}
+	if body, ok := s.desired.Load().([]byte); ok {
+		_, err := s.pushBundle("lab", body, true)
+		return err
+	}
 	profile, _ := s.profile.Load().(string)
 	_, err := s.pushState(profile, nil)
 	return err
+}
+
+// pushRaw sends body as it is and keeps it for later connections, as a control
+// plane keeps the desired state of a host.
+func (s *server) pushRaw(body []byte) (cpadmin.Sent, error) {
+	s.desired.Store(body)
+	return s.pushBundle("lab", body, true)
 }
 
 // pushState sends a firewall state and returns the time it was handed over

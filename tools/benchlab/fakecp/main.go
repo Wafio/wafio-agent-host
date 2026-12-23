@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -92,6 +93,15 @@ func adminMux(srv *server, counts *counters) *http.ServeMux {
 	})
 	mux.HandleFunc("POST /push/policies", func(w http.ResponseWriter, r *http.Request) {
 		s, err := srv.pushPolicies(r.URL.Query().Get("set"))
+		reply(w, s, err)
+	})
+	mux.HandleFunc("POST /push/raw", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		s, err := srv.pushRaw(body)
 		reply(w, s, err)
 	})
 	return mux
