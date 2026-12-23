@@ -12,6 +12,7 @@ mod error;
 pub mod fake;
 mod firewall_maps;
 mod firewall_program;
+mod inode;
 mod loader;
 mod lsm_maps;
 mod map;
@@ -27,6 +28,7 @@ pub use firewall_maps::FirewallMaps;
 pub use firewall_program::{
     FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, XdpMode,
 };
+pub use inode::inode_generation;
 pub use lsm_maps::LsmMaps;
 pub use map::{BoxMap, Map, PerCpu};
 pub use reader::{PerfReader, RingReader, Stop};
