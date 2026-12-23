@@ -716,6 +716,9 @@ func TestKernelRulesKeepTheirScope(t *testing.T) {
 		t.Errorf("action by call %v, want %v", actions, want)
 	}
 
+	if os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
+		t.Skip("the Kill rule ends every process of the machine that renames a file: set WAFIO_EBPF_VM_SCENARIOS=1 inside a disposable VM")
+	}
 	setRule(ActionKill)
 	for _, tc := range []struct {
 		do   string
