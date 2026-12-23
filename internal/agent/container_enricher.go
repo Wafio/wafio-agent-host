@@ -9,9 +9,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/agentcore"
 )
 
 // ContainerInfo holds metadata about a running container, used to enrich
@@ -76,11 +79,11 @@ func containerSocketCandidates() []string {
 	if s := strings.TrimSpace(os.Getenv("WAFIO_CONTAINER_SOCKET")); s != "" {
 		return []string{s}
 	}
-	return []string{
-		defaultDockerSocket,
-		"/run/podman/podman.sock",
-		os.Getenv("XDG_RUNTIME_DIR") + "/docker.sock", // rootless docker
+	cands := []string{defaultDockerSocket, "/run/podman/podman.sock"}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) {
+		cands = append(cands, filepath.Join(dir, "docker.sock")) // rootless docker
 	}
+	return cands
 }
 
 // NewContainerEnricher creates a ContainerEnricher that polls a
@@ -119,6 +122,8 @@ func (e *ContainerEnricher) rotateSocket() {
 	if len(cands) <= 1 {
 		return
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	for i, c := range cands {
 		if c == e.socketPath {
 			e.setSocket(cands[(i+1)%len(cands)])
@@ -126,6 +131,24 @@ func (e *ContainerEnricher) rotateSocket() {
 		}
 	}
 	e.setSocket(cands[0])
+}
+
+// runtime is the client and base URL of the current socket; rotateSocket swaps
+// them while requests run.
+func (e *ContainerEnricher) runtime() (*http.Client, string) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.client, e.baseURL
+}
+
+// get requests path from the runtime.
+func (e *ContainerEnricher) get(path string) (*http.Response, error) {
+	client, base := e.runtime()
+	req, err := http.NewRequest(http.MethodGet, base+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	return client.Do(req)
 }
 
 // Start keeps the container map fresh: an event stream against the runtime
@@ -163,23 +186,21 @@ type dockerEvent struct {
 // with backoff until ctx is cancelled. Every reconnect triggers a full
 // refresh to repair state missed while disconnected.
 func (e *ContainerEnricher) watchEvents(ctx context.Context) {
-	backoff := time.Second
+	var backoff agentcore.ReconnectBackoff
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := e.streamEvents(ctx)
+		started := time.Now()
+		_ = e.streamEvents(ctx) // any end of the stream leads to a reconnect
 		if ctx.Err() != nil {
 			return
 		}
 		_ = e.refresh() // reconcile missed events
-		if err != nil {
-			time.Sleep(backoff)
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-		} else {
-			backoff = time.Second
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff.Delay(time.Since(started))):
 		}
 	}
 }
@@ -188,12 +209,15 @@ func (e *ContainerEnricher) watchEvents(ctx context.Context) {
 // enriched immediately (single inspect); die/destroy evict the entry. The
 // connection stays open until the runtime or ctx ends.
 func (e *ContainerEnricher) streamEvents(ctx context.Context) error {
+	current, base := e.runtime()
 	req, err := http.NewRequestWithContext(ctx, "GET",
-		e.baseURL+`/events?filters={"type":["container"]}`, nil)
+		base+`/events?filters={"type":["container"]}`, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := e.client.Do(req)
+	// The client's Timeout covers reading the body, which here never ends.
+	client := &http.Client{Transport: current.Transport}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -236,11 +260,7 @@ type dockerInspectFull struct {
 // enrichContainerNow upserts one container into the lookup maps right after
 // a runtime start/restart event: no waiting for the next poll tick.
 func (e *ContainerEnricher) enrichContainerNow(containerID string) {
-	req, err := http.NewRequest("GET", e.baseURL+"/containers/"+containerID+"/json", nil)
-	if err != nil {
-		return
-	}
-	resp, err := e.client.Do(req)
+	resp, err := e.get("/containers/" + containerID + "/json")
 	if err != nil {
 		return
 	}
@@ -446,12 +466,7 @@ type dockerContainer struct {
 }
 
 func (e *ContainerEnricher) listContainers() ([]*ContainerInfo, error) {
-	req, err := http.NewRequest("GET", e.baseURL+"/containers/json?all=false", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-
-	resp, err := e.client.Do(req)
+	resp, err := e.get("/containers/json?all=false")
 	if err != nil {
 		return nil, fmt.Errorf("docker socket: %w", err)
 	}
@@ -506,11 +521,7 @@ type dockerInspect struct {
 
 // inspectIsPrivileged checks if a container is running with --privileged.
 func (e *ContainerEnricher) inspectIsPrivileged(containerID string) bool {
-	req, err := http.NewRequest("GET", e.baseURL+"/containers/"+containerID+"/json", nil)
-	if err != nil {
-		return false
-	}
-	resp, err := e.client.Do(req)
+	resp, err := e.get("/containers/" + containerID + "/json")
 	if err != nil {
 		return false
 	}
@@ -531,11 +542,7 @@ func (e *ContainerEnricher) inspectIsPrivileged(containerID string) bool {
 // the only reliable way to correlate eBPF cgroup_id with Docker containers
 // since the Docker API doesn't expose cgroup IDs directly.
 func (e *ContainerEnricher) inspectCgroup(containerID string) ([]uint64, string) {
-	req, err := http.NewRequest("GET", e.baseURL+"/containers/"+containerID+"/json", nil)
-	if err != nil {
-		return nil, ""
-	}
-	resp, err := e.client.Do(req)
+	resp, err := e.get("/containers/" + containerID + "/json")
 	if err != nil {
 		return nil, ""
 	}
