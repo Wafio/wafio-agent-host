@@ -22,9 +22,9 @@ func ringRecord(eventType, severity, procFlags, aux uint32, filename string) []b
 	return b
 }
 
-// A stored policy of any action keeps to what it matched when it was written: a path
-// that reads differently now matches as it read then. One with full coverage matches
-// them all.
+// A stored policy of any action keeps to what it matched when it was written: a call
+// its event type did not stand for leaves no trace in it, and a path that reads
+// differently now matches as it read then. One with full coverage matches them all.
 func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 	fakeProcCWD(t, 4242, nil)
 	fakeProcFD(t, 4242, 5, "/etc")
@@ -41,6 +41,9 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 		record  []byte
 		matches bool
 	}{
+		{"setuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 0, 0, ""), true},
+		{"setresuid", "setuid", "", ringRecord(TraceSetuid, SevCritical, 2<<traceEvtCallShift, 0, ""), false},
+		{"pkey_mprotect for a policy on every event", "", "", ringRecord(TraceMprotect, SevLow, 7<<traceEvtCallShift, 0, ""), false},
 		{"chown below a descriptor", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), false},
 		{"chown matched by its name", "chown", "passwd", ringRecord(TraceChown, SevHigh, traceEvtDirfds, 5, "passwd"), true},
 		{"chown of an absolute path", "chown", "/etc/", ringRecord(TraceChown, SevHigh, traceEvtDirfds, atFDCWDDetail, "/etc/passwd"), true},

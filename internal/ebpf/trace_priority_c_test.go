@@ -14,7 +14,7 @@ func tracePriorityHarness(t *testing.T, body string) string {
 	t.Helper()
 	src := `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
 typedef int32_t __s32; typedef int64_t __s64;
-` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_", "TRACE_SHARE_") +
+` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_", "TRACE_SHARE_", "TRACE_CALL_") +
 		bpfSourceDefines(t, "wafio_trace.c", "TRACE_ROUTE_", "TRACE_RATE_") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_config") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_rule") +
@@ -562,13 +562,23 @@ int main(void) {
 	}
 }
 
-// An open whose path is longer than the event holds is a kill candidate: the name
-// that would select it is not in the copy.
-func TestTraceCutPathRoute(t *testing.T) {
+// An event of a call that Kill policies do not cover is recorded and alerted on
+// like any other, but is no kill candidate. An open whose path is longer than the
+// event holds is one: the name that would select it is not in the copy.
+func TestTraceRecordOnlyAndCutPathRoute(t *testing.T) {
 	out := tracePriorityHarness(t, `
 int main(void) {
   cfg0.enabled = 1; cfg0.event_mask_lo = 0xffffffffu; cfg0.min_severity = SEV_INFO;
   ctl0.attached = 1; ctl0.open_names = 1;
+  rules[13].enabled = 1; rules[13].min_severity = SEV_INFO;
+  struct wafio_event e = { 13, SEV_CRITICAL, TRACE_ACTION_MONITOR, 0, "" };
+  e.proc_flags = TRACE_CALL_SETRESUID << TRACE_EVT_CALL_SHIFT;
+  submit_event(&e);
+  EXPECT(trace_priority_events.n == 0 && trace_events.n == 1, "recorded call routed as a kill candidate");
+  e.proc_flags = 0;
+  submit_event(&e);
+  EXPECT(trace_priority_events.n == 1, "covered call not routed");
+
   static char path[400];
   memset(path, 'a', 399); path[0] = '/';
   reset(); page_mapped = 1;

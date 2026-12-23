@@ -95,6 +95,7 @@
 /* AT_FDCWD as a u32 dirfd, also for the syscalls without one (open, creat,
  * unlink, chmod): their relative paths are CWD-relative. */
 #define TRACE_AT_FDCWD ((__u32)-100)
+#define TRACE_ID_KEEP  ((__u32)-1) /* chown, setreuid: leave this id as it is */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE CONFIG: per-event-type enable/disable (key=0, single entry)
@@ -309,13 +310,35 @@ struct wafio_event {
 /* args holds a directory read during the syscall (trace_record_dir): the names
  * of its path, leaf first, one per TRACE_DIR_NAME bytes, empty at a mount point.
  * A rename uses the slots from TRACE_DIR_RENAME on, for the new dirfd, and keeps
- * its new name before them. */
+ * its new name before them. fchmod and fchown, whose filename is empty: the path of
+ * the file itself. */
 #define TRACE_EVT_DIR             (1u << 13)
 #define TRACE_DIR_NAME   64
 #define TRACE_DIR_SLOTS  16
 #define TRACE_DIR_RENAME 8
 /* rename events: the new path did not fit args. */
 #define TRACE_EVT_ARGS_CUT        (1u << 14)
+/* Bits 24-31: the call, when it is not one of those the event type stood for
+ * before (0). Such an event is recorded and correlated for alerts; no policy
+ * matches it. */
+#define TRACE_EVT_CALL_SHIFT 24
+#define TRACE_CALL_SETREUID     1
+#define TRACE_CALL_SETRESUID    2
+#define TRACE_CALL_SETREGID     3
+#define TRACE_CALL_SETRESGID    4
+#define TRACE_CALL_DUP2         5
+#define TRACE_CALL_PKEY         7   /* pkey_mprotect */
+#define TRACE_CALL_MOVE_MOUNT   8
+#define TRACE_CALL_CHOWN        9
+#define TRACE_CALL_LCHOWN       10
+#define TRACE_CALL_FCHOWN       11
+#define TRACE_CALL_FCHMOD       12
+#define TRACE_CALL_TGKILL       13
+#define TRACE_CALL_TKILL        14  /* flags = thread id */
+#define TRACE_CALL_SIGQUEUE     15  /* rt_sigqueueinfo, rt_tgsigqueueinfo */
+#define TRACE_CALL_PIDFD        16  /* pidfd_send_signal; flags = the pidfd */
+#define TRACE_CALL_LINK         19  /* rename event: old = the file, new = the link */
+#define TRACE_CALL_SYMLINK      20  /* rename event: old = the text of the link */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

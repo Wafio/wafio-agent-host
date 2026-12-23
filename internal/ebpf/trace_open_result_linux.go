@@ -39,7 +39,7 @@ var openResultSyscalls = []string{"openat", "openat2", "open", "creat"}
 // path was unreadable at entry (trace_late_pending). execve also needs the probe
 // that finishes a successful exec.
 var lateSyscalls = []string{"execve", "execveat", "unlinkat", "unlink", "renameat2", "renameat", "rename",
-	"fchmodat", "fchmodat2", "chmod", "fchownat"}
+	"fchmodat", "fchmodat2", "chmod", "fchownat", "chown", "lchown"}
 
 // openResultReady reports whether the kernel may hold opens back for their
 // result: every open entry probe that is attached has its exit probe attached

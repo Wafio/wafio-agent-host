@@ -130,6 +130,17 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	if !isFileEventType(r.EventType) {
 		return
 	}
+	if r.call() == traceCallSymlink {
+		// The text of a symlink starts from the link, which is resolved below.
+		text := te.Filename
+		te.Filename = ""
+		defer func() {
+			te.Filename = text
+			if filepath.IsAbs(te.Args) {
+				te.Filename = joinRelative(filepath.Dir(te.Args), text)
+			}
+		}()
+	}
 	joinRecordedDir(r, te)
 	relFn := te.Filename != "" && !filepath.IsAbs(te.Filename)
 	relArgs := r.EventType == TraceRename && te.Args != "" && !filepath.IsAbs(te.Args)

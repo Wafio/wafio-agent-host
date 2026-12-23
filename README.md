@@ -441,6 +441,26 @@ is the `array`.
 
 ### What the trace records
 
+The trace object records system calls at their entry, by event type. A type also
+covers the calls that do the same thing, and the event names the one that was used,
+for example `setuid(0) requested [setresuid]`:
+
+| Event | Also recorded for | Only when |
+|---|---|---|
+| `kill` | `tgkill`, `tkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` | the target is another process and the signal is not 0 |
+| `rename` | `link`, `linkat`, `symlink`, `symlinkat` | always; the file is the old name, the arguments hold the new one |
+| `chmod` | `fchmod` | the file gains a set-ID, execute or world-write bit |
+| `chown` | `chown`, `lchown`, `fchown` | `fchown`: the owner changes |
+| `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that holds ID 0 nowhere takes it with its capability |
+| `mprotect` | `pkey_mprotect` | always |
+| `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
+| `mount` | `move_mount` | always |
+
+Enforcement policies, whatever their action, and kill chains match the calls in the
+first column. The events of the second column are recorded and go to the detection
+rules. BPF-LSM denial works on the operation itself, whichever call asks for it (see
+"Kill with BPF-LSM").
+
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
@@ -454,8 +474,8 @@ in a path stay as they are. The event says how sure its values are:
   not be read. `args_unreadable` is set.
 - `[path of N bytes, the middle is missing]`: the event holds 255 bytes from each end
   of a path. Up to 510 bytes it is whole.
-- `path_unresolved`: the directory of the path had no name any more when the agent
-  looked.
+- `path_unresolved`: the directory of the path, or the file behind a descriptor, had
+  no name any more when the agent looked.
 
 The marks do not change what a policy matches.
 

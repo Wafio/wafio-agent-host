@@ -755,6 +755,10 @@ static __always_inline void enforce_check(struct wafio_event *evt)
     if (evt->severity < rule->min_severity)
         return;
 
+    /* A policy covers the calls its event type stood for when it was made. */
+    if (evt->proc_flags >> TRACE_EVT_CALL_SHIFT)
+        return;
+
     /* Record the enforcement action in the event */
     evt->action    = rule->action;
     evt->policy_id = rule->policy_id;
@@ -798,6 +802,8 @@ static __always_inline int trace_is_kill_candidate(const struct wafio_event *evt
         return 0;
     if (evt->action == TRACE_ACTION_KILL)
         return 1;
+    if (evt->proc_flags >> TRACE_EVT_CALL_SHIFT)
+        return 0; /* no policy covers it (enforce_check) */
     __u32 type = evt->event_type;
     struct trace_priority_rule *rule = bpf_map_lookup_elem(&trace_priority_rules, &type);
     return rule && rule->enabled && evt->severity >= rule->min_severity;
@@ -1067,6 +1073,20 @@ static __always_inline struct file *trace_fd_file(__u32 fd)
     return file;
 }
 
+/* Whether a descriptor of this process is an IPv4 or IPv6 socket that can carry
+ * data: one that listens cannot. */
+static __always_inline int trace_fd_is_inet(__u32 fd)
+{
+    struct file *file = trace_fd_file(fd);
+    if (!file || (BPF_CORE_READ(file, f_inode, i_mode) & 0170000) != 0140000 /* S_IFSOCK */)
+        return 0;
+    struct socket *sock = BPF_CORE_READ(file, private_data);
+    struct sock *sk = BPF_CORE_READ(sock, sk);
+    __u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
+    return (family == 2 || family == 10) &&
+           BPF_CORE_READ(sk, __sk_common.skc_state) != 10 /* TCP_LISTEN */;
+}
+
 /* read_argv_into copies argv[1..] into evt->args as NUL-separated strings
  * (long arguments must survive: the old scheme truncated every
  * argument at 31 bytes).
@@ -1141,7 +1161,8 @@ __noinline int trace_path_tail(__u64 path)
     return 0;
 }
 
-/* The path of a directory fd (TRACE_AT_FDCWD: the working directory), name by name from the leaf up, into the args slots of the scratch
+/* The path of a directory fd (TRACE_AT_FDCWD: the working directory) or of any
+ * open file, name by name from the leaf up, into the args slots of the scratch
  * event from first on. Marks the event TRACE_EVT_DIR when it all fits; if not,
  * or when the file is deleted, the agent asks /proc as before. */
 __noinline int trace_record_dir(__u32 dirfd, __u32 first)
@@ -1297,6 +1318,12 @@ trace_path_submit(struct wafio_event *evt, const void *path, const void *args)
         return 0;
     submit_event(evt);
     return 0;
+}
+
+/* The call an event comes from (TRACE_CALL_*). */
+static __always_inline void trace_mark_call(struct wafio_event *evt, __u32 call)
+{
+    evt->proc_flags |= call << TRACE_EVT_CALL_SHIFT;
 }
 
 /* ── Open results ───────────────────────────────────────────────────────────
@@ -1805,16 +1832,14 @@ int trace_sys_exit_setresuid(void *ctx)
 }
 
 /* ── kill(): send signal ─────────────────────────────────────────────────── */
-SEC("tracepoint/syscalls/sys_enter_kill")
-int trace_sys_enter_kill(struct syscall_enter_ctx *ctx)
+static __always_inline int trace_signal(__u32 target_pid, __u32 sig, __u32 call)
 {
-    __u32 target_pid = (__u32)ctx->args[0];
-    __u32 sig        = (__u32)ctx->args[1];
-
     /* Elevate severity for SIGKILL / SIGTERM / SIGSTOP */
     __u32 sev = SEV_INFO;
     if (sig == 9 || sig == 15 || sig == 19)
         sev = SEV_MEDIUM;
+    if (call && !sig)
+        return 0; /* systemd asks this way whether a process is still there */
 
     if (!should_trace(TRACE_EVENT_KILL, sev))
         return 0;
@@ -1824,11 +1849,64 @@ int trace_sys_enter_kill(struct syscall_enter_ctx *ctx)
 
     evt->detail = sig;
     evt->flags  = target_pid;
+    trace_mark_call(evt, call);
 
     bump_stat(TRACE_EVENT_KILL);
     enforce_check(evt);
     submit_event(evt);
     return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_kill")
+int trace_sys_enter_kill(struct syscall_enter_ctx *ctx)
+{
+    return trace_signal(ctx->args[0], ctx->args[1], 0);
+}
+
+/* The other ways to send a signal. A process that signals its own threads (abort,
+ * the Go scheduler, garbage collectors) does so all the time: only another
+ * process as the target is recorded. */
+static __always_inline int trace_signal_other(__u32 target_pid, __u32 sig, __u32 call)
+{
+    if (target_pid == bpf_get_current_pid_tgid() >> 32)
+        return 0;
+    return trace_signal(target_pid, sig, call);
+}
+
+SEC("tracepoint/syscalls/sys_enter_tgkill")
+int trace_sys_enter_tgkill(struct syscall_enter_ctx *ctx)
+{
+    return trace_signal_other(ctx->args[0], ctx->args[2], TRACE_CALL_TGKILL);
+}
+
+/* tkill names a thread, and its process is not known here.
+ * shortcut: a signal to another thread of the same process is recorded too (musl's
+ * pthread_kill); look the thread up when that is seen to be frequent. */
+SEC("tracepoint/syscalls/sys_enter_tkill")
+int trace_sys_enter_tkill(struct syscall_enter_ctx *ctx)
+{
+    if ((__u32)ctx->args[0] == (__u32)bpf_get_current_pid_tgid())
+        return 0;
+    return trace_signal(ctx->args[0], ctx->args[1], TRACE_CALL_TKILL);
+}
+
+SEC("tracepoint/syscalls/sys_enter_rt_sigqueueinfo")
+int trace_sys_enter_rt_sigqueueinfo(struct syscall_enter_ctx *ctx)
+{
+    return trace_signal_other(ctx->args[0], ctx->args[1], TRACE_CALL_SIGQUEUE);
+}
+
+SEC("tracepoint/syscalls/sys_enter_rt_tgsigqueueinfo")
+int trace_sys_enter_rt_tgsigqueueinfo(struct syscall_enter_ctx *ctx)
+{
+    return trace_signal_other(ctx->args[0], ctx->args[2], TRACE_CALL_SIGQUEUE);
+}
+
+/* The target is the pidfd; the agent can look it up in /proc. */
+SEC("tracepoint/syscalls/sys_enter_pidfd_send_signal")
+int trace_sys_enter_pidfd_send_signal(struct syscall_enter_ctx *ctx)
+{
+    return trace_signal(ctx->args[0], ctx->args[1], TRACE_CALL_PIDFD);
 }
 
 /* ── prctl(): process control ────────────────────────────────────────────── */
@@ -2111,6 +2189,18 @@ int trace_sys_exit_fchownat(void *ctx)
     return trace_late_exit(TRACE_EVENT_CHOWN);
 }
 
+SEC("tracepoint/syscalls/sys_exit_chown")
+int trace_sys_exit_chown(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHOWN);
+}
+
+SEC("tracepoint/syscalls/sys_exit_lchown")
+int trace_sys_exit_lchown(void *ctx)
+{
+    return trace_late_exit(TRACE_EVENT_CHOWN);
+}
+
 static __always_inline int sys_enter_unlinkat_args(const __u64 *a)
 {
     /* args[0]=dfd, args[1]=pathname, args[2]=flags */
@@ -2186,7 +2276,7 @@ trace_read_rename(struct wafio_event *evt, const char *old_name, const char *new
  * against its own dirfd like the other *at calls. */
 static __always_inline int
 trace_rename_paths(__u32 old_dirfd, const char *old_name, __u32 new_dirfd,
-                   const char *new_name, __u32 flags)
+                   const char *new_name, __u32 flags, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_RENAME, SEV_LOW))
         return 0;
@@ -2199,17 +2289,22 @@ trace_rename_paths(__u32 old_dirfd, const char *old_name, __u32 new_dirfd,
     evt->aux = new_dirfd;
     evt->proc_flags |= TRACE_EVT_DIRFDS;
 
+    trace_mark_call(evt, call);
     trace_read_rename(evt, old_name, new_name);
 
     bump_stat(TRACE_EVENT_RENAME);
-    return trace_path_submit(evt, old_name, new_name);
+    if (!call)
+        return trace_path_submit(evt, old_name, new_name);
+    enforce_check(evt); /* a link has no exit probe to wait for */
+    submit_event(evt);
+    return 0;
 }
 
 static __always_inline int sys_enter_renameat2_args(const __u64 *a)
 {
     /* args[0]=olddfd, args[1]=oldname, args[2]=newdfd, args[3]=newname, args[4]=flags */
     return trace_rename_paths((__u32)a[0], (const char *)a[1],
-                              (__u32)a[2], (const char *)a[3], (__u32)a[4]);
+                              (__u32)a[2], (const char *)a[3], (__u32)a[4], 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_renameat2")
@@ -2232,7 +2327,7 @@ static __always_inline int sys_enter_renameat_args(const __u64 *a)
 {
     /* args[0]=olddfd, args[1]=oldname, args[2]=newdfd, args[3]=newname */
     return trace_rename_paths((__u32)a[0], (const char *)a[1],
-                              (__u32)a[2], (const char *)a[3], 0);
+                              (__u32)a[2], (const char *)a[3], 0, 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_renameat")
@@ -2255,7 +2350,7 @@ static __always_inline int sys_enter_rename_args(const __u64 *a)
 {
     /* args[0]=oldname, args[1]=newname */
     return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0],
-                              TRACE_AT_FDCWD, (const char *)a[1], 0);
+                              TRACE_AT_FDCWD, (const char *)a[1], 0, 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_rename")
@@ -2271,6 +2366,97 @@ int trace_ksys_rename(struct pt_regs *ctx)
 {
     TRACE_KSYSCALL_ARGS(a, ctx);
     return sys_enter_rename_args(a);
+}
+#endif
+
+/* ── rename event: link() and symlink() ──────────────────────────────────── */
+/* A new name for a file, or a name that leads to one, does what a move does. */
+static __always_inline int sys_enter_link_args(const __u64 *a)
+{
+    return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0], TRACE_AT_FDCWD,
+                              (const char *)a[1], 0, TRACE_CALL_LINK);
+}
+
+SEC("tracepoint/syscalls/sys_enter_link")
+int trace_sys_enter_link(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_link_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_link")
+int trace_ksys_link(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_link_args(a);
+}
+#endif
+
+static __always_inline int sys_enter_linkat_args(const __u64 *a)
+{
+    return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], a[4],
+                              TRACE_CALL_LINK);
+}
+
+SEC("tracepoint/syscalls/sys_enter_linkat")
+int trace_sys_enter_linkat(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_linkat_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_linkat")
+int trace_ksys_linkat(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_linkat_args(a);
+}
+#endif
+
+/* The text of a symlink is relative to the link, not to the process. */
+static __always_inline int sys_enter_symlink_args(const __u64 *a)
+{
+    return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0], TRACE_AT_FDCWD,
+                              (const char *)a[1], 0, TRACE_CALL_SYMLINK);
+}
+
+SEC("tracepoint/syscalls/sys_enter_symlink")
+int trace_sys_enter_symlink(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_symlink_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_symlink")
+int trace_ksys_symlink(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_symlink_args(a);
+}
+#endif
+
+static __always_inline int sys_enter_symlinkat_args(const __u64 *a)
+{
+    return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0], a[1], (const char *)a[2],
+                              0, TRACE_CALL_SYMLINK);
+}
+
+SEC("tracepoint/syscalls/sys_enter_symlinkat")
+int trace_sys_enter_symlinkat(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_symlinkat_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_symlinkat")
+int trace_ksys_symlinkat(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_symlinkat_args(a);
 }
 #endif
 
@@ -2364,8 +2550,40 @@ int trace_ksys_chmod(struct pt_regs *ctx)
 }
 #endif
 
-/* ── fchownat(): ownership change ───────────────────────────────────────── */
-static __always_inline int sys_enter_fchownat_args(const __u64 *a)
+/* fchmod(fd, mode): installers and editors call it on every file they write, so
+ * only what the file gains counts: set-ID, execute, or write for everyone. */
+SEC("tracepoint/syscalls/sys_enter_fchmod")
+int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
+{
+    __u32 mode = (__u32)ctx->args[1];
+    if (!(mode & 06113))
+        return 0;
+    if (!should_trace(TRACE_EVENT_CHMOD, SEV_LOW))
+        return 0;
+    struct file *file = trace_fd_file(ctx->args[0]);
+    if (!file || !(mode & 06113 & ~BPF_CORE_READ(file, f_inode, i_mode)))
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_CHMOD, SEV_LOW);
+    if (!evt) return 0;
+
+    /* A package manager sets the set-ID bits it unpacks this way, as root. */
+    if (mode & 06000)
+        evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
+    evt->detail = (__u32)ctx->args[0];
+    evt->flags  = mode;
+    trace_mark_call(evt, TRACE_CALL_FCHMOD);
+    trace_record_dir(ctx->args[0], 0);
+
+    bump_stat(TRACE_EVENT_CHMOD);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
+/* ── chown event: fchownat(), chown() and lchown() ───────────────────────── */
+static __always_inline int
+trace_chown_path(__u32 dirfd, const char *fn, __u32 uid, __u32 gid, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_CHOWN, SEV_LOW))
         return 0;
@@ -2373,21 +2591,27 @@ static __always_inline int sys_enter_fchownat_args(const __u64 *a)
     struct wafio_event *evt = new_event(TRACE_EVENT_CHOWN, SEV_LOW);
     if (!evt) return 0;
 
-    /* args[0]=dfd, args[1]=filename, args[2]=uid, args[3]=gid, args[4]=flags */
-    evt->detail = (__u32)a[2]; /* target uid */
-    evt->flags  = (__u32)a[3]; /* target gid */
-    evt->aux    = (__u32)a[0];
+    evt->detail = uid;
+    evt->flags  = gid;
+    evt->aux    = dirfd;
     evt->proc_flags |= TRACE_EVT_DIRFDS;
+    trace_mark_call(evt, call);
 
-    const char *fn = (const char *)a[1];
-    trace_read_path(evt, evt->aux, fn);
+    trace_read_path(evt, dirfd, fn);
 
-    /* Changing ownership to root → high */
-    if (evt->detail == 0)
+    /* Changing ownership to root → high. tar and dpkg run as root and do it with
+     * lchown for every file they unpack. */
+    if (uid == 0 && (!call || evt->uid != 0))
         evt->severity = SEV_HIGH;
 
     bump_stat(TRACE_EVENT_CHOWN);
     return trace_path_submit(evt, fn, 0);
+}
+
+static __always_inline int sys_enter_fchownat_args(const __u64 *a)
+{
+    /* args[0]=dfd, args[1]=filename, args[2]=uid, args[3]=gid, args[4]=flags */
+    return trace_chown_path(a[0], (const char *)a[1], a[2], a[3], 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_fchownat")
@@ -2405,6 +2629,77 @@ int trace_ksys_fchownat(struct pt_regs *ctx)
     return sys_enter_fchownat_args(a);
 }
 #endif
+
+static __always_inline int sys_enter_chown_args(const __u64 *a)
+{
+    return trace_chown_path(TRACE_AT_FDCWD, (const char *)a[0], a[1], a[2], TRACE_CALL_CHOWN);
+}
+
+SEC("tracepoint/syscalls/sys_enter_chown")
+int trace_sys_enter_chown(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_chown_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_chown")
+int trace_ksys_chown(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_chown_args(a);
+}
+#endif
+
+static __always_inline int sys_enter_lchown_args(const __u64 *a)
+{
+    return trace_chown_path(TRACE_AT_FDCWD, (const char *)a[0], a[1], a[2],
+                            TRACE_CALL_LCHOWN);
+}
+
+SEC("tracepoint/syscalls/sys_enter_lchown")
+int trace_sys_enter_lchown(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return sys_enter_lchown_args(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_lchown")
+int trace_ksys_lchown(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return sys_enter_lchown_args(a);
+}
+#endif
+
+/* fchown(fd, uid, gid): only a file that changes its owner. */
+SEC("tracepoint/syscalls/sys_enter_fchown")
+int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
+{
+    __u32 uid = (__u32)ctx->args[1];
+    if (uid == TRACE_ID_KEEP || !should_trace(TRACE_EVENT_CHOWN, SEV_LOW))
+        return 0;
+    struct file *file = trace_fd_file(ctx->args[0]);
+    if (!file || BPF_CORE_READ(file, f_inode, i_uid.val) == uid)
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_CHOWN, SEV_LOW);
+    if (!evt) return 0;
+
+    evt->detail = uid;
+    evt->flags  = (__u32)ctx->args[2];
+    evt->aux    = (__u32)ctx->args[0];
+    if (uid == 0 && evt->uid != 0)
+        evt->severity = SEV_HIGH;
+    trace_mark_call(evt, TRACE_CALL_FCHOWN);
+    trace_record_dir(ctx->args[0], 0);
+
+    bump_stat(TRACE_EVENT_CHOWN);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  NETWORK HOOKS
@@ -2684,6 +2979,88 @@ int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
  *  SECURITY HOOKS
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* setre[s]uid and setre[s]gid: old and want hold the real, effective and saved
+ * id. Daemons and logins switch the effective id back and forth with these calls,
+ * so two cases are recorded: id 0 for a process that holds it in none of the three
+ * and has the capability to take it (sshd asks without one, to see that it is
+ * refused; inside a user namespace 0 is an ordinary user), and a new real id. */
+#define TRACE_CAP_SETGID 6
+#define TRACE_CAP_SETUID 7
+static __always_inline int
+trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    const struct cred *cred = BPF_CORE_READ(task, cred);
+    int root = want[0] == 0 || want[1] == 0 || want[2] == 0;
+    __u64 caps = 0; /* kernel_cap_t: two __u32 up to 6.2, a __u64 since */
+    bpf_core_read(&caps, sizeof(caps), &cred->cap_effective);
+    __u64 needed = 1ULL << (type == TRACE_EVENT_SETUID ? TRACE_CAP_SETUID : TRACE_CAP_SETGID);
+    __u32 sev;
+    if (root && old[0] && old[1] && old[2] && (caps & needed) && !BPF_CORE_READ(cred, user_ns, level))
+        sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
+    else if (want[0] != TRACE_ID_KEEP && want[0] != old[0])
+        sev = SEV_LOW;
+    else
+        return 0;
+    if (!should_trace(type, sev))
+        return 0;
+
+    struct wafio_event *evt = new_event(type, sev);
+    if (!evt) return 0;
+
+    evt->detail = root ? 0 : want[0] != TRACE_ID_KEEP ? want[0] : want[1];
+    trace_mark_call(evt, call);
+
+    bump_stat(type);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
+static __always_inline int trace_set_uids(__u32 r, __u32 e, __u32 s, __u32 call)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    const struct cred *cred = BPF_CORE_READ(task, cred);
+    __u32 old[3] = { BPF_CORE_READ(cred, uid.val), BPF_CORE_READ(cred, euid.val),
+                     BPF_CORE_READ(cred, suid.val) };
+    __u32 want[3] = { r, e, s };
+    return trace_set_ids(TRACE_EVENT_SETUID, old, want, call);
+}
+
+static __always_inline int trace_set_gids(__u32 r, __u32 e, __u32 s, __u32 call)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    const struct cred *cred = BPF_CORE_READ(task, cred);
+    __u32 old[3] = { BPF_CORE_READ(cred, gid.val), BPF_CORE_READ(cred, egid.val),
+                     BPF_CORE_READ(cred, sgid.val) };
+    __u32 want[3] = { r, e, s };
+    return trace_set_ids(TRACE_EVENT_SETGID, old, want, call);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setreuid")
+int trace_sys_enter_setreuid(struct syscall_enter_ctx *ctx)
+{
+    return trace_set_uids(ctx->args[0], ctx->args[1], TRACE_ID_KEEP, TRACE_CALL_SETREUID);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setresuid")
+int trace_sys_enter_setresuid(struct syscall_enter_ctx *ctx)
+{
+    return trace_set_uids(ctx->args[0], ctx->args[1], ctx->args[2], TRACE_CALL_SETRESUID);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setregid")
+int trace_sys_enter_setregid(struct syscall_enter_ctx *ctx)
+{
+    return trace_set_gids(ctx->args[0], ctx->args[1], TRACE_ID_KEEP, TRACE_CALL_SETREGID);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setresgid")
+int trace_sys_enter_setresgid(struct syscall_enter_ctx *ctx)
+{
+    return trace_set_gids(ctx->args[0], ctx->args[1], ctx->args[2], TRACE_CALL_SETRESGID);
+}
+
 /* ── setuid(): privilege change ──────────────────────────────────────────── */
 SEC("tracepoint/syscalls/sys_enter_setuid")
 int trace_sys_enter_setuid(struct syscall_enter_ctx *ctx)
@@ -2891,6 +3268,47 @@ int trace_ksys_mount(struct pt_regs *ctx)
 }
 #endif
 
+/* move_mount(from_dfd, from_path, to_dfd, to_path, flags): the step of the newer
+ * mount calls (fsopen, fsmount, open_tree) that puts a filesystem in the tree.
+ * systemd and mount(8) use it as well, so it is not HIGH by itself. */
+static __always_inline int trace_move_mount(const __u64 *a)
+{
+    if (!should_trace(TRACE_EVENT_MOUNT, SEV_MEDIUM))
+        return 0;
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_MOUNT, SEV_MEDIUM);
+    if (!evt) return 0;
+
+    evt->detail = (__u32)a[0]; /* the detached mount, when from_path is empty */
+    evt->flags  = (__u32)a[4];
+    evt->aux    = (__u32)a[2];
+    evt->proc_flags |= TRACE_EVT_DIRFDS;
+    trace_mark_call(evt, TRACE_CALL_MOVE_MOUNT);
+    trace_read_name(evt, (const char *)a[1]);
+    trace_read_args(evt, (const char *)a[3]);
+
+    bump_stat(TRACE_EVENT_MOUNT);
+    enforce_check(evt);
+    submit_event(evt);
+    return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_move_mount")
+int trace_sys_enter_move_mount(struct syscall_enter_ctx *ctx)
+{
+    TRACE_TP_ARGS(a, ctx);
+    return trace_move_mount(a);
+}
+
+#if TRACE_KSYSCALL
+SEC("kprobe/sys_move_mount")
+int trace_ksys_move_mount(struct pt_regs *ctx)
+{
+    TRACE_KSYSCALL_ARGS(a, ctx);
+    return trace_move_mount(a);
+}
+#endif
+
 /* ── umount2(): filesystem unmount ───────────────────────────────────────── */
 static __always_inline int sys_enter_umount_args(const __u64 *a)
 {
@@ -2930,21 +3348,9 @@ int trace_ksys_umount(struct pt_regs *ctx)
 #endif
 
 /* ── mprotect(): memory protection change ────────────────────────────────── */
-SEC("tracepoint/syscalls/sys_enter_mprotect")
-int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
+static __always_inline int
+trace_mprotect(__u64 addr, __u64 len, __u32 prot, __u32 sev, __u32 call)
 {
-    /* args[0]=addr, args[1]=len, args[2]=prot */
-    __u32 prot = (__u32)ctx->args[2];
-
-    /* Only care about making memory executable (PROT_EXEC=4) */
-    if (!(prot & 4))
-        return 0;
-
-    /* PROT_WRITE + PROT_EXEC = W^X violation → critical */
-    __u32 sev = SEV_MEDIUM;
-    if (prot & 2) /* PROT_WRITE */
-        sev = SEV_CRITICAL;
-
     if (!should_trace(TRACE_EVENT_MPROTECT, sev))
         return 0;
 
@@ -2952,12 +3358,11 @@ int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->flags = prot;
-    evt->detail = (__u32)(ctx->args[0] & 0xFFFFFFFF); /* low 32 bits of address */
+    evt->detail = (__u32)(addr & 0xFFFFFFFF); /* low 32 bits of address */
+    trace_mark_call(evt, call);
 
-    /* Store full address and length in args as hex string */
-    /* (can't do snprintf in BPF, so store raw values) */
-    __u64 addr = ctx->args[0];
-    __u64 len  = ctx->args[1];
+    /* Store full address and length in args as raw values */
+    /* (can't do snprintf in BPF) */
     __builtin_memcpy(evt->args, &addr, 8);
     __builtin_memcpy(evt->args + 8, &len, 8);
 
@@ -2965,6 +3370,31 @@ int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
     enforce_check(evt);
     submit_event(evt);
     return 0;
+}
+
+/* Only care about making memory executable (PROT_EXEC=4);
+ * PROT_WRITE + PROT_EXEC = W^X violation → critical */
+static __always_inline int
+trace_mprotect_exec(__u64 addr, __u64 len, __u32 prot, __u32 call)
+{
+    if (!(prot & 4))
+        return 0;
+    return trace_mprotect(addr, len, prot, (prot & 2) ? SEV_CRITICAL : SEV_MEDIUM, call);
+}
+
+SEC("tracepoint/syscalls/sys_enter_mprotect")
+int trace_sys_enter_mprotect(struct syscall_enter_ctx *ctx)
+{
+    /* args[0]=addr, args[1]=len, args[2]=prot */
+    return trace_mprotect_exec(ctx->args[0], ctx->args[1], ctx->args[2], 0);
+}
+
+SEC("tracepoint/syscalls/sys_enter_pkey_mprotect")
+int trace_sys_enter_pkey_mprotect(struct syscall_enter_ctx *ctx)
+{
+    if (((__u32)ctx->args[2] & 6) == 6) /* V8 keeps its code space so, behind a key */
+        return trace_mprotect(ctx->args[0], ctx->args[1], ctx->args[2], SEV_MEDIUM, TRACE_CALL_PKEY);
+    return trace_mprotect_exec(ctx->args[0], ctx->args[1], ctx->args[2], TRACE_CALL_PKEY);
 }
 
 /* ── memfd_create(): anonymous memory-backed file creation ───────────────── */
@@ -3007,27 +3437,45 @@ int trace_ksys_memfd_create(struct pt_regs *ctx)
 #endif
 
 /* ── dup3(): file descriptor duplication ─────────────────────────────────── */
-SEC("tracepoint/syscalls/sys_enter_dup3")
-int trace_sys_enter_dup3(struct syscall_enter_ctx *ctx)
+static __always_inline int trace_dup(__u32 oldfd, __u32 newfd, __u32 call)
 {
-    /* dup2/dup3 to stdin/stdout/stderr can be used for shell redirects */
-    __u32 newfd = (__u32)ctx->args[1];
-    if (newfd > 2) return 0; /* only care about 0/1/2 */
-
     if (!should_trace(TRACE_EVENT_DUP, SEV_MEDIUM))
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_DUP, SEV_MEDIUM);
     if (!evt) return 0;
 
-    /* args[0]=oldfd, args[1]=newfd, args[2]=flags */
-    evt->detail = (__u32)ctx->args[0]; /* oldfd */
-    evt->flags  = newfd;               /* newfd (0/1/2) */
+    evt->detail = oldfd;
+    evt->flags  = newfd; /* 0/1/2 */
+    trace_mark_call(evt, call);
 
     bump_stat(TRACE_EVENT_DUP);
     enforce_check(evt);
     submit_event(evt);
     return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_dup3")
+int trace_sys_enter_dup3(struct syscall_enter_ctx *ctx)
+{
+    /* dup2/dup3 to stdin/stdout/stderr can be used for shell redirects */
+    if ((__u32)ctx->args[1] > 2) return 0; /* only care about 0/1/2 */
+    return trace_dup(ctx->args[0], ctx->args[1], 0);
+}
+
+/* Every shell redirect is a dup2, so only a network socket that becomes a
+ * standard stream is recorded, and not when sshd or systemd hands a connection
+ * to the program it starts. */
+SEC("tracepoint/syscalls/sys_enter_dup2")
+int trace_sys_enter_dup2(struct syscall_enter_ctx *ctx)
+{
+    if ((__u32)ctx->args[1] > 2 || !trace_fd_is_inet(ctx->args[0]))
+        return 0;
+    struct task_struct *task = (void *)bpf_get_current_task();
+    if (is_protected_tgid(bpf_get_current_pid_tgid() >> 32,
+                          BPF_CORE_READ(task, group_leader, start_boottime)))
+        return 0;
+    return trace_dup(ctx->args[0], ctx->args[1], TRACE_CALL_DUP2);
 }
 
 /* ── pipe2(): pipe creation ──────────────────────────────────────────────── */

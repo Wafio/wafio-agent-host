@@ -26,7 +26,7 @@ type PolicyEngine struct {
 	mu       sync.RWMutex
 	policies map[uint32]*EnforcementPolicy
 	// fullCoverage names the policies that chose full coverage: only they match the
-	// paths that policyView leaves out. Nothing sets it yet.
+	// calls and paths that policyView leaves out. Nothing sets it yet.
 	// shortcut: a set by ID because the shared policy type has no field for the
 	// choice; read that field once it exists.
 	fullCoverage      map[uint32]bool
@@ -327,7 +327,7 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 }
 
 // evaluate is Evaluate for an event that a policy without full coverage sees as
-// standard (policyView).
+// standard, nil when it does not see it (policyView).
 func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
@@ -345,7 +345,7 @@ func (pe *PolicyEngine) evaluate(evt TraceEvent, standard *TraceEvent) (action u
 		if pe.fullCoverage[p.ID] {
 			seen = &evt
 		}
-		if !pe.matchPolicy(p, *seen) {
+		if seen == nil || !pe.matchPolicy(p, *seen) {
 			continue
 		}
 		pAction := ParseActionName(p.Action)

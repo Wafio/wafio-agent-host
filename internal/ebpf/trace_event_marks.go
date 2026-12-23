@@ -14,12 +14,16 @@ import (
 //     longPath puts it together.
 //   - traceEvtDir (TRACE_EVT_DIR): Args holds the directory a relative path
 //     starts from, read during the syscall. A rename keeps its new path in Args
-//     too, and the directory of the new dirfd from traceDirRename on.
+//     too, and the directory of the new dirfd from traceDirRename on. With an
+//     empty Filename (fchmod, fchown) it is the path of the file itself.
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
+//   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
+//     made for its type did not cover it (traceCallNames).
 const (
-	traceEvtPathCut uint32 = 1 << 12
-	traceEvtDir     uint32 = 1 << 13
-	traceEvtArgsCut uint32 = 1 << 14
+	traceEvtPathCut   uint32 = 1 << 12
+	traceEvtDir       uint32 = 1 << 13
+	traceEvtArgsCut   uint32 = 1 << 14
+	traceEvtCallShift        = 24
 
 	traceFilenameOff = 96 // struct wafio_event.filename
 
@@ -27,6 +31,25 @@ const (
 	traceDirName   = 64
 	traceDirRename = 8
 )
+
+// TRACE_CALL_* values the agent treats in a way of their own.
+const (
+	traceCallFchown  uint32 = 11
+	traceCallFchmod  uint32 = 12
+	traceCallLink    uint32 = 19
+	traceCallSymlink uint32 = 20
+	traceCallPidfd   uint32 = 16
+)
+
+// traceCallNames names the TRACE_CALL_* values.
+var traceCallNames = map[uint32]string{
+	1: "setreuid", 2: "setresuid", 3: "setregid", 4: "setresgid", 5: "dup2",
+	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
+	13: "tgkill", 14: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
+	traceCallLink: "link", traceCallSymlink: "symlink",
+}
+
+func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }
 
 // recordedDir is the directory the kernel recorded with the event, "" without
 // one.
@@ -63,7 +86,8 @@ func (r *RawTraceEvent) longPath() (path string, length int, whole bool) {
 	return head + "/[...]/" + tail, length, false
 }
 
-// decodeMarkedArgs takes out of Args what the marks put there.
+// decodeMarkedArgs takes out of Args what the marks put there, and names the file
+// of a call that has only a descriptor.
 func decodeMarkedArgs(r *RawTraceEvent, te *TraceEvent) {
 	cut := r.ProcFlags&traceEvtPathCut != 0
 	if cut {
@@ -76,9 +100,26 @@ func decodeMarkedArgs(r *RawTraceEvent, te *TraceEvent) {
 		te.Args = cString(r.Args[:])
 	case isFileEventType(r.EventType):
 		te.Args = ""
+		switch r.call() {
+		case traceCallFchmod:
+			te.Filename, te.PathUnresolved = r.descriptorPath(r.Detail)
+		case traceCallFchown:
+			te.Filename, te.PathUnresolved = r.descriptorPath(r.Aux)
+		}
 	case cut && (r.EventType == TraceExecve || r.EventType == TraceExecveat):
 		te.Args = argsString(r.Args[:traceTailOff])
 	}
+}
+
+// descriptorPath is the path of a call that names its file by descriptor: the one
+// the kernel recorded or, for a path too deep for that, what /proc has now. Reading
+// the link of a descriptor does not wait for the file system the file is on.
+func (r *RawTraceEvent) descriptorPath(fd uint32) (path string, unresolved bool) {
+	if path = r.recordedDir(); path != "" {
+		return path, false
+	}
+	path, ok := dirfdPath(r.PID, fd)
+	return path, !ok
 }
 
 // joinRecordedDir completes the relative paths of a file event that start from
@@ -109,6 +150,19 @@ func joinRelative(dir, path string) string {
 
 // describeMarks adds to the description what the marks say.
 func describeMarks(r *RawTraceEvent, te *TraceEvent) {
+	switch call := r.call(); call {
+	case 0:
+	case traceCallLink:
+		te.Description = fmt.Sprintf("Linked: %s as %s", te.Filename, te.Args)
+	case traceCallSymlink:
+		te.Description = fmt.Sprintf("Symlink: %s leads to %s", te.Args, te.Filename)
+	case traceCallPidfd:
+		te.Description = fmt.Sprintf("Sent signal %d through pidfd %d", r.Detail, r.Flags)
+	default:
+		if name := traceCallNames[call]; name != "" {
+			te.Description += " [" + name + "]"
+		}
+	}
 	if r.ProcFlags&traceEvtArgsUnreadable != 0 {
 		te.ArgsUnreadable = true
 		switch r.EventType {
@@ -141,13 +195,17 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 }
 
 // policyView is the event of a ring record as stored policies and kill chains see
-// it. A policy matches what it matched when it was written: a path as it read
+// it, nil when they do not see it. A policy matches what it matched when it was
+// written: not a call its event type did not stand for then, and a path as it read
 // then. A policy with full coverage gets the event itself (PolicyEngine.evaluate).
 func policyView(sample []byte, evt *TraceEvent) *TraceEvent {
 	if len(sample) < TraceEventSizeWithIdentity {
 		return evt
 	}
 	flags := binary.LittleEndian.Uint32(sample[TraceEventSize:])
+	if flags>>traceEvtCallShift != 0 {
+		return nil
+	}
 	late := flags&traceEvtPathLate != 0 && evt.EventType != TraceOpen
 	chown := evt.EventType == TraceChown && sample[traceFilenameOff] != '/' &&
 		binary.LittleEndian.Uint32(sample[TraceEventSize+4:]) != atFDCWDDetail

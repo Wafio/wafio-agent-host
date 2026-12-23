@@ -54,6 +54,12 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sched_process_fork", group: "sched", name: "sched_process_fork", raw: true},
 	{funcName: "trace_sys_enter_kill", group: "syscalls", name: "sys_enter_kill"},
 	{funcName: "trace_sys_enter_prctl", group: "syscalls", name: "sys_enter_prctl"},
+	// Signals to another process that do not come from kill.
+	{funcName: "trace_sys_enter_tgkill", group: "syscalls", name: "sys_enter_tgkill", optional: true},
+	{funcName: "trace_sys_enter_tkill", group: "syscalls", name: "sys_enter_tkill", optional: true},
+	{funcName: "trace_sys_enter_rt_sigqueueinfo", group: "syscalls", name: "sys_enter_rt_sigqueueinfo", optional: true},
+	{funcName: "trace_sys_enter_rt_tgsigqueueinfo", group: "syscalls", name: "sys_enter_rt_tgsigqueueinfo", optional: true},
+	{funcName: "trace_sys_enter_pidfd_send_signal", group: "syscalls", name: "sys_enter_pidfd_send_signal", optional: true, mayBeAbsent: true},
 
 	// File
 	{funcName: "trace_sys_enter_openat", group: "syscalls", name: "sys_enter_openat", kprobeTwin: true},
@@ -70,6 +76,15 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_renameat", group: "syscalls", name: "sys_enter_renameat", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_chmod", group: "syscalls", name: "sys_enter_chmod", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_fchmodat2", group: "syscalls", name: "sys_enter_fchmodat2", kprobeTwin: true, optional: true, mayBeAbsent: true},
+	// link and symlink are rename events: a file gets one more name.
+	{funcName: "trace_sys_enter_linkat", group: "syscalls", name: "sys_enter_linkat", kprobeTwin: true, optional: true},
+	{funcName: "trace_sys_enter_link", group: "syscalls", name: "sys_enter_link", kprobeTwin: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_enter_symlinkat", group: "syscalls", name: "sys_enter_symlinkat", kprobeTwin: true, optional: true},
+	{funcName: "trace_sys_enter_symlink", group: "syscalls", name: "sys_enter_symlink", kprobeTwin: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_enter_fchmod", group: "syscalls", name: "sys_enter_fchmod", optional: true},
+	{funcName: "trace_sys_enter_fchown", group: "syscalls", name: "sys_enter_fchown", optional: true},
+	{funcName: "trace_sys_enter_chown", group: "syscalls", name: "sys_enter_chown", kprobeTwin: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_enter_lchown", group: "syscalls", name: "sys_enter_lchown", kprobeTwin: true, optional: true, mayBeAbsent: true},
 
 	// Exec, unlink, rename, chmod and chown whose path the entry probe could not
 	// read: read again when the exec is done or the call returns. The kernel
@@ -84,6 +99,8 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_exit_renameat", group: "syscalls", name: "sys_exit_renameat", optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_exit_chmod", group: "syscalls", name: "sys_exit_chmod", optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_exit_fchmodat2", group: "syscalls", name: "sys_exit_fchmodat2", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_chown", group: "syscalls", name: "sys_exit_chown", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_lchown", group: "syscalls", name: "sys_exit_lchown", optional: true, mayBeAbsent: true},
 
 	// The result of an open: the exit side of the four open syscalls. Each adds
 	// ret_val to the open event the entry probe recorded; the kernel holds the
@@ -105,14 +122,22 @@ var traceProbes = []traceProbe{
 	// Security
 	{funcName: "trace_sys_enter_setuid", group: "syscalls", name: "sys_enter_setuid"},
 	{funcName: "trace_sys_enter_setgid", group: "syscalls", name: "sys_enter_setgid"},
+	// Recorded when the real ID changes or ID 0 is taken with the capability for it.
+	{funcName: "trace_sys_enter_setreuid", group: "syscalls", name: "sys_enter_setreuid", optional: true},
+	{funcName: "trace_sys_enter_setresuid", group: "syscalls", name: "sys_enter_setresuid", optional: true},
+	{funcName: "trace_sys_enter_setregid", group: "syscalls", name: "sys_enter_setregid", optional: true},
+	{funcName: "trace_sys_enter_setresgid", group: "syscalls", name: "sys_enter_setresgid", optional: true},
 	{funcName: "trace_sys_enter_ptrace", group: "syscalls", name: "sys_enter_ptrace"},
 	{funcName: "trace_sys_enter_finit_module", group: "syscalls", name: "sys_enter_finit_module", kprobeTwin: true},
 	{funcName: "trace_sys_enter_init_module", group: "syscalls", name: "sys_enter_init_module", kprobeTwin: true},
 	{funcName: "trace_sys_enter_mount", group: "syscalls", name: "sys_enter_mount", kprobeTwin: true},
+	{funcName: "trace_sys_enter_move_mount", group: "syscalls", name: "sys_enter_move_mount", kprobeTwin: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_umount", group: "syscalls", name: "sys_enter_umount", kprobeTwin: true},
 	{funcName: "trace_sys_enter_mprotect", group: "syscalls", name: "sys_enter_mprotect"},
+	{funcName: "trace_sys_enter_pkey_mprotect", group: "syscalls", name: "sys_enter_pkey_mprotect", optional: true},
 	{funcName: "trace_sys_enter_memfd_create", group: "syscalls", name: "sys_enter_memfd_create", kprobeTwin: true},
 	{funcName: "trace_sys_enter_dup3", group: "syscalls", name: "sys_enter_dup3"},
+	{funcName: "trace_sys_enter_dup2", group: "syscalls", name: "sys_enter_dup2", optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_pipe2", group: "syscalls", name: "sys_enter_pipe2"},
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 // The Go side mirrors wafio_trace.h: a drifted bit or offset would read an event
-// as something it is not.
+// as something it is not, and a call without a name would hide what happened.
 func TestEventMarksMatchHeader(t *testing.T) {
 	data, err := os.ReadFile("bpf/wafio_trace.h")
 	if err != nil {
@@ -27,17 +27,36 @@ func TestEventMarksMatchHeader(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]uint64{
-		"TRACE_EVT_PATH_CUT": uint64(traceEvtPathCut),
-		"TRACE_EVT_DIR":      uint64(traceEvtDir),
-		"TRACE_EVT_ARGS_CUT": uint64(traceEvtArgsCut),
-		"TRACE_TAIL_OFF":     traceTailOff,
-		"TRACE_DIR_NAME":     traceDirName,
-		"TRACE_DIR_RENAME":   traceDirRename,
-		"TRACE_SHED_SHARE":   uint64(traceShedShare),
+		"TRACE_EVT_PATH_CUT":   uint64(traceEvtPathCut),
+		"TRACE_EVT_DIR":        uint64(traceEvtDir),
+		"TRACE_EVT_ARGS_CUT":   uint64(traceEvtArgsCut),
+		"TRACE_EVT_CALL_SHIFT": traceEvtCallShift,
+		"TRACE_TAIL_OFF":       traceTailOff,
+		"TRACE_DIR_NAME":       traceDirName,
+		"TRACE_DIR_RENAME":     traceDirRename,
+		"TRACE_SHED_SHARE":     uint64(traceShedShare),
+		"TRACE_CALL_FCHOWN":    uint64(traceCallFchown),
+		"TRACE_CALL_FCHMOD":    uint64(traceCallFchmod),
+		"TRACE_CALL_LINK":      uint64(traceCallLink),
+		"TRACE_CALL_SYMLINK":   uint64(traceCallSymlink),
+		"TRACE_CALL_PIDFD":     uint64(traceCallPidfd),
 	} {
 		if got, ok := defines[name]; !ok || got != want {
 			t.Errorf("%s = %d in wafio_trace.h (found %v), %d in Go", name, got, ok, want)
 		}
+	}
+	calls := 0
+	for name, n := range defines {
+		if !strings.HasPrefix(name, "TRACE_CALL_") {
+			continue
+		}
+		calls++
+		if traceCallNames[uint32(n)] == "" {
+			t.Errorf("%s has no name", name)
+		}
+	}
+	if calls != len(traceCallNames) {
+		t.Errorf("%d calls in wafio_trace.h, %d names", calls, len(traceCallNames))
 	}
 }
 
@@ -78,6 +97,39 @@ func TestRecordedDirectoryNamesRelativePaths(t *testing.T) {
 		t.Errorf("rename: %q to %q", te.Filename, te.Args)
 	}
 
+	// The text of a symlink starts from the link.
+	link := RawTraceEvent{EventType: TraceRename, Detail: atFDCWDDetail, Aux: 5, ProcFlags: traceEvtDirfds | traceCallSymlink<<traceEvtCallShift}
+	copy(link.Filename[:], "../etc/passwd")
+	copy(link.Args[:], "l")
+	putDir(&link, traceDirRename, "tmp")
+	if te := link.ToTraceEvent(0); te.Filename != "/etc/passwd" || te.Args != "/tmp/l" || te.Description != "Symlink: l leads to ../etc/passwd" {
+		t.Errorf("symlink: %q to %q, %q", te.Args, te.Filename, te.Description)
+	}
+
+	fchmod := RawTraceEvent{EventType: TraceChmod, Flags: 0o4755, ProcFlags: traceCallFchmod << traceEvtCallShift}
+	putDir(&fchmod, 0, "tool", "bin")
+	if te := fchmod.ToTraceEvent(0); te.Filename != "/bin/tool" || te.Description != "Changed permissions of /bin/tool to 4755 [fchmod]" {
+		t.Errorf("fchmod: %q, %q", te.Filename, te.Description)
+	}
+}
+
+// A call on a descriptor whose path the kernel did not record takes it from /proc,
+// and says so when the descriptor is gone.
+func TestDescriptorNamesTheFile(t *testing.T) {
+	const deep = "/srv/a/deep/tool"
+	fakeProcFD(t, 4242, 5, deep)
+	for _, r := range []RawTraceEvent{
+		{PID: 4242, EventType: TraceChmod, Detail: 5, ProcFlags: traceCallFchmod << traceEvtCallShift},
+		{PID: 4242, EventType: TraceChown, Aux: 5, ProcFlags: traceCallFchown << traceEvtCallShift},
+	} {
+		if te := r.ToTraceEvent(0); te.Filename != deep || te.PathUnresolved {
+			t.Errorf("%s: %q, unresolved %v", te.EventName, te.Filename, te.PathUnresolved)
+		}
+		r.PID = 4243
+		if te := r.ToTraceEvent(0); te.Filename != "" || !te.PathUnresolved {
+			t.Errorf("%s without its descriptor: %q, unresolved %v", te.EventName, te.Filename, te.PathUnresolved)
+		}
+	}
 }
 
 // A path longer than the event holds is put together from its two ends, and says
