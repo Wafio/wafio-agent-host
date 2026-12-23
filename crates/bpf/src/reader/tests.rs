@@ -91,3 +91,14 @@ fn a_wrapped_sample_is_joined() {
     assert_eq!(whole(b"abc", b"de", &mut joined), b"abcde");
     assert_eq!(whole(b"f", b"g", &mut joined), b"fg");
 }
+
+#[test]
+fn a_cpu_that_went_offline_is_left_out_and_nothing_else_is() {
+    let failed = |errno: Errno| {
+        let io_error = io::Error::from_raw_os_error(errno.raw_os_error());
+        unless_offline::<()>(Err(PerfBufferError::OpenError { io_error }))
+    };
+    assert!(matches!(failed(Errno::NODEV), Ok(None)));
+    assert!(failed(Errno::ACCESS).is_err());
+    assert!(matches!(unless_offline(Ok(7)), Ok(Some(7))));
+}

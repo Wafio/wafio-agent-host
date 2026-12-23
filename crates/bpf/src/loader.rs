@@ -28,6 +28,11 @@ pub(crate) use trace::{SharedMaps, TraceObject, load_lsm, load_trace};
 
 use crate::{DroppedProgram, LoadError, SizedMap, probes};
 
+/// Every name a load pins under the pin directory.
+pub(crate) fn pin_names() -> impl Iterator<Item = &'static str> {
+    firewall::SHARED.into_iter().chain(trace::SHARED)
+}
+
 /// Maps of a loaded object that the next one uses instead of creating its own.
 struct Shared<'a> {
     maps: Vec<(&'static str, &'a MapData)>,
@@ -70,9 +75,12 @@ fn pin(shared: &Shared<'_>) -> Result<Vec<Pin>, LoadError> {
         }
         let info = map
             .info()
-            .map_err(|error| failed(io::Error::other(error)))?;
-        map.pin(&path)
-            .map_err(|error| failed(io::Error::other(error)))?;
+            .map_err(|error| failed(io::Error::other(chain(&error))))?;
+        map.pin(&path).map_err(|error| {
+            let reason = chain(&error);
+            let hint = "the pin directory must be on a BPF filesystem";
+            failed(io::Error::other(format!("{reason} ({hint})")))
+        })?;
         pins.push(Pin {
             name,
             path,

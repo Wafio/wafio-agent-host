@@ -14,7 +14,7 @@ use std::{
 use aya::{
     maps::{
         MapData, RingBuf,
-        perf::{PerfEvent, PerfEventArray, PerfEventArrayBuffer},
+        perf::{PerfBufferError, PerfEvent, PerfEventArray, PerfEventArrayBuffer},
     },
     util::online_cpus,
 };
@@ -183,8 +183,11 @@ impl PerfReader {
         let mut buffers = Vec::with_capacity(cpus.len());
         for cpu in cpus {
             let failed = |reason: String| layout(format!("perf buffer of CPU {cpu}: {reason}"));
-            let buffer = PerfEventArrayBuffer::open(cpu, PERF_PAGES)
-                .map_err(|error| failed(chain(&error)))?;
+            let opened = PerfEventArrayBuffer::open(cpu, PERF_PAGES);
+            let Some(buffer) = unless_offline(opened).map_err(|error| failed(chain(&error)))?
+            else {
+                continue;
+            };
             array
                 .set(cpu, &buffer)
                 .map_err(|error| failed(chain(&error)))?;
@@ -231,6 +234,18 @@ impl PerfReader {
                 count
             },
         )
+    }
+}
+
+/// `None` for a CPU that went offline after it was listed.
+fn unless_offline<T>(opened: Result<T, PerfBufferError>) -> Result<Option<T>, PerfBufferError> {
+    match opened {
+        Err(PerfBufferError::OpenError { io_error })
+            if io_error.raw_os_error() == Some(Errno::NODEV.raw_os_error()) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
     }
 }
 

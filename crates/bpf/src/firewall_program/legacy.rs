@@ -6,6 +6,7 @@ mod tests;
 
 use std::{io, os::fd::BorrowedFd};
 
+use super::TcHooks;
 use crate::netlink::{Clsact, Filter, Hook, NewFilter, Qdisc};
 
 const PRIORITY: u16 = 1;
@@ -108,7 +109,23 @@ impl Legacy {
         self.added.push((side, program_id));
         match side.find(netlink, program_id) {
             Ok(Some(_)) => Ok(()),
-            _ => Err(format!("{} filter not visible after attach", side.name)),
+            Ok(None) => Err(format!("{} filter not visible after attach", side.name)),
+            Err(error) => Err(format!("list {} filters after attach: {error}", side.name)),
+        }
+    }
+
+    /// Whether each hook still has the filter of this run. A hook this run added no filter to has a TCX link.
+    pub(super) fn hooks(&self, netlink: &mut impl Clsact) -> io::Result<TcHooks> {
+        Ok(TcHooks {
+            ingress: self.holds(netlink, INGRESS)?,
+            egress: self.holds(netlink, EGRESS)?,
+        })
+    }
+
+    fn holds(&self, netlink: &mut impl Clsact, side: Side) -> io::Result<bool> {
+        match self.added.iter().find(|(added, _)| *added == side) {
+            Some(&(_, program_id)) => Ok(side.find(netlink, program_id)?.is_some()),
+            None => Ok(true),
         }
     }
 

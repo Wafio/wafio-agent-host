@@ -22,7 +22,7 @@ use aya::programs::{SchedClassifier, links::LinkType, loaded_links, loaded_progr
 use rustix::process::{Resource, Rlimit, setrlimit};
 use wafio_host_bpf::{
     FirewallAttachReport, FirewallProgram, HostMemory, KprobeTwins, MapScale, MapSizes,
-    MemorySource, PerfReader, RingReader, Stop, TcAttachment, TraceProgram, XdpMode,
+    MemorySource, PerfReader, RingReader, Stop, TcAttachment, TcHooks, TraceProgram, XdpMode,
     abi::{
         BlockVal, GlobalConfig, PerfEventData, Prefix4Key, REASON_BLOCKLIST, TraceConfig,
         WafioEvent,
@@ -32,6 +32,10 @@ use wafio_host_bpf::{
 const PATIENCE: Duration = Duration::from_secs(10);
 const BLOCKED: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 const OUR_INGRESS_HANDLE: u32 = 0x5741_4649;
+const BOTH_HOOKS: TcHooks = TcHooks {
+    ingress: true,
+    egress: true,
+};
 /// `TRACE_EVENT_EXECVE` of `wafio_trace.h`.
 const EXECVE: u32 = 1;
 
@@ -91,6 +95,7 @@ impl Lab {
             TcAttachment::Clsact
         };
         assert_eq!((report.tc_ingress, report.tc_egress), (how, how));
+        assert_eq!(firewall.tc_hooks().unwrap(), BOTH_HOOKS);
         report
     }
 }
@@ -244,6 +249,22 @@ fn a_later_filter_survives_the_detach(lab: &Lab, lo: &mut tc::Lo, other: &SchedC
     nothing_left(&theirs);
 }
 
+/// Anyone may remove a legacy filter; a TCX link is the agent's alone.
+fn a_removed_filter_is_seen(lab: &Lab, lo: &mut tc::Lo) {
+    let mut firewall = lab.firewall();
+    assert_eq!(firewall.tc_hooks().unwrap(), TcHooks::default());
+    lab.attach(&mut firewall);
+    if !lab.tcx() {
+        lo.remove_qdisc("clsact");
+        assert_eq!(firewall.tc_hooks().unwrap(), TcHooks::default());
+        // The detach removes the qdisc the agent added, so it needs one to remove.
+        lo.add_qdisc("clsact");
+    }
+    firewall.detach().unwrap();
+    assert_eq!(lo.qdisc(), None);
+    nothing_left(&BTreeSet::new());
+}
+
 /// Legacy filters outlive a killed agent.
 fn filters_of_a_killed_agent_give_way(lab: &Lab, lo: &mut tc::Lo, other: &SchedClassifier) {
     let theirs = BTreeSet::from([other.info().unwrap().id()]);
@@ -335,6 +356,7 @@ fn trace_and_lsm_report_an_exec_and_leave_nothing(lab: &Lab) {
     );
     assert!(report.open_results && report.protection_inherited);
     let lsm = trace.load_lsm(&lab.object("wafio_lsm.o")).unwrap();
+    assert!(!lab.pins.exists(), "the pin directory after the pins");
     println!(
         "LAB-INFO LSM hooks {:?}, dropped {:?}",
         lsm.hooks,
@@ -369,6 +391,7 @@ fn the_four_objects_attach_report_events_and_detach() {
     nothing_left(&BTreeSet::new());
 
     firewall_reports_a_drop_and_leaves_nothing(&lab, &mut lo);
+    a_removed_filter_is_seen(&lab, &mut lo);
     beside_other_software(&lab, &mut lo);
     trace_and_lsm_report_an_exec_and_leave_nothing(&lab);
     println!("LAB-INFO all scenarios passed");

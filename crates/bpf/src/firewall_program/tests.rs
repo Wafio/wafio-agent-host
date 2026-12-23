@@ -18,14 +18,24 @@ fn the_pin_directory_goes_with_what_the_agent_left_in_it() {
 #[test]
 fn what_others_pinned_under_the_path_stays() {
     let root = tempfile::tempdir().unwrap();
-    let other = root.path().join("other_tool");
-    fs::write(&other, "").unwrap();
-    fs::create_dir(root.path().join("wafio_directory")).unwrap();
-    fs::write(root.path().join("wafio_config"), "").unwrap();
+    // The prefixes of the agent's maps do not make a pin the agent's.
+    let others = ["other_tool", "trace_other_tool", "wafio_other_tool"];
+    for name in others.iter().chain(&["wafio_config"]) {
+        fs::write(root.path().join(name), "").unwrap();
+    }
+    fs::create_dir(root.path().join("wafio_jail")).unwrap();
 
     remove_pin_dir(root.path()).unwrap();
 
-    assert!(other.exists());
-    assert!(root.path().join("wafio_directory").exists());
+    for name in others {
+        assert!(root.path().join(name).exists(), "{name}");
+    }
+    assert!(root.path().join("wafio_jail").exists());
     assert!(!root.path().join("wafio_config").exists());
+}
+
+/// `/sys/fs/bpf` as the pin path: the kernel never removes a mount point, and `/` is the one every test has.
+#[test]
+fn a_pin_path_that_is_a_mount_point_is_no_error() {
+    remove_pin_dir(Path::new("/")).unwrap();
 }

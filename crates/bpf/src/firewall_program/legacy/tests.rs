@@ -10,6 +10,7 @@ struct Interface {
     program_id: u32,
     refuse_add: Option<Hook>,
     hide_added: bool,
+    fail_listing: bool,
     /// A hook with a filter the decoder cannot read, so it is in no listing.
     unreadable: Option<Hook>,
 }
@@ -22,6 +23,7 @@ impl Interface {
             program_id: 0,
             refuse_add: None,
             hide_added: false,
+            fail_listing: false,
             unreadable: None,
         }
     }
@@ -51,6 +53,9 @@ impl Clsact for Interface {
     }
 
     fn filters(&mut self, hook: Hook) -> io::Result<Vec<Filter>> {
+        if self.fail_listing {
+            return Err(io::Error::other("no buffer"));
+        }
         let here = self.filters.iter().filter(|(at, _)| *at == hook);
         Ok(here.map(|(_, filter)| filter.clone()).collect())
     }
@@ -221,4 +226,40 @@ fn a_filter_the_kernel_does_not_list_is_an_error() {
 
     assert_eq!(error, "wafio_ingress filter not visible after attach");
     assert!(!run.is_empty());
+}
+
+#[test]
+fn a_listing_that_fails_after_the_add_says_why() {
+    let mut interface = Interface::new(Qdisc::Clsact);
+    interface.fail_listing = true;
+    let mut run = Legacy::default();
+
+    let error = attach_both(&mut run, &mut interface).unwrap_err();
+
+    assert_eq!(error, "list wafio_ingress filters after attach: no buffer");
+    assert!(!run.is_empty());
+}
+
+#[test]
+fn a_hook_is_held_while_its_filter_is_listed() {
+    let mut interface = Interface::new(Qdisc::Clsact);
+    let mut run = Legacy::default();
+    attach_both(&mut run, &mut interface).unwrap();
+    let both = TcHooks {
+        ingress: true,
+        egress: true,
+    };
+    assert_eq!(run.hooks(&mut interface).unwrap(), both);
+
+    interface.filters.retain(|(at, _)| *at != Hook::Egress);
+    let ingress_only = TcHooks {
+        ingress: true,
+        egress: false,
+    };
+    assert_eq!(run.hooks(&mut interface).unwrap(), ingress_only);
+
+    interface.fail_listing = true;
+    assert!(run.hooks(&mut interface).is_err());
+    // TCX links are not listed here.
+    assert_eq!(Legacy::default().hooks(&mut interface).unwrap(), both);
 }

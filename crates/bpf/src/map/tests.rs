@@ -1,6 +1,6 @@
 use aya::sys::SyscallError;
 
-use super::{trie::same_prefix, *};
+use super::*;
 use crate::fake::FakeMap;
 
 fn syscall(errno: Errno) -> maps::MapError {
@@ -82,17 +82,6 @@ fn a_map_without_a_walk_of_its_own_stops_visiting_after_a_break() {
     })
     .unwrap();
     assert_eq!(seen, [1]);
-}
-
-#[test]
-fn prefixes_agree_in_their_bits_only() {
-    let (a, b) = ([10, 0b1010_0000, 1], [10, 0b1011_0000, 2]);
-    assert!(same_prefix(&a, &b, 0));
-    assert!(same_prefix(&a, &b, 11));
-    assert!(!same_prefix(&a, &b, 12));
-    assert!(!same_prefix(&a, &b, 24));
-    assert!(same_prefix(&a, &a, 24));
-    assert!(!same_prefix(&a, &b, 32));
 }
 
 #[test]

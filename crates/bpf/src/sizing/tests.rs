@@ -211,3 +211,9 @@ fn every_sized_map_is_in_the_table_once() {
     }
     assert_eq!(sizes(1.0, 1).maps.len(), TABLE.len() + 1);
 }
+
+#[test]
+fn every_online_cpu_is_a_possible_one() {
+    let online = aya::util::online_cpus().unwrap().len();
+    assert!(possible_cpus().unwrap() as usize >= online);
+}

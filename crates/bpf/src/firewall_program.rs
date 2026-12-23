@@ -19,7 +19,7 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, netdevice::name_to_ind
 
 use crate::{
     AttachError, DetachError, FirewallMaps, LoadError, MapError, MapSizes, PerfReader,
-    loader::{FirewallObjects, chain, load_firewall},
+    loader::{FirewallObjects, chain, load_firewall, pin_names},
 };
 
 const XDP_ENTRY: &str = "wafio_xdp_firewall";
@@ -38,6 +38,13 @@ pub enum TcAttachment {
     Tcx,
     /// Legacy filters, for kernels before 6.6.
     Clsact,
+}
+
+/// The TC hooks that hold the program of this run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcHooks {
+    pub ingress: bool,
+    pub egress: bool,
 }
 
 /// An address family whose tail call is empty: XDP passes all of its packets.
@@ -81,6 +88,7 @@ pub struct ObjectFeatures {
     pub egress_ipv6: bool,
 }
 
+/// Call [`detach`](Self::detach): on kernels without TCX the TC filters outlive a drop.
 pub struct FirewallProgram {
     xdp: Ebpf,
     tc: Ebpf,
@@ -99,7 +107,8 @@ struct Attached {
 }
 
 impl FirewallProgram {
-    /// Loads every program before it returns, so a rejected one leaves no maps behind.
+    /// Loads every program before it returns, so a rejected one leaves no maps behind. `pin_dir` must be on a BPF
+    /// filesystem.
     pub fn load(
         xdp: &Path,
         tc: &Path,
@@ -149,6 +158,18 @@ impl FirewallProgram {
             tc_egress,
             xdp_unfiltered: self.unfiltered.clone(),
         })
+    }
+
+    /// Both are `false` while not attached. A legacy filter is looked up, since anyone may remove it. Call from
+    /// `spawn_blocking`: the lookup runs a runtime of its own and would panic in an async task.
+    pub fn tc_hooks(&self) -> Result<TcHooks, AttachError> {
+        match &self.attached {
+            Some(attached) => attached
+                .tc
+                .hooks()
+                .map_err(|error| AttachError::Netlink(error.to_string())),
+            None => Ok(TcHooks::default()),
+        }
     }
 
     pub fn take_maps(&mut self) -> Result<FirewallMaps, MapError> {
@@ -221,7 +242,7 @@ fn attach_xdp(object: &mut Ebpf, interface: u32, mode: XdpMode) -> Result<FdLink
         .map_err(|error| format!("the kernel gave no BPF link: {}", chain(&error)))
 }
 
-/// Removes what a run pinned under `dir`, then `dir` itself. The path is the operator's, so nothing else under it is
+/// Removes what a load pins under `dir`, then `dir` itself. The path is the operator's, so nothing else under it is
 /// removed.
 fn remove_pin_dir(dir: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
@@ -232,17 +253,23 @@ fn remove_pin_dir(dir: &Path) -> io::Result<()> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        let ours = ["wafio_", "trace_"]
-            .iter()
-            .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()));
+        let ours = pin_names().any(|pinned| name == pinned);
         if ours && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
         }
     }
     match fs::remove_dir(dir) {
-        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+        // A mount point such as /sys/fs/bpf answers busy, whatever it holds.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::ResourceBusy
+            ) =>
+        {
             let dir = dir.display();
-            tracing::warn!("pin path {dir} holds what the agent did not put there; left in place");
+            tracing::warn!(
+                "pin path {dir} is in use or holds what the agent did not put there; left in place"
+            );
             Ok(())
         }
         result => result,

@@ -10,7 +10,8 @@ use aya::{
 use super::{Need, Shared, chain, load_programs, open};
 use crate::{DroppedProgram, LoadError, MapSizes, ObjectFeatures, UnfilteredFamily, map::map_data};
 
-/// Declared by both objects. A replacement the TC object does not declare is left out.
+/// Declared by both objects. A replacement the TC object does not declare is left out. Both objects must come from
+/// releases with the same map flags: a pinned map that differs in them is refused.
 pub(super) const SHARED: [&str; 10] = [
     "wafio_config",
     "wafio_conntrack",

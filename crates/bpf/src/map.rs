@@ -24,7 +24,7 @@ pub trait Map<K, V>: Send {
     /// In an LPM trie this is the value of the longest prefix that covers the key.
     fn get(&self, key: &K) -> Result<Option<V>, MapError>;
     fn insert(&mut self, key: &K, value: &V) -> Result<(), MapError>;
-    /// `false` when the key was there; its value stays.
+    /// `false` when the key was there; its value stays. An LPM trie refuses the call.
     fn insert_new(&mut self, key: &K, value: &V) -> Result<bool, MapError>;
     /// `false` when the key was not there.
     fn remove(&mut self, key: &K) -> Result<bool, MapError>;

@@ -133,10 +133,11 @@ fn the_firewall_objects_load_at_their_sizes_and_share_their_maps() {
         prefixlen,
         addr: [10, 0, 0, 0],
     };
-    assert!(block4.insert_new(&prefix(16), &Default::default()).unwrap());
+    let refused = block4.insert_new(&prefix(16), &Default::default());
+    assert!(refused.is_err(), "{refused:?}");
     // A shorter or longer prefix over the same address is another entry.
-    assert!(block4.insert_new(&prefix(24), &Default::default()).unwrap());
-    assert!(!block4.insert_new(&prefix(24), &Default::default()).unwrap());
+    block4.insert(&prefix(16), &Default::default()).unwrap();
+    block4.insert(&prefix(24), &Default::default()).unwrap();
     let mut prefixes = Vec::new();
     block4
         .for_each(&mut |key, _| prefixes.push(key.prefixlen))
@@ -151,6 +152,23 @@ fn the_firewall_objects_load_at_their_sizes_and_share_their_maps() {
         .for_each(&mut |_, values| counted = values.0.len())
         .unwrap();
     assert!(counted > 0, "one value for each possible CPU");
+}
+
+#[test]
+fn a_pin_directory_off_the_bpf_filesystem_says_why() {
+    let Some(mut lab) = Lab::new("off-bpffs") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    lab.pins = dir.path().join("pins");
+    let (xdp, tc) = (lab.object("wafio_xdp.o"), lab.object("wafio_tc.o"));
+    let error = load_firewall(&xdp, &tc, &small_sizes(), &lab.pins)
+        .err()
+        .unwrap()
+        .to_string();
+    // The kernel refuses with EPERM, which the message has to keep.
+    assert!(error.contains("(os error 1)"), "{error}");
+    assert!(error.contains("must be on a BPF filesystem"), "{error}");
 }
 
 #[test]

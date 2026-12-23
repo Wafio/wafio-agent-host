@@ -4,7 +4,7 @@ mod memory;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt, fmt::Write as _, str::FromStr};
+use std::{fmt, fmt::Write as _, io, str::FromStr};
 
 pub use memory::{HostMemory, MemorySource};
 
@@ -203,6 +203,13 @@ impl MapSizes {
         let _ = write!(line, " est={}MiB", self.estimated_bytes() >> 20);
         line
     }
+}
+
+/// The CPUs the kernel may ever bring up, which [`MapSizes::resolve`] takes.
+pub fn possible_cpus() -> io::Result<u32> {
+    let cpus = aya::util::nr_cpus()
+        .map_err(|(path, error)| io::Error::new(error.kind(), format!("{path}: {error}")))?;
+    Ok(cpus.get())
 }
 
 fn sized_maps(scale: f64, possible_cpus: u32) -> Vec<SizedMap> {

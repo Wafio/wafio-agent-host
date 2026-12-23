@@ -4,6 +4,7 @@ mod attach;
 
 use std::{
     collections::BTreeMap,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -81,6 +82,7 @@ pub struct TraceLinks {
 }
 
 impl TraceProgram {
+    /// [`load_lsm`](Self::load_lsm) pins maps under `pin_dir`, which must be on a BPF filesystem.
     pub fn load(
         path: &Path,
         sizes: &MapSizes,
@@ -161,9 +163,13 @@ impl TraceProgram {
         Ok((links, report))
     }
 
-    /// Loads and attaches the BPF-LSM object on the protected set and the config of the trace object.
+    /// Loads and attaches the BPF-LSM object on the protected set and the config of the trace object. The LSM programs
+    /// detach when this `TraceProgram` drops: keep it until the stop.
     pub fn load_lsm(&mut self, path: &Path) -> Result<LsmMaps, LoadError> {
-        let (mut object, mut dropped) = loader::load_lsm(&self.shared, path, &self.pin_dir)?;
+        let loaded = loader::load_lsm(&self.shared, path, &self.pin_dir);
+        // The pins are gone by now; a directory something else uses refuses the removal.
+        let _ = fs::remove_dir(&self.pin_dir);
+        let (mut object, mut dropped) = loaded?;
         let hooks = attach::lsm(&mut object, &mut dropped);
         if hooks.is_empty() {
             return Err(LoadError::Program {

@@ -1,6 +1,6 @@
 //! The TC programs: a TCX link on each hook, or a legacy filter where the kernel has no TCX.
 
-use std::os::fd::AsFd;
+use std::{io, os::fd::AsFd};
 
 use aya::{
     Ebpf,
@@ -12,7 +12,7 @@ use aya::{
 };
 
 use super::{
-    TcAttachment,
+    TcAttachment, TcHooks,
     legacy::{EGRESS, INGRESS, Legacy, Side},
 };
 use crate::{AttachError, loader::chain, netlink::Netlink};
@@ -96,6 +96,17 @@ impl Tc {
             .attach(netlink, side, fd.as_fd(), info.id())
             .map_err(clsact_failed)?;
         Ok(TcAttachment::Clsact)
+    }
+
+    /// A TCX link holds as long as this run does, so only legacy filters are asked for.
+    pub(super) fn hooks(&self) -> io::Result<TcHooks> {
+        if self.legacy.is_empty() {
+            return Ok(TcHooks {
+                ingress: true,
+                egress: true,
+            });
+        }
+        self.legacy.hooks(&mut Netlink::open(self.interface)?)
     }
 
     /// The links detach when they drop; the legacy filters and qdisc are removed over netlink.

@@ -1,7 +1,7 @@
 //! Loads the agent's BPF objects, attaches them, and gives typed access to their maps, rings and perf buffers.
 //!
-//! The API blocks. Unsafe code of the agent lives here, for the C layouts in [`abi`], and in the one function of the geo
-//! crate that maps the country database.
+//! The API blocks. Unsafe code of the agent lives here, for the C layouts in [`abi`], the batch lookup of hash maps and
+//! the ioctl that reads an inode's generation, and in the one function of the geo crate that maps the country database.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -26,13 +26,16 @@ mod trace_program;
 pub use error::{AttachError, DetachError, LoadError, MapError, ReadError, SizingError};
 pub use firewall_maps::FirewallMaps;
 pub use firewall_program::{
-    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, UnfilteredFamily, XdpMode,
+    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, TcHooks, UnfilteredFamily,
+    XdpMode,
 };
 pub use inode::inode_generation;
 pub use lsm_maps::LsmMaps;
 pub use map::{BoxMap, Map, PerCpu};
 pub use reader::{PerfReader, RingReader, Stop};
-pub use sizing::{HostMemory, MapScale, MapSizes, MemorySource, ScaleSource, SizedMap};
+pub use sizing::{
+    HostMemory, MapScale, MapSizes, MemorySource, ScaleSource, SizedMap, possible_cpus,
+};
 pub use trace_maps::{EnforceMaps, ProtectMaps, RuntimeMaps, TraceMaps};
 pub use trace_program::{
     DroppedProgram, KprobeTwins, LoadReport, TraceAttachReport, TraceLinks, TraceProgram,

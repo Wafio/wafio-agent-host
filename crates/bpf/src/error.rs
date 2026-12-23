@@ -36,8 +36,6 @@ pub enum AttachError {
 
 #[derive(Debug, Error)]
 pub enum DetachError {
-    #[error("detach {0}")]
-    Programs(String),
     #[error("netlink: {0}")]
     Netlink(String),
     #[error("remove pin directory {}: {source}", path.display())]
