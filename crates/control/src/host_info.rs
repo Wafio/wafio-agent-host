@@ -1,10 +1,10 @@
 //! Facts about the host. Each is best effort: an unknown one is left out.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+mod address;
+mod parse;
+mod system;
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -81,9 +81,25 @@ pub struct HostInfo {
 
 impl HostInfo {
     /// Reads /proc, /sys and /etc. The ports and the firewall features come from the caller.
+    /// Call it once and [`refresh`](Self::refresh) a copy: the first call may run `systemd-detect-virt`.
     pub fn collect(agent_version: &str) -> Self {
-        todo!()
+        let mut info = system::fixed(agent_version);
+        info.refresh();
+        info
     }
+
+    /// Reads again what changes while the agent runs.
+    pub fn refresh(&mut self) {
+        let now = unix_now();
+        self.uptime_seconds = now.saturating_sub(self.boot_time);
+        system::changing(self);
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
 }
 
 fn is_empty<T: Default + PartialEq>(value: &T) -> bool {
