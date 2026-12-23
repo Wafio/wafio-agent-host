@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-func nameSet(names ...string) map[string]struct{} {
-	out := make(map[string]struct{}, len(names))
-	for _, n := range names {
-		out[n] = struct{}{}
+func nameSet(names ...string) map[string]uint8 {
+	set := make(map[string]uint8, len(names))
+	for _, name := range names {
+		set[name] = traceNameAny
 	}
-	return out
+	return set
 }
 
 // The kernel raises openat severity on an exact path only,
@@ -24,7 +24,7 @@ func TestKillCandidateOpenNames(t *testing.T) {
 	cases := []struct {
 		name     string
 		policies map[uint32]*EnforcementPolicy
-		want     map[string]struct{}
+		want     map[string]uint8
 	}{
 		{"kill on shadow above info", policySet(EnforcementPolicy{Enabled: true, Action: "kill", EventTypes: []string{"openat"}, MinSeverity: "high", MatchFilename: "/etc/shadow"}),
 			nameSet("shadow")},
@@ -41,7 +41,11 @@ func TestKillCandidateOpenNames(t *testing.T) {
 		{"no filename: the files raised to high", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchComm: "cat"}),
 			nameSet("shadow")},
 		{"no filename: the files raised to medium", policySet(EnforcementPolicy{Enabled: true, Action: "kill", EventTypes: []string{"openat"}, MinSeverity: "medium"}),
-			nameSet("shadow", "gshadow", "master.passwd")},
+			map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameRelative, "master.passwd": traceNameRelative}},
+		{"a term beside the raised name routes any path", policySet(
+			EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "medium", MatchFilename: "/srv/gshadow"},
+			EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "medium"},
+		), map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameAny, "master.passwd": traceNameRelative}},
 		{"no filename: no open is raised to critical", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "critical"}),
 			nameSet()},
 		{"root, dot and empty terms name nothing", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchFilename: "/, ., .., ,/etc/.."}),

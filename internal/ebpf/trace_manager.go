@@ -128,7 +128,7 @@ type TraceManager struct {
 	// lsmState is the LSMState* value Status reports.
 	lsm              atomic.Pointer[lsmMaps]
 	lsmState         string
-	priorityNameKeys map[uint64]struct{}
+	priorityNameKeys map[uint64]uint8
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
 	// written whether or not the priority ring is read (the kernel's shed
@@ -462,7 +462,7 @@ func (tm *TraceManager) startPriorityRing(coll *ebpf.Collection) {
 	tm.priorityStatsMap = coll.Maps[traceMapPriorityStats]
 	tm.shedStatsMap = coll.Maps[traceMapShedStats]
 	tm.priorityReader = nil
-	tm.priorityNameKeys = make(map[uint64]struct{})
+	tm.priorityNameKeys = make(map[uint64]uint8)
 	tm.keepNameKeys = make(map[uint64]uint8)
 	tm.keepMap.Store(coll.Maps[traceMapKeepNames])
 	pm := &priorityMaps{
