@@ -21,8 +21,9 @@ import (
 // in for a configured stream, nil otherwise.
 var pushFallbackServer atomic.Pointer[string]
 
-// pushEndpoints is the last answer for that server.
-var pushEndpoints atomic.Pointer[[]netip.AddrPort]
+// pushEndpoints and besideEndpoints are the last answers for that server and for
+// the gRPC endpoint beside it.
+var pushEndpoints, besideEndpoints atomic.Pointer[[]netip.AddrPort]
 
 // pushNeedsDNS: HTTP push stands in for the stream and reaches its server by
 // name, which egress Deny All must leave resolvable for a changed address.
@@ -58,21 +59,11 @@ func pushServerAddr(serverURL string) (string, bool) {
 
 // pinPushServer resolves the push server and writes it to the dataplane, with
 // the gRPC endpoint beside it, which other agents of this host use. It returns
-// the push server's addresses, those of the last answer when this lookup fails.
+// the push server's addresses.
 func pinPushServer(ctx context.Context, mgr cpEndpointSetter, push, grpcAddr string, lookup agentcore.LookupNetIPFunc) []netip.AddrPort {
-	answer, err := agentcore.ResolveControlPlaneEndpoints(ctx, push, lookup)
-	if err != nil {
-		log.Printf("[push] server pass-through not refreshed (keeping previous): %v", err)
-	} else {
-		pushEndpoints.Store(&answer)
-	}
-	var eps []netip.AddrPort
-	if last := pushEndpoints.Load(); last != nil {
-		eps = *last
-	}
+	eps := lastAnswer(ctx, &pushEndpoints, push, lookup)
 	all := slices.Clone(eps)
-	others, _ := agentcore.ResolveControlPlaneEndpoints(ctx, grpcAddr, lookup) // the push server does without it
-	for _, ep := range others {
+	for _, ep := range lastAnswer(ctx, &besideEndpoints, grpcAddr, lookup) {
 		if !slices.Contains(all, ep) {
 			all = append(all, ep)
 		}
@@ -84,6 +75,21 @@ func pinPushServer(ctx context.Context, mgr cpEndpointSetter, push, grpcAddr str
 		}
 	}
 	return eps
+}
+
+// lastAnswer resolves addr and keeps the answer. The one kept before stands in
+// while the lookup fails.
+func lastAnswer(ctx context.Context, kept *atomic.Pointer[[]netip.AddrPort], addr string, lookup agentcore.LookupNetIPFunc) []netip.AddrPort {
+	answer, err := agentcore.ResolveControlPlaneEndpoints(ctx, addr, lookup)
+	if err == nil {
+		kept.Store(&answer)
+		return answer
+	}
+	log.Printf("[push] pass-through for %s not refreshed (keeping previous): %v", addr, err)
+	if last := kept.Load(); last != nil {
+		return *last
+	}
+	return nil
 }
 
 // pushDialer pins the push server before each new connection to it and dials the

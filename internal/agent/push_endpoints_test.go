@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 type pinRecorder struct{ pinned []netip.AddrPort }
@@ -29,6 +31,7 @@ func resetPushFallback(t *testing.T) {
 	t.Cleanup(func() {
 		pushFallbackServer.Store(nil)
 		pushEndpoints.Store(nil)
+		besideEndpoints.Store(nil)
 		restoredRelaxed.Store(false)
 	})
 }
@@ -66,6 +69,8 @@ func TestPinPushServer(t *testing.T) {
 	check("no answer", "198.51.100.1:443", "192.0.2.1:9090")
 	dns["push.test"] = "198.51.100.2"
 	check("new address", "198.51.100.2:443", "192.0.2.1:9090")
+	delete(dns, "cp.test")
+	check("no answer for the gRPC endpoint", "198.51.100.2:443", "192.0.2.1:9090")
 }
 
 // A push server given by name keeps DNS open under egress Deny All, also after
@@ -98,7 +103,18 @@ func TestPushStandsInForTheStream(t *testing.T) {
 	t.Setenv(envFirewallStateFile, filepath.Join(dir, "saved.json"))
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
+	// The push server is in place before the saved policy is restored: the
+	// restore asks for the saved endpoints as there is no dataplane here.
+	saveLastGoodFirewall(json.RawMessage(`{}`), 1)
+	var standing bool
+	seed := seedEndpoints
+	t.Cleanup(func() { seedEndpoints = seed })
+	seedEndpoints = func([]netip.AddrPort) []netip.AddrPort {
+		standing = pushFallbackServer.Load() != nil
+		return nil
+	}
 	for _, grpcServer := range []string{"192.0.2.1:9090", ""} {
+		standing = false
 		resetPushFallback(t)
 		pushFallbackServer.Store(nil)
 		cfg := HostConfig{ServerURL: srv.URL, HostKey: "wafh_x", EBPFEnabled: true,
@@ -116,6 +132,9 @@ func TestPushStandsInForTheStream(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("gRPC server %q: push stands in for %q, want %q", grpcServer, got, want)
+		}
+		if standing != (want != "") {
+			t.Errorf("gRPC server %q: restored with the push server standing in: %t", grpcServer, standing)
 		}
 	}
 }
@@ -135,4 +154,46 @@ func TestPushDialerLeavesOtherAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
+}
+
+// A new connection to the push server goes to the pinned address, also while
+// its name does not resolve.
+func TestPushDialsThePinnedServer(t *testing.T) {
+	resetPushFallback(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	SetEBPFManagers(wafebpf.NewManager(wafebpf.ManagerConfig{}, nil), nil)
+	t.Cleanup(func() { SetEBPFManagers(nil, nil) })
+	const server = "https://push.invalid"
+	pc := NewPushClient(server, "", nil, nil)
+	pushStandsInForStream(pc, HostConfig{ServerURL: server, GRPCServer: "192.0.2.1:9090"})
+	pushEndpoints.Store(&[]netip.AddrPort{netip.MustParseAddrPort(l.Addr().String())})
+
+	dial := pc.httpClient.Transport.(*http.Transport).DialContext
+	if dial == nil {
+		t.Fatal("no dialer of the pinned address")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := dial(ctx, "tcp", "push.invalid:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+}
+
+// A push that gets through closes DNS again where the restore opened it.
+func TestAPushThatGetsThroughClosesDNSAgain(t *testing.T) {
+	resetPushFallback(t)
+	t.Setenv(envFirewallStateFile, filepath.Join(t.TempDir(), "s.json"))
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	restoredRelaxed.Store(true)
+	NewPushClient(srv.URL, "", nil, nil).send(context.Background(), &PushPayload{})
+	if restoredRelaxed.Load() {
+		t.Fatal("DNS is still open after a push got through")
+	}
 }
