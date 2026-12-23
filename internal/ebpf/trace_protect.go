@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // Protected-process set
@@ -355,6 +356,9 @@ type procIdentity struct {
 	// (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH), which makes a genuine binary run
 	// foreign code in-process.
 	preload bool
+	// unsettled: the reads did not come from one program that is loaded to the
+	// end, so preload is not known.
+	unsettled bool
 	// kthread: /proc/<pid>/stat flags carry PF_KTHREAD. Read only when exe is
 	// unreadable: a kernel thread has no exe, but neither has a zombie leader
 	// whose live threads renamed themselves.
@@ -429,7 +433,7 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 	if !configured && !named {
 		return false, ""
 	}
-	if id.preload {
+	if id.preload || id.unsettled {
 		return false, ""
 	}
 	if deleted {
@@ -561,8 +565,12 @@ func (s *ProtectedProcessSet) readProcLinks(procRoot string, pid uint32) (id pro
 	return id, link
 }
 
-// identityReads is how often a process is read that runs another program each time.
+// identityReads is how often a process is read that runs another program, or is
+// loading one, each time.
 const identityReads = 3
+
+// identityRetryWait lets an exec finish before the next read.
+const identityRetryWait = 2 * time.Millisecond
 
 // readProcIdentity reads a process's identity under procRoot. The verification
 // fields are filled only for protected-binary candidates, and reading them can
@@ -572,6 +580,10 @@ func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) proc
 		id, link := s.readProcIdentityOnce(procRoot, pid)
 		if ok, _ := s.matchIdentity(id); ok || link == "" || n == identityReads {
 			return id
+		}
+		if id.unsettled {
+			time.Sleep(identityRetryWait)
+			continue
 		}
 		// An exec between two of the reads mixes the old program with the new one,
 		// and the mix matches neither.
@@ -590,6 +602,7 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	}
 	dir := procDir(procRoot, pid)
 	exe, _ := protectedExeCandidate(id.exe)
+	before := programAt(dir)
 	id.hostMntNS = sameHostMountNS(procRoot, dir)
 	id.hostExe, id.untrusted, id.exeFile = hostExeCheck(procRoot, dir, link, s.walkOf(exe))
 	id.rootUIDs = rootUIDs(filepath.Join(dir, "status"))
@@ -602,9 +615,50 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	// The environment is read last, and only for a process that passes every
 	// other check: the read waits on the process's memory lock.
 	if ok, _ := s.matchIdentity(id); ok {
-		id.preload = loaderInjection(filepath.Join(dir, "environ"))
+		injected, size, err := loaderInjection(filepath.Join(dir, "environ"))
+		id.preload = injected
+		// The shipped unit may not read every process's environment: the other
+		// checks decide for one it cannot.
+		if !injected && !errors.Is(err, fs.ErrPermission) {
+			// A match stands only when everything above was read of one program,
+			// loaded to the end: an exec replaces the memory the environment is
+			// read from, which then reads empty or short.
+			after := programAt(dir)
+			now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
+			id.unsettled = err != nil || linkErr != nil || now != link ||
+				after != before || !after.whole(size)
+		}
 	}
 	return id, link
+}
+
+// program is what /proc/<pid>/stat says of a process and the program it runs.
+// An exec keeps the start time and lays out the rest anew.
+type program struct {
+	startTicks, startCode, startStack, envStart, envEnd uint64
+}
+
+// programAt reads it for the process under dir; the zero program where it
+// cannot be read.
+func programAt(dir string) program {
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return program{}
+	}
+	var p program
+	for field, v := range map[int]*uint64{22: &p.startTicks, 26: &p.startCode, 28: &p.startStack, 50: &p.envStart, 51: &p.envEnd} {
+		if *v, err = parseProcStatField(stat, field); err != nil {
+			return program{}
+		}
+	}
+	return p
+}
+
+// whole reports whether an environment of size bytes is all of it. The kernel
+// sets the start of the code after the environment, as the last step of loading
+// a program.
+func (p program) whole(size int) bool {
+	return p.startCode != 0 && p.startStack != 0 && p.envEnd >= p.envStart && p.envEnd-p.envStart == u64FromInt(size)
 }
 
 // hostCgroupRoots are the places, inside PID 1's root, where the hierarchy
@@ -866,22 +920,22 @@ func untraced(statusPath string) tri {
 var loaderInjectionVars = []string{"LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH="}
 
 // loaderInjection reports whether the process's initial environment carries a
-// non-empty loader injection variable. An unreadable environ reads as none: the
-// root-UID and host-binary checks remain. (A process can overwrite its own
-// environ block after start, so this is defense in depth, not proof.)
-func loaderInjection(environPath string) bool {
+// non-empty loader injection variable, and how many bytes of it were read. (A
+// process can overwrite its own environ block after start, so this is defense in
+// depth, not proof.)
+func loaderInjection(environPath string) (injected bool, size int, err error) {
 	data, err := os.ReadFile(environPath)
 	if err != nil {
-		return false
+		return false, 0, err
 	}
 	for _, kv := range bytes.Split(data, []byte{0}) {
 		for _, v := range loaderInjectionVars {
 			if len(kv) > len(v) && bytes.HasPrefix(kv, []byte(v)) {
-				return true
+				return true, len(data), nil
 			}
 		}
 	}
-	return false
+	return false, len(data), nil
 }
 
 // protectedTGID is one kernel-map entry: a protected process and its start

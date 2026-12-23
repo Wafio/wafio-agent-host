@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -347,6 +349,89 @@ func TestReplacedImageCountsOnceItsNamesAreGone(t *testing.T) {
 	protected("while another name is left", 0)
 	step(os.Remove(configured + ".bak"))
 	protected("once the last name is gone", 1)
+}
+
+// A process that execs itself over and over with a loader variable set is never
+// read as protected, whatever part of an exec a read meets. Without the variable
+// the same loop is, between two execs.
+func TestExecLoopWithALoaderVariableIsNeverProtected(t *testing.T) {
+	asTrustedOwner(t)
+	binary, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := writeFile(t, filepath.Join(imageTestDir(t), "sh"), string(binary), 0o755)
+	proc := selfProc(t)
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{shell}, ReplaceDefaults: true})
+	s.refreshExeLeads(proc)
+
+	const reads, again = 4000, `exec "$0" -c "$1" "$0" "$1"`
+	protected := func(env ...string) (n int) {
+		child := exec.Command(shell, "-c", again, shell, again)
+		child.Env = env
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}()
+		pid := child.Process.Pid
+		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
+			t.Fatal(err)
+		}
+		for range reads {
+			if ok, _ := s.matchIdentity(s.readProcIdentity(proc, uint32(pid))); ok {
+				n++
+			}
+		}
+		return n
+	}
+	// The dynamic loader skips a library that is not there.
+	if n := protected("LD_PRELOAD=/nonexistent/preload.so"); n != 0 {
+		t.Errorf("with LD_PRELOAD: protected in %d of %d reads, want none", n, reads)
+	}
+	for _, env := range [][]string{{"HOME=/root"}, {}} {
+		n := protected(env...)
+		t.Logf("environment %q: protected in %d of %d reads", env, n, reads)
+		// How often a read falls between two execs depends on the machine.
+		if n == 0 {
+			t.Errorf("environment %q: protected in %d of %d reads", env, n, reads)
+		}
+	}
+}
+
+// A process read right after it was started is protected: a read that meets the
+// end of its exec is made again.
+func TestProcessReadJustAfterItsStartIsProtected(t *testing.T) {
+	asTrustedOwner(t)
+	configured := writeFile(t, filepath.Join(imageTestDir(t), "app"), sleepBinary(t), 0o755)
+	proc := selfProc(t)
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{configured}, ReplaceDefaults: true})
+	s.refreshExeLeads(proc)
+	for range 200 {
+		child := exec.Command(configured, "60")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := child.Process.Pid
+		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
+			t.Fatal(err)
+		}
+		// Start can return before the child has switched to the new program.
+		exe := filepath.Join(proc, strconv.Itoa(pid), "exe")
+		for link, deadline := "", time.Now().Add(10*time.Second); link != configured; link, _ = os.Readlink(exe) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the child never ran %s", configured)
+			}
+		}
+		ok, _ := s.matchIdentity(s.readProcIdentity(proc, uint32(pid)))
+		_ = child.Process.Kill()
+		_ = child.Wait()
+		if !ok {
+			t.Fatal("a process just started is not protected")
+		}
+	}
 }
 
 // configuredExeCheck takes a running image for the file at a configured path

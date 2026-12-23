@@ -288,7 +288,7 @@ func fakeProc(t *testing.T, entries map[uint32]fakeProcEntry) string {
 			if e.kthread {
 				flags = pfKthread
 			}
-			write(filepath.Join(dir, "stat"), string(statLineFlags(e.comm, e.start, flags)))
+			write(filepath.Join(dir, "stat"), string(statLineEnv(e.comm, e.start, flags, len(e.env))))
 		}
 	}
 	orig := hostExeCheck
@@ -308,6 +308,21 @@ const hostNS = "mnt:[4026531840]"
 // hostDaemon is a verified root host process in the host mount namespace.
 func hostDaemon(exe, comm string, start uint64) fakeProcEntry {
 	return fakeProcEntry{exe: exe, comm: comm, uid: "0", mntns: hostNS, hostExe: true, start: start}
+}
+
+// A process whose environment the agent may not read stays protected.
+func TestUnreadableEnvironmentIsStillProtected(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	proc := fakeProc(t, map[uint32]fakeProcEntry{200: hostDaemon("/usr/sbin/sshd", "sshd", 500)})
+	if err := os.Chmod(filepath.Join(proc, "200", "environ"), 0); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSet(nil, nil)
+	if ok, _ := s.matchIdentity(s.readProcIdentity(proc, 200)); !ok {
+		t.Error("a process whose environment cannot be read is not protected")
+	}
 }
 
 func TestProtectedPIDReasonGuards(t *testing.T) {
@@ -618,8 +633,8 @@ func TestLoaderInjectionAndRootUIDs(t *testing.T) {
 		if err := os.WriteFile(env, []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := loaderInjection(env); got != want {
-			t.Errorf("loaderInjection(%q) = %v, want %v", data, got, want)
+		if got, size, err := loaderInjection(env); got != want || size != len(data) || err != nil {
+			t.Errorf("loaderInjection(%q) = %v %d %v, want %v", data, got, size, err, want)
 		}
 	}
 	status := filepath.Join(dir, "status")
@@ -651,6 +666,12 @@ func statLine(comm string, starttime uint64) []byte {
 
 // statLineFlags is statLine with field 9 (flags) set.
 func statLineFlags(comm string, starttime, flags uint64) []byte {
+	return statLineEnv(comm, starttime, flags, 0)
+}
+
+// statLineEnv is the record of a loaded program whose initial environment is
+// env bytes long.
+func statLineEnv(comm string, starttime, flags uint64, env int) []byte {
 	fields := []string{"S"}
 	for i := 4; i <= 21; i++ {
 		if i == 9 {
@@ -660,6 +681,10 @@ func statLineFlags(comm string, starttime, flags uint64) []byte {
 		fields = append(fields, strconv.Itoa(i))
 	}
 	fields = append(fields, strconv.FormatUint(starttime, 10), "1000", "200")
+	for i := 25; i <= 49; i++ {
+		fields = append(fields, strconv.Itoa(i))
+	}
+	fields = append(fields, "5000", strconv.Itoa(5000+env), "0")
 	return []byte("4321 (" + comm + ") " + strings.Join(fields, " ") + "\n")
 }
 
