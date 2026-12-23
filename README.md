@@ -726,7 +726,8 @@ scale is `s = min(1, R / 8 GiB)`. Each hash or LRU map gets
 `clamp(trunc(ceiling * s), floor, ceiling)`: the ceiling is the size the object
 declares, the floor is what a small server still needs. An LRU map keeps at least
 1024 entries for each possible CPU (at most its ceiling), because every CPU holds
-free nodes back and eviction starts before the map is full. `trace_events` is the
+free nodes back and eviction starts before the map is full; `wafio_conntrack_in` keeps
+256, so it stays at most a quarter of `wafio_conntrack`. `trace_events` is the
 largest power of two at most 16 MiB * s, between 4 and 16 MiB. No size is ever
 above its ceiling, and the same formula applies to every map.
 

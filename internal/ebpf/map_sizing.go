@@ -76,13 +76,14 @@ const (
 
 // sizedMap is one map the sizing formula scales: its declared size (ceiling,
 // the #define in bpf/*.h and *.c), the smallest size the host still needs
-// (floor), whether it is an LRU map and what an entry costs in kernel memory
-// (key + value + about 64 bytes), for the memory estimate.
+// (floor), the least entries for each possible CPU of an LRU map (perCPU, 0 for a
+// hash) and what an entry costs in kernel memory (key + value + about 64 bytes), for
+// the memory estimate.
 type sizedMap struct {
 	name       string
 	ceiling    uint32
 	floor      uint32
-	lru        bool
+	perCPU     uint32
 	entryBytes uint64
 }
 
@@ -91,7 +92,9 @@ type sizedMap struct {
 //   - wafio_conntrack: the concurrent flows of a small server plus headroom.
 //     An evicted flow is tracked again, and a host-opened TCP flow recovers by
 //     socket proof.
-//   - wafio_conntrack_in: the clients that wait for a UDP answer at once.
+//   - wafio_conntrack_in: the clients that wait for a UDP answer at once. At most
+//     a quarter of wafio_conntrack, so that a new UDP flow costs no more than with
+//     one table.
 //   - wafio_syn_state, wafio_rate_state: the prune frees 4096 idle sources a
 //     second and keeps each for two windows and a second, so about 12288
 //     entries stand at that rate.
@@ -104,15 +107,15 @@ type sizedMap struct {
 //
 // wafio_egress_blocklist is not here: it is allocated on insert instead.
 var sizedMaps = []sizedMap{
-	{mapConntrack, 500000, 65536, true, 152},
-	{mapConntrackIn, 100000, 16384, true, 152},
-	{mapSynState, 200000, 16384, false, 132},
-	{mapRateState, 100000, 16384, false, 124},
-	{mapPortscan, 100000, 16384, false, 172},
-	{mapBandwidth, 100000, 8192, true, 124},
-	{mapGeoIP, 100000, 16384, true, 88},
-	{mapJail, 65536, 16384, false, 108},
-	{traceMapOpenPending, 2048, 512, false, 1512},
+	{mapConntrack, 500000, 65536, 1024, 152},
+	{mapConntrackIn, 100000, 16384, 256, 152},
+	{mapSynState, 200000, 16384, 0, 132},
+	{mapRateState, 100000, 16384, 0, 124},
+	{mapPortscan, 100000, 16384, 0, 172},
+	{mapBandwidth, 100000, 8192, 1024, 124},
+	{mapGeoIP, 100000, 16384, 1024, 88},
+	{mapJail, 65536, 16384, 0, 108},
+	{traceMapOpenPending, 2048, 512, 0, 1512},
 }
 
 // MapSizes is the size chosen for each sized map, by map name: entries, except
@@ -229,7 +232,7 @@ func ScaleForMemory(bytes uint64) float64 {
 // ComputeMapSizes sizes every map for the scale s (above 0, at most 1) on a
 // host with cpus possible CPUs. A hash or LRU map gets trunc(ceiling * s),
 // kept between its floor and its ceiling; the floor of an LRU map is raised
-// to 1024 entries a CPU (at most the ceiling), because each CPU holds free
+// to perCPU entries a CPU (at most the ceiling), because each CPU holds free
 // nodes back. trace_events is the largest power of two at most 16 MiB * s,
 // between 4 and 16 MiB. The kernel rounds the bucket count itself.
 func ComputeMapSizes(s float64, cpus int) MapSizes {
@@ -239,10 +242,7 @@ func ComputeMapSizes(s float64, cpus int) MapSizes {
 	cpus = max(cpus, 1)
 	out := MapSizes{Scale: s, CPUs: cpus, Entries: make(map[string]uint32, len(sizedMaps)+1)}
 	for _, m := range sizedMaps {
-		floor := m.floor
-		if m.lru {
-			floor = max(floor, uint32(min(uint64(m.ceiling), 1024*uint64(cpus))))
-		}
+		floor := max(m.floor, uint32(min(uint64(m.ceiling), uint64(m.perCPU)*uint64(cpus))))
 		n := uint32(float64(m.ceiling) * s)
 		out.Entries[m.name] = min(max(n, floor), m.ceiling)
 	}

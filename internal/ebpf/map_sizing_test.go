@@ -14,7 +14,7 @@ const gib = 1 << 30
 
 // Every map gets a size between its floor and its ceiling, the ceiling from 8
 // GiB up, and a bigger host never gets a smaller map. The ring is a power of
-// two. An LRU map keeps at least 1024 entries a CPU.
+// two. An LRU map keeps at least its share for each CPU.
 func TestComputeMapSizesBounds(t *testing.T) {
 	for _, cpus := range []int{1, 64} {
 		prev := map[string]uint32{}
@@ -25,10 +25,7 @@ func TestComputeMapSizesBounds(t *testing.T) {
 				if !ok {
 					t.Fatalf("%d GiB, %d CPUs: no size for %s", ram/gib, cpus, m.name)
 				}
-				floor := m.floor
-				if m.lru {
-					floor = max(floor, uint32(min(uint64(m.ceiling), 1024*uint64(cpus))))
-				}
+				floor := max(m.floor, min(m.ceiling, m.perCPU*uint32(cpus)))
 				if got < floor || got > m.ceiling {
 					t.Errorf("%d GiB, %d CPUs: %s = %d, want %d..%d", ram/gib, cpus, m.name, got, floor, m.ceiling)
 				}
@@ -48,6 +45,20 @@ func TestComputeMapSizesBounds(t *testing.T) {
 	}
 }
 
+// The flow table is at least four times the table of inbound entries on every host.
+// At about the same size a new UDP flow costs up to 4 % more than with one table.
+// Hypervisors report many possible CPUs, also to a small guest.
+func TestComputeMapSizesFlowTableRatio(t *testing.T) {
+	for cpus := 1; cpus <= 8192; cpus *= 2 {
+		for percent := 1; percent <= 100; percent++ {
+			sz := ComputeMapSizes(float64(percent)/100, cpus)
+			if all, in := sz.Entries[mapConntrack], sz.Entries[mapConntrackIn]; all < 4*in {
+				t.Errorf("scale %d %%, %d CPUs: %s = %d, %s = %d", percent, cpus, mapConntrack, all, mapConntrackIn, in)
+			}
+		}
+	}
+}
+
 // The ceilings are the sizes of today's objects, and the LRU floor follows the
 // CPU count only where it is higher than the table floor.
 func TestComputeMapSizesCeilingsAndCPUFloor(t *testing.T) {
@@ -61,7 +72,7 @@ func TestComputeMapSizesCeilingsAndCPUFloor(t *testing.T) {
 		}
 	}
 	small64 := ComputeMapSizes(0.001, 64)
-	for name, want := range map[string]uint32{mapBandwidth: 65536, mapGeoIP: 65536, mapConntrack: 65536} {
+	for name, want := range map[string]uint32{mapBandwidth: 65536, mapGeoIP: 65536, mapConntrack: 65536, mapConntrackIn: 16384} {
 		if got := small64.Entries[name]; got != want {
 			t.Errorf("scale 0.001 with 64 CPUs: %s = %d, want the LRU CPU floor %d", name, got, want)
 		}
