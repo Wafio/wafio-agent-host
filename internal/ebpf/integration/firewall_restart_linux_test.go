@@ -7,13 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -447,7 +447,7 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 }
 
 // Geo allow mode spares the connections that are open when it is set, and so does
-// taking connections over once more while the agent runs.
+// taking connections over once more while the agent runs, also after XDP was off.
 func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
 	if !vmScenariosEnabled() {
 		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
@@ -461,15 +461,17 @@ func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+			accepted <- c
 		}
 	}()
+	var session net.Conn // of the host
 	state := labRules(nil)
 	cfg := state["config"].(ebpf.FullConfigAPI)
 	cfg.Global.EnableGeoblock = true
@@ -482,12 +484,12 @@ func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
 		use  func(t *testing.T) string
 	}{
 		{"host", labPublishedPort + 1, func(*testing.T) string {
-			n.send("holdwrite")
-			return n.expect("holdwrite", 8*time.Second)
+			n.send("holdread %d 5000", labTailBytes)
+			_ = session.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, _ = session.Write(make([]byte, labTailBytes)) // more than one window: the client has to answer
+			return n.expect("holdread", 10*time.Second)
 		}},
 		{"container", labPublishedPort, func(t *testing.T) string {
-			ct.expect("push-accepted", 5*time.Second)
-			defer func() { ct.send("forget"); ct.expect("forget", 5*time.Second) }()
 			return labFlow{client: n, server: ct}.transfer("pushbytes %d", labTailBytes, 5*time.Second, nil)
 		}},
 	} {
@@ -503,16 +505,35 @@ func TestVMScenarioTakeOverSparesOpenSessions(t *testing.T) {
 			if got := open(); got != "ok" {
 				t.Fatalf("connection: %s", got)
 			}
+			if tc.port == labPublishedPort {
+				ct.expect("push-accepted", 5*time.Second)
+				defer labFlow{server: ct}.close()
+			} else {
+				session = <-accepted
+				defer session.Close()
+			}
 			if err := m.ApplyGeoRanges(ebpf.GeoModeAllow, []string{"ID"}, []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}); err != nil {
 				t.Fatal(err)
 			}
-			m.TakeOverForwarded(t.Context())
+			check := func(when string) {
+				t.Helper()
+				m.TakeOverForwarded(t.Context())
+				if got := tc.use(t); got != "ok" {
+					t.Errorf("the open connection %s: %s", when, got)
+				}
+				if got := open(); got != "timeout" {
+					t.Errorf("a new connection from another country %s: %s, want timeout", when, got)
+				}
+			}
+			check("in geo allow mode")
+			(&recoveryLab{t: t, name: n.hostIf}).detachXDP()
 			if got := tc.use(t); got != "ok" {
-				t.Errorf("the open connection: %s", got)
+				t.Errorf("the open connection without XDP: %s", got)
 			}
-			if got := open(); got != "timeout" {
-				t.Errorf("a new connection from another country: %s, want timeout", got)
+			if restored, err := m.Repair(); err != nil || !slices.Equal(restored, []string{ebpf.HookXDP}) {
+				t.Fatalf("put back %q, %v", restored, err)
 			}
+			check("with XDP back")
 		})
 	}
 }
