@@ -4,13 +4,14 @@ import glob
 import json
 import os
 import re
+import signal
 import stat
 import time
 
 import kernel
 import net
 from harness import (ANY, HOST_IF, LAB, PIN_DIR, STATE_DIR, STATE_FILE, cursor, get, healthy, install, journal,
-                     main_pid, messages, port_rule, restart, sh, show, start, state, stop, wait_until, write_env, UNIT)
+                     main_pid, messages, port_rule, restart, sh, show, start, state, stop, wait_until, write_env)
 
 HOST, PEER = net.HOST, net.PEER
 
@@ -78,7 +79,7 @@ def crash():
     """SIGKILL, then what is left until the unit's own restart, which the caller waits for."""
     before = int(show("NRestarts"))
     pid = main_pid()
-    sh("systemctl", "kill", "-s", "KILL", UNIT)
+    os.kill(pid, signal.SIGKILL)
     wait_until("the killed agent to go", lambda: main_pid() != pid)
     return before
 
