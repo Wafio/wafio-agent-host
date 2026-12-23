@@ -96,3 +96,12 @@ func (m *Manager) RecentEventsEnd() uint64 { return 0 }
 func (m *Manager) RecentEventsSince(cursor uint64, _ int) ([]Event, uint64, uint64) {
 	return nil, cursor, 0
 }
+
+// StackAddrs returns the addresses of an interface.
+func StackAddrs(name string) ([]net.Addr, error) {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return ifc.Addrs()
+}
