@@ -1,6 +1,7 @@
 """Tracing and enforcement: every kind of event, an alert, a kill, a kernel kill, a denial, the protected processes,
 and the local API with both of its tokens."""
 
+import glob
 import grp
 import json
 import os
@@ -55,6 +56,10 @@ def policy(ident, name, events, action, filename="", comm="", kernel=False):
 def events(lab, agent, see):
     types = [kind["name"] for kind in get("/api/ebpf/trace/types")]
     see("kinds.listed", types)
+    # What the run of the other agent left. Some kernels refuse to open a file of another user in /tmp.
+    for path in glob.glob("/tmp/lab-*"):
+        if os.path.isfile(path):
+            os.unlink(path)
     output = sh(sys.executable, PROCS, "act")
     pids = set(json.loads(output.splitlines()[-1])["pids"])
     time.sleep(1.5)
