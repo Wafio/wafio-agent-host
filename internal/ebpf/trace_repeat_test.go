@@ -104,3 +104,37 @@ func TestRepeatFilter(t *testing.T) {
 		}
 	}
 }
+
+// An entry that becomes a repeat after an eviction searched past it is still
+// given up first.
+func TestEntryThatBecomesARepeatLaterLeavesFirst(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 4
+	add := func(e EnforcementLogEntry) {
+		pe.mu.Lock()
+		defer pe.mu.Unlock()
+		pe.appendLogLocked(e)
+	}
+	first := TraceEvent{PID: 300, ProcessStartNs: 7, TimestampNs: 1}
+	second := first
+	second.TimestampNs = 2
+	add(EnforcementLogEntry{PolicyID: 1, Action: "kill", Event: first})
+	add(EnforcementLogEntry{PolicyID: 1, Action: "kill", Event: second})
+	for range 3 {
+		add(EnforcementLogEntry{Action: "alert"})
+	}
+	pe.RecordSignalOutcome(1, first, errors.New("refused"))
+	pe.RecordSignalOutcome(1, second, errors.New("refused"))
+	add(EnforcementLogEntry{Action: "alert"})
+	alerts := 0
+	for _, e := range pe.GetEnforcementLog(0) {
+		if e.Action == "alert" {
+			alerts++
+		} else if e.Event.TimestampNs != 1 {
+			t.Error("the repeat stayed")
+		}
+	}
+	if alerts != 3 {
+		t.Errorf("%d alerts left, want 3", alerts)
+	}
+}

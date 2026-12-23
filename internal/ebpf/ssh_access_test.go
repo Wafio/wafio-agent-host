@@ -27,6 +27,14 @@ func TestRefusedChangeKeepsSSHAccess(t *testing.T) {
 	temporary.ExpiresAt = soon.Format(time.RFC3339)
 	on2222 := HostFirewallEnv{Exemptions: true, SSHPorts: []uint16{2222}, NamedSSHPorts: []uint16{2222}}
 	notRunning := HostFirewallEnv{Exemptions: true}
+	second := HostFirewallEnv{Exemptions: true, SSHPorts: []uint16{22}, NamedSSHPorts: []uint16{22, 2222}}
+	logged := func(port uint16) PortPolicyAPI {
+		r := allow(port)
+		r.Action = "log"
+		return r
+	}
+	scoped := []AllowlistEntry{{IP: admin.IP, Ports: []PortScope{{Proto: "tcp", From: 2222}}}}
+	everyone := []BlocklistEntry{{IP: "0.0.0.0/0"}}
 	for _, tc := range []struct {
 		name      string
 		was, next fakeFirewallState
@@ -59,6 +67,17 @@ func TestRefusedChangeKeepsSSHAccess(t *testing.T) {
 		{"the rule for a second SSH port gets a deadline",
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(2222)}, env: HostFirewallEnv{Exemptions: true, SSHPorts: []uint16{22}, NamedSSHPorts: []uint16{22, 2222}}},
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{temporary}}, false},
+		// The guard counts ALLOW rules only, so these stay as the release
+		// that refused them.
+		{"the SSH port's rule becomes a log rule",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(22)}, env: HostFirewallEnv{Exemptions: true, SSHPorts: []uint16{22}}},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{logged(22), allow(80)}}, false},
+		{"the second SSH port's rule becomes a log rule",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(2222)}, env: second},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{logged(2222), allow(80)}}, false},
+		{"a rule for 22 while the way past a full block is for 2222",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(2222)}, allow: scoped, block: everyone, env: second},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(2222), allow(22)}, allow: scoped, block: everyone}, true},
 		{"an address is blocked",
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, env: on2222},
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, block: []BlocklistEntry{{IP: "198.51.100.9"}}}, true},
