@@ -16,7 +16,8 @@ impl TelemetrySource for Reports {
     fn fill_fast(&self, batch: &mut FastBatch, limit: usize, metrics: bool) {
         if let Some(firewall) = &self.parts.firewall {
             if metrics {
-                batch.metrics = firewall.metrics().ok();
+                // This runs on an async worker, so it must not wait for the dataplane.
+                batch.metrics = firewall.last_metrics();
             }
             firewall.drain_events(limit, &mut batch.firewall_events);
         }

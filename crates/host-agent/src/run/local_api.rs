@@ -6,7 +6,10 @@ use std::{
 };
 
 use anyhow::Context as _;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    task::{JoinHandle, spawn_blocking},
+};
 use tokio_util::sync::CancellationToken;
 use wafio_host_local_api::{LocalToken, ServeError, Services, TokenError};
 
@@ -48,25 +51,33 @@ async fn listen(address: &str) -> io::Result<TcpListener> {
     TcpListener::bind(&every[..]).await
 }
 
-pub(super) fn serve(
+/// `None` only when writing the tokens panicked.
+pub(super) async fn serve(
     api: Bound,
     parts: &Parts,
     stop: CancellationToken,
-) -> JoinHandle<Result<(), ServeError>> {
-    let (token, jail_token) = publish(&api.settings);
+) -> Option<JoinHandle<Result<(), ServeError>>> {
+    let Bound { listener, settings } = api;
+    let address = settings.address.clone();
+    // The token files are synced to disk: off the async workers.
+    let published = spawn_blocking(move || publish(&settings)).await;
+    let (token, jail_token) = match published {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            tracing::error!("local API not served: {error}");
+            return None;
+        }
+    };
     let services = Services {
         firewall: parts.firewall.clone(),
         trace: parts.tracing.as_ref().map(|part| part.runtime.clone()),
         enforcer: parts.tracing.as_ref().map(|part| part.enforcer.clone()),
         jail_token,
     };
-    tracing::info!("agent http listening on http://{}", api.settings.address);
-    tokio::spawn(wafio_host_local_api::serve(
-        api.listener,
-        token,
-        services,
-        stop,
-    ))
+    tracing::info!("agent http listening on http://{address}");
+    Some(tokio::spawn(wafio_host_local_api::serve(
+        listener, token, services, stop,
+    )))
 }
 
 /// The API runs without a token file, closed to all: the firewall must not stop for it.
@@ -87,10 +98,11 @@ fn publish(settings: &LocalApi) -> (LocalToken, Option<LocalToken>) {
              until restart"
         ),
     }
-    let jail_token = settings
-        .jail_token
-        .as_ref()
-        .and_then(|(_, group)| LocalToken::publish_jail(&settings.token_file, Some(group), None));
+    let jail_token = LocalToken::publish_jail(
+        &settings.token_file,
+        settings.jail_token_group.as_deref(),
+        settings.token_group.as_deref(),
+    );
     (token, jail_token)
 }
 

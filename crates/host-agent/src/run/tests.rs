@@ -125,6 +125,7 @@ impl Agent {
                 shared: None,
             },
             control: None,
+            control_plane: Box::pin(async { Vec::new() }),
             data: DataFiles {
                 dir: self.dir.path().into(),
                 configured: Default::default(),
@@ -140,7 +141,7 @@ impl Agent {
             address: "127.0.0.1:0".into(),
             token_file: token_file.into(),
             token_group: None,
-            jail_token: None,
+            jail_token_group: None,
         });
         let bound = bound.await.unwrap();
         let address = bound.address();
@@ -229,6 +230,29 @@ async fn the_last_policy_is_back_before_the_local_api_and_without_a_control_plan
     assert_eq!(firewall.blocklist(0).unwrap()[0].ip, "192.0.2.1");
     agent.stop.cancel();
     live.run.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_plane_is_looked_up_while_the_firewall_loads() {
+    let agent = Agent::new();
+    let (answered, answer) = std::sync::mpsc::channel();
+    let work = agent.work("firewall stopped", None);
+    let load: Starter<Firewall> = Box::new(move || {
+        // Only a lookup that runs beside this load can answer during it.
+        answer.recv_timeout(Duration::from_secs(5))?;
+        Ok(Started {
+            part: fakes::firewall(),
+            work,
+        })
+    });
+    let mut launch = agent.launch(Some(load), None);
+    launch.control_plane = Box::pin(async move {
+        answered.send(()).unwrap();
+        Vec::new()
+    });
+    agent.stop.cancel();
+    run_parts(launch, agent.stop.clone()).await.unwrap();
+    assert_eq!(agent.log(), ["firewall stopped"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

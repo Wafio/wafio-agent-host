@@ -1,11 +1,11 @@
 //! The order in which the parts start. One that cannot start is logged and left out, and the rest goes on without it.
 
-use std::sync::Arc;
+use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc};
 
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio_util::sync::CancellationToken;
 use wafio_host_bundle::{Bundles, LastGood, LastGoodPaths};
-use wafio_host_control::{Link, StreamSettings, control_plane_endpoints};
+use wafio_host_control::{Link, StreamSettings};
 use wafio_host_firewall::Firewall;
 use wafio_host_local_api::ServeError;
 
@@ -16,12 +16,16 @@ use super::{
 };
 use crate::adapters::{DataFiles, Parts, Tracing};
 
+/// The addresses of the control plane, for the restore of the saved policy. Empty without one.
+pub(super) type Lookup = Pin<Box<dyn Future<Output = Vec<SocketAddr>> + Send>>;
+
 /// What this run was asked to do. A part that was not asked for is `None`.
 pub(super) struct Launch {
     pub firewall: Option<Starter<Firewall>>,
     pub tracing: Option<Starter<Tracing>>,
     pub last_good: LastGoodPaths,
     pub control: Option<StreamSettings>,
+    pub control_plane: Lookup,
     pub data: DataFiles,
     pub link: Link,
     pub local_api: Option<Bound>,
@@ -37,6 +41,9 @@ pub(super) struct Running {
 
 pub(super) async fn start(launch: Launch, stop: &CancellationToken) -> Running {
     let mut parts = Parts::default();
+    // Beside the loads: the host is open from the attach of the firewall until the saved policy is back.
+    let lookup = launch.firewall.is_some();
+    let lookup = lookup.then(|| tokio::spawn(launch.control_plane));
     let firewall = match begin(launch.firewall).await {
         Ok(started) => keep(started, &mut parts.firewall),
         Err(error) => {
@@ -54,9 +61,10 @@ pub(super) async fn start(launch: Launch, stop: &CancellationToken) -> Running {
     };
     let bundles = bundles(&parts, launch.last_good);
     // Before the control plane is there, and also when it never is.
-    if parts.firewall.is_some() {
-        let server = launch.control.as_ref().map(|control| &*control.server);
-        restore(&bundles, server).await;
+    if let Some(lookup) = lookup
+        && parts.firewall.is_some()
+    {
+        restore(&bundles, lookup).await;
     }
     let control = match launch.control {
         Some(settings) => {
@@ -66,7 +74,7 @@ pub(super) async fn start(launch: Launch, stop: &CancellationToken) -> Running {
         None => None,
     };
     let local_api = match launch.local_api {
-        Some(api) => Some(local_api::serve(api, &parts, stop.clone())),
+        Some(api) => local_api::serve(api, &parts, stop.clone()).await,
         None => {
             tracing::info!(
                 "local API: off (--listen is empty); the control plane is the only control path"
@@ -105,11 +113,9 @@ fn bundles(parts: &Parts, last_good: LastGoodPaths) -> Bundles {
 }
 
 /// Puts the policy of the run before in force. The log says how that went.
-async fn restore(bundles: &Bundles, server: Option<&str>) {
-    let control_plane = match server {
-        Some(server) => control_plane_endpoints(server).await,
-        None => Vec::new(),
-    };
+async fn restore(bundles: &Bundles, lookup: JoinHandle<Vec<SocketAddr>>) {
+    // A lookup that panicked leaves the addresses the policy was saved with.
+    let control_plane = lookup.await.unwrap_or_default();
     let bundles = bundles.clone();
     let restored = spawn_blocking(move || bundles.restore_last_good(&control_plane)).await;
     if let Err(error) = restored {

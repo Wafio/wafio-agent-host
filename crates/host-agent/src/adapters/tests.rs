@@ -216,12 +216,19 @@ fn a_firewall_that_did_not_start_is_reported_with_its_reason() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fast_batch_holds_what_the_parts_have() {
     let (tracing, _refresh) = fakes::tracing();
+    let firewall = fakes::firewall();
     let parts = Parts {
-        firewall: Some(fakes::firewall()),
+        firewall: Some(firewall.clone()),
         tracing: Some(tracing),
         ..Parts::default()
     };
     let reports = reports(parts);
+    // Before the job has read the counters there are none to send.
+    let mut early = FastBatch::default();
+    reports.fill_fast(&mut early, 500, true);
+    assert!(early.metrics.is_none());
+    firewall.poll_counters();
+
     let mut batch = FastBatch::default();
     reports.fill_fast(&mut batch, 500, true);
     assert!(batch.metrics.is_some() && batch.forward.is_some());

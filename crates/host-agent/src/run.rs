@@ -16,7 +16,7 @@ use std::{future::pending, time::Instant};
 use anyhow::anyhow;
 use tokio::runtime;
 use tokio_util::sync::CancellationToken;
-use wafio_host_control::Link;
+use wafio_host_control::{Link, control_plane_endpoints};
 
 use crate::{adapters::DataFiles, metrics, settings::Settings};
 use firewall::FirewallPlan;
@@ -86,15 +86,27 @@ fn launch(
         country_database: settings.geoip_db,
     };
     let tracing = settings.trace.then(|| {
+        let follow = stop.child_token();
         let plan = TracingPlan {
             object: settings.trace_object,
             deny: settings.lsm_deny,
             protect: settings.protect,
             sizes,
             pin_dir,
-            containers: jobs::follow_containers(settings.containers, stop.clone()),
+            containers: jobs::follow_containers(settings.containers, follow.clone()),
+            following: follow.drop_guard(),
         };
         Box::new(move || tracer::start(plan)) as Starter<_>
+    });
+    let server = settings
+        .control
+        .as_ref()
+        .map(|control| control.server.clone());
+    let control_plane = Box::pin(async move {
+        match server {
+            Some(server) => control_plane_endpoints(&server).await,
+            None => Vec::new(),
+        }
     });
     Ok(Launch {
         firewall: settings
@@ -103,6 +115,7 @@ fn launch(
         tracing,
         last_good: settings.firewall_state,
         control: settings.control,
+        control_plane,
         data: DataFiles {
             dir: settings.security_data_dir,
             configured: settings.component_paths,

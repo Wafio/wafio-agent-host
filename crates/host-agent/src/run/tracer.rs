@@ -9,7 +9,9 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::anyhow;
 use serde_json::json;
+use tokio_util::sync::DropGuard;
 use wafio_host_bpf::{KprobeTwins, LsmMaps, MapSizes, TraceMaps, TraceProgram};
 use wafio_host_enforce::{EnforceSettings, Enforcer, LsmState, PidfdSignals};
 use wafio_host_enrich::Containers;
@@ -32,6 +34,8 @@ pub(super) struct TracingPlan {
     pub sizes: MapSizes,
     pub pin_dir: PathBuf,
     pub containers: Containers,
+    /// Ends the refresh of `containers`: tracing alone reads them.
+    pub following: DropGuard,
 }
 
 struct TracingWork {
@@ -41,6 +45,7 @@ struct TracingWork {
     program: TraceProgram,
     /// Ends the refresh of the protected set when it drops.
     _protect: protect::Background,
+    _following: DropGuard,
 }
 
 impl Work for TracingWork {
@@ -50,8 +55,16 @@ impl Work for TracingWork {
 
     fn stop(self: Box<Self>) -> anyhow::Result<()> {
         let stopped = self.runtime.stop(self.readers);
-        self.program.detach()?;
-        Ok(stopped?)
+        let detached = self.program.detach();
+        both(stopped.map_err(Into::into), detached.map_err(Into::into))
+    }
+}
+
+/// Neither failure may hide the other.
+fn both(stopped: anyhow::Result<()>, detached: anyhow::Result<()>) -> anyhow::Result<()> {
+    match (stopped, detached) {
+        (Err(stopped), Err(detached)) => Err(anyhow!("{detached}; {stopped}")),
+        (stopped, detached) => detached.and(stopped),
     }
 }
 
@@ -109,6 +122,7 @@ pub(super) fn start(plan: TracingPlan) -> anyhow::Result<Started<Tracing>> {
         readers,
         program,
         _protect: refresh,
+        _following: plan.following,
     };
     Ok(Started {
         part,
