@@ -80,3 +80,38 @@ func TestLSMArmsAreBounded(t *testing.T) {
 		t.Error("the arm that ran out first was kept")
 	}
 }
+
+// The kernel entry of an entity holds the hooks of all its arms. Those of an
+// arm that has ended leave it while a longer arm keeps the entry.
+func TestLSMArmLosesTheHooksOfAnEndedArm(t *testing.T) {
+	task := fakeArmMap{}
+	l := &lsmMaps{links: []link.Link{}, armTask: task, armCgroup: fakeArmMap{}, armUntil: fakeArmMap{}}
+	tm := &TraceManager{}
+	tm.lsm.Store(l)
+	key := lsmArmKey{TGID: 1, StartTicks: 7}
+	arm := func(rule string, hook int, within time.Duration) {
+		t.Helper()
+		if err := tm.armLSM(lsmArmSpec{Key: key, Hooks: 1 << hook, Within: within}, rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hooks := func() uint64 {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		v, _ := task[uint32(1)].(lsmArm)
+		return v.Hooks
+	}
+	arm("long", lsmHookOpen, time.Minute)
+	arm("short", lsmHookExec, 200*time.Millisecond)
+	arm("middle", lsmHookConnect, time.Second)
+	if got := hooks(); got != 1<<lsmHookOpen|1<<lsmHookExec|1<<lsmHookConnect {
+		t.Fatalf("hooks %#x with three live arms", got)
+	}
+	for _, want := range []uint64{1<<lsmHookOpen | 1<<lsmHookConnect, 1 << lsmHookOpen} {
+		for deadline := time.Now().Add(3 * time.Second); hooks() != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("hooks %#x, want %#x", hooks(), want)
+			}
+		}
+	}
+}
