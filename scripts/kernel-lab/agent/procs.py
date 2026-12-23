@@ -82,6 +82,9 @@ class Actor:
 
     def files(self):
         for path in ("/tmp/lab-open", "/tmp/lab-unlink", "/tmp/lab-rename", "/tmp/lab-chmod", "/tmp/lab-chown"):
+            # The run of the other agent left some owned by nobody, which some kernels refuse to open in /tmp.
+            if os.path.exists(path):
+                os.unlink(path)
             open(path, "w").close()
         os.unlink("/tmp/lab-unlink")
         os.rename("/tmp/lab-rename", "/tmp/lab-renamed")

@@ -105,6 +105,7 @@ def startup_lines(since):
 
 def boot(lab, agent, see):
     """The first start of a host that has no control plane and no saved firewall."""
+    stop()
     install(agent)
     bare_interface()
     forget()
@@ -121,6 +122,7 @@ def boot(lab, agent, see):
 
 
 def cycle(lab, agent, see):
+    stop()
     install(agent)
     forget()
     write_env("up")
@@ -184,6 +186,7 @@ def upgrade(lab, see):
     """From a running Go agent to the Rust agent and back: stopped by the installer, then killed."""
     for killed in (False, True):
         how = "killed." if killed else "stopped."
+        stop()
         bare_interface()
         forget()
         install("go")

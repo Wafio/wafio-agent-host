@@ -37,7 +37,6 @@ class Lab:
             for line in traceback.format_exc().splitlines():
                 print("LAB-INFO " + line, flush=True)
             self.results.fail(agent, "part." + name, traceback.format_exc().strip().splitlines()[-1][:300])
-            sh("systemctl", "stop", harness.UNIT, check=False)
         print("LAB-INFO %s %s took %.0f s" % (agent, name, time.monotonic() - started), flush=True)
 
 
@@ -65,6 +64,7 @@ def agent_run(lab, agent):
     lifecycle.run(lab, agent)
 
     def firewall_and_runtime():
+        stop()
         harness.install(agent)
         lifecycle.forget()
         write_env("up")
@@ -74,6 +74,7 @@ def agent_run(lab, agent):
         stop()
 
     def denial():
+        stop()
         write_env("up", lsm=True)
         start()
 
