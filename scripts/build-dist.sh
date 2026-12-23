@@ -2,6 +2,7 @@
 # Build what a release takes from this repository: the host agent, its eBPF objects and what ships with them.
 #
 #   scripts/build-dist.sh v2.0.0
+#   scripts/build-dist.sh --rust v2.0.0    the agent of crates/ in place of the Go one
 #
 # Output, in dist/host-agent/:
 #   wafio-host-agent                    the agent, linux/amd64, static
@@ -14,15 +15,48 @@
 # scripts/release.sh of wafio-release takes the directory (--host-agent), adds the installer, packs the bundle and
 # signs it. Nothing here is signed or uploaded. Bundle layout: deploy/BUNDLE.md of wafio-release.
 #
-# Needs: the Go toolchain named in go.mod, and clang or Docker (BPF objects).
+# Needs: the Go toolchain named in go.mod, and clang or Docker (BPF objects). With --rust, Docker instead of Go; the
+# crates are kept in WAFIO_CACHE_DIR, default ~/.cache/wafio-dist.
 set -euo pipefail
 
-version=${1:?usage: scripts/build-dist.sh vX.Y.Z}
-[ $# -eq 1 ] || { echo "usage: scripts/build-dist.sh vX.Y.Z" >&2; exit 2; }
+usage="usage: scripts/build-dist.sh [--rust] vX.Y.Z"
+rust=
+if [ "${1:-}" = --rust ]; then rust=1; shift; fi
+version=${1:?$usage}
+[ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || { echo "version must look like v2.0.0" >&2; exit 2; }
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$root/dist/host-agent
+
+go_agent() {
+  (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+    -ldflags="-s -w -X github.com/wafio/wafio-agent-host/internal/agent.AgentVersion=$version" \
+    -o "$out/wafio-host-agent" ./cmd/wafio-host-agent)
+}
+
+# rust:1.99.1-alpine3.23 by digest: the channel of rust-toolchain.toml, with the musl C compiler that ring needs. A new
+# channel is a new digest here.
+musl_image=rust@sha256:51e1b72c7f236093c084f6e3051239f033fba9e4c0c1430cc2ed479d0a3bd14c
+
+# A static musl binary. The source is mounted read-only, so the paths in the binary do not depend on the host.
+rust_agent() {
+  local channel cache=${WAFIO_CACHE_DIR:-$HOME/.cache/wafio-dist} target=${CARGO_TARGET_DIR:-$root/target}/musl
+  channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$root/rust-toolchain.toml")
+  mkdir -p "$cache" "$target"
+  # RUSTUP_TOOLCHAIN keeps rustup from installing the components that rust-toolchain.toml names.
+  docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
+    -v "$root:/src:ro" -v "$cache:/cargo" -v "$target:/target" -w /src \
+    -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target -e HOME=/tmp -e "RUSTUP_TOOLCHAIN=$channel" \
+    -e "WAFIO_AGENT_VERSION=$version" -e CARGO_BUILD_JOBS \
+    "$musl_image" nice -n 10 cargo build --release --locked -p wafio-host-agent
+  install -m 0755 "$target/release/wafio-host-agent" "$out/wafio-host-agent"
+  # Without it the agent reports "dev" to the control plane.
+  grep -qaF -- "$version" "$out/wafio-host-agent" || {
+    echo "build-dist.sh: the binary does not hold the version $version" >&2
+    exit 1
+  }
+}
 
 echo "[1/3] eBPF objects"
 # A release always builds the default objects into build/ebpf at -mcpu=v1. BPF_OUT_DIR or BPF_EXTRA_CFLAGS left in the
@@ -33,9 +67,7 @@ env -u BPF_OUT_DIR -u BPF_EXTRA_CFLAGS "$root/scripts/build-ebpf.sh"
 echo "[2/3] wafio-host-agent $version (linux/amd64)"
 rm -rf "$out"
 mkdir -p "$out/ebpf/src" "$out/systemd"
-(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-  -ldflags="-s -w -X github.com/wafio/wafio-agent-host/internal/agent.AgentVersion=$version" \
-  -o "$out/wafio-host-agent" ./cmd/wafio-host-agent)
+if [ -n "$rust" ]; then rust_agent; else go_agent; fi
 
 echo "[3/3] $out"
 for o in wafio_xdp.o wafio_tc.o wafio_trace.o wafio_lsm.o; do

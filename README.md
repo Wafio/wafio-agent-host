@@ -653,6 +653,18 @@ the control plane in the agent's Hello message through
 
 `NOTICES.txt` is generated: `scripts/gen-notices.sh`.
 
+`scripts/build-dist.sh --rust v2.0.0` puts the agent of `crates/` into the same
+directory instead: one static musl binary, built in a pinned Alpine Rust image (it
+needs Docker), with the version compiled in through `WAFIO_AGENT_VERSION`. Two
+things differ from the Go agent for an operator:
+
+- It connects to the control plane directly and does not use `HTTPS_PROXY` or
+  `NO_PROXY`. The Go agent used them only without the pinned dialer: with
+  `--ebpf=false`, or with objects that have no control-plane map.
+- It takes the port of the local API before the programs load and answers once
+  they are up, so a client that connects during a start waits where it was refused
+  before. Give such a client a timeout.
+
 ## Layout
 
 ```
