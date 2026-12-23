@@ -125,7 +125,8 @@ impl KillChain {
         }
     }
 
-    /// Whether the event meets a stage as it is, unclassified. Any other event skips the tracker.
+    /// Whether the event meets a stage as it is, unclassified. Any other event skips the tracker, so a stage that holds
+    /// only once classification raised the severity is missed: such a chain advances in the control plane alone.
     pub fn concerns(&self, event: &TraceEvent) -> bool {
         let event = ChainEvent::unclassified(event);
         self.stages.iter().any(|stage| stage.when.hold(&event))

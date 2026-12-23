@@ -29,7 +29,7 @@ fn settings() -> Settings {
 
 fn around<'a>(
     settings: &'a Settings,
-    attached: Option<Attached>,
+    attached: Option<&'a Attached>,
     features: FeatureSet,
 ) -> Surroundings<'a> {
     Surroundings {
@@ -48,7 +48,7 @@ fn around<'a>(
 }
 
 fn warnings(rest: &[&str]) -> Vec<String> {
-    BASELINE_NOTES
+    BASELINE_COVERAGE_NOTES
         .iter()
         .chain(rest)
         .map(|&warning| warning.to_owned())
@@ -116,8 +116,9 @@ fn a_running_firewall_reports_its_maps() {
     let attached = Attached {
         interface_index: 2,
         started_at: now().wall,
+        unfiltered: Vec::new(),
     };
-    let around = around(&settings, Some(attached), every_feature());
+    let around = around(&settings, Some(&attached), every_feature());
     let mut dataplane = dataplane();
     dataplane.maps.geo_config = None;
     let later = Now {
@@ -135,4 +136,27 @@ fn a_running_firewall_reports_its_maps() {
     assert_eq!(status.config, Some(Default::default()));
     assert_eq!(status.port_policies.unwrap().count, 0);
     assert_eq!(status.coverage_warnings, warnings(&[]));
+}
+
+/// A host whose IPv6 passes unfiltered must not look healthy.
+#[test]
+fn a_family_that_xdp_passes_unfiltered_is_a_coverage_warning() {
+    let settings = settings();
+    let attached = Attached {
+        interface_index: 2,
+        started_at: now().wall,
+        unfiltered: vec![UnfilteredFamily {
+            family: "IPv6",
+            program: "wafio_xdp_ipv6",
+            reason: "rejected by the verifier".to_owned(),
+        }],
+    };
+    let around = around(&settings, Some(&attached), every_feature());
+    let status = report(&mut dataplane(), &around, &Usage::default(), now());
+    assert_eq!(
+        status.coverage_warnings,
+        warnings(&[
+            "XDP does not filter IPv6: wafio_xdp_ipv6 is not armed (rejected by the verifier)"
+        ])
+    );
 }

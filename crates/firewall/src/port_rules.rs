@@ -200,18 +200,21 @@ pub(crate) fn batch(
         .iter()
         .copied()
         .partition(|rule| rule.action == "allow");
-    let mut before = Vec::with_capacity(rules.len());
-    for rule in allows.into_iter().chain(others) {
+    let ordered: Vec<&PortPolicy> = allows.into_iter().chain(others).collect();
+    // Every old value is read before the first write, so that a failed read leaves no part of the batch behind.
+    let mut before = Vec::with_capacity(ordered.len());
+    for rule in &ordered {
         let key = key_of(rule);
-        let old = maps.port_policy.get(&key).map_err(refused)?;
+        before.push((key, maps.port_policy.get(&key).map_err(refused)?));
+    }
+    for (written, rule) in ordered.into_iter().enumerate() {
         if let Err(error) = put(maps, rule, now) {
-            roll_back(maps, &before);
+            roll_back(maps, &before[..written]);
             let (port, proto, direction) = (rule.port, &rule.proto, &rule.direction);
             return Err(format!(
                 "{BATCH_REFUSED}: rule {port}/{proto}/{direction}: {error}"
             ));
         }
-        before.push((key, old));
     }
     Ok(())
 }

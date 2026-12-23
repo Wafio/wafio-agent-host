@@ -11,6 +11,13 @@ use wafio_host_trace_rules::{ChainEvent, ChainStep, ChainTracker, ForwardFilter,
 #[cfg(test)]
 mod tests;
 
+/// The steps of one event, with the tracker still locked. Hold it until they are applied: the kernel must get the arms
+/// in the order the tracker made them, also with two ring threads.
+pub(crate) struct Steps<'a> {
+    pub(crate) steps: Vec<ChainStep>,
+    _tracker: MutexGuard<'a, ChainTracker>,
+}
+
 pub(crate) struct Chains {
     tracker: Mutex<ChainTracker>,
     /// Kept beside the tracker: the ring thread asks before every wait.
@@ -29,8 +36,9 @@ impl Chains {
         self.tracker.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Says whether the chains changed. New ones start without progress, and the caller takes the old arms away.
-    pub(crate) fn replace(&self, chains: Vec<KillChain>) -> bool {
+    /// Says whether the chains changed. New ones start without progress, and `disarm` takes the old arms away while
+    /// the tracker is locked, so no step of the old chains can arm after it.
+    pub(crate) fn replace(&self, chains: Vec<KillChain>, disarm: impl FnOnce()) -> bool {
         let mut tracker = self.tracker();
         if tracker.chains() == chains {
             return false;
@@ -38,6 +46,7 @@ impl Chains {
         let can_arm = chains.iter().any(KillChain::can_arm);
         self.can_arm.store(can_arm, Ordering::Relaxed);
         *tracker = ChainTracker::new(chains);
+        disarm();
         true
     }
 
@@ -55,16 +64,22 @@ impl Chains {
         &self,
         event: &TraceEvent,
         filter: Option<&ForwardFilter>,
-    ) -> Vec<ChainStep> {
+    ) -> Option<Steps<'_>> {
         let concerned = |chain: &KillChain| chain.concerns(event);
         if !self.tracker().chains().iter().any(concerned) {
-            return Vec::new();
+            return None;
         }
         // Classified outside the lock: the other ring thread waits for it.
         let view = match filter {
             Some(filter) => filter.correlation_view(event),
             None => Some(ChainEvent::unclassified(event)),
         };
-        view.map_or_else(Vec::new, |view| self.tracker().observe(&view))
+        let view = view?;
+        let mut tracker = self.tracker();
+        let steps = tracker.observe(&view);
+        (!steps.is_empty()).then_some(Steps {
+            steps,
+            _tracker: tracker,
+        })
     }
 }

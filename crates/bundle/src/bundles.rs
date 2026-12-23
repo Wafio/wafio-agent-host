@@ -108,9 +108,9 @@ impl Bundles {
         }
     }
 
-    /// Pins through the firewall, keeps the endpoints for the next save, rewrites the saved record when they changed, then
-    /// applies a relaxed state as it was saved. An empty list changes nothing and returns the ones pinned before, and so
-    /// does a failed write. Returns none when the firewall does not run or its object lacks the map.
+    /// Pins through the firewall, keeps the endpoints for the next save, then applies a relaxed state as it was saved.
+    /// An empty list changes nothing and returns the ones pinned before, and so does a failed write. Returns none when
+    /// the firewall does not run or its object lacks the map.
     pub fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
         let mut state = self.lock();
         let pinned = self.pin(&mut state, endpoints);
@@ -126,9 +126,8 @@ impl Bundles {
         }
         match self.inner.targets.firewall.pin_control_plane(endpoints) {
             Ok(pinned) => {
-                if !pinned.is_empty() && pinned != state.pinned {
+                if !pinned.is_empty() {
                     state.pinned.clone_from(&pinned);
-                    self.inner.last_good.update_endpoints(&pinned);
                 }
                 pinned
             }
@@ -137,6 +136,15 @@ impl Bundles {
                 warn!("[ebpf-grpc] control-plane pass-through: {error}");
                 state.pinned.clone()
             }
+        }
+    }
+
+    /// The endpoints pinned last completed a handshake as the control plane, so the saved record takes them. A pin
+    /// alone never writes it: a DNS answer proves nothing.
+    pub fn control_plane_verified(&self) {
+        let state = self.lock();
+        if !state.pinned.is_empty() {
+            self.inner.last_good.update_endpoints(&state.pinned);
         }
     }
 

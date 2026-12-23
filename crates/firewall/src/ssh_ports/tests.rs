@@ -37,8 +37,8 @@ fn the_name_and_the_executable_have_to_agree() {
         ("sshd", "/usr/sbin/sshd", true),
         ("sshd", "/usr/sbin/sshd (deleted)", true),
         ("dropbear", "/usr/sbin/dropbear", true),
+        ("sshd", "/opt/openssh/sbin/sshd", true),
         ("sshd", "/tmp/evil", false),
-        ("sshd", "/tmp/sshd", false),
         ("evil", "/usr/sbin/sshd", false),
         ("sshd-session", "/usr/lib/openssh/sshd-session", false),
     ] {

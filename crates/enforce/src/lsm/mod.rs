@@ -8,6 +8,7 @@ use wafio_host_bpf::abi::{LSM_STAT_ARMED, LSM_STAT_PENDING, LSM_STAT_POLICY};
 use wafio_host_bpf::{LsmMaps, MapError};
 use wafio_host_model::trace::EnforcementPolicy;
 
+use crate::clock::monotonic_ns;
 use arms::Arms;
 pub(crate) use arms::{Holder, Wish};
 pub(crate) use compile::{NETWORK_HOOKS, hook_of};
@@ -91,6 +92,10 @@ impl Lsm {
         let hook = hook_of(event).map_or(0, |hook| 1 << hook) & attached;
         self.arms
             .release(&mut self.maps, holder, chain, hook, event_ns)
+    }
+
+    pub(crate) fn expire_arms(&mut self) -> Result<(), MapError> {
+        self.arms.expire(&mut self.maps, monotonic_ns())
     }
 
     pub(crate) fn clear_arms(&mut self) -> Result<(), MapError> {

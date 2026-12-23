@@ -8,7 +8,7 @@ use wafio_host_model::Timestamp;
 
 const VERSION: u32 = 1;
 /// The endpoints the dataplane map holds; no more are read from a record.
-const MAX_ENDPOINTS: usize = 16;
+pub(crate) const MAX_ENDPOINTS: usize = 16;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Record {

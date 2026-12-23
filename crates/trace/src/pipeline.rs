@@ -115,9 +115,8 @@ impl Pipeline {
         self.decoded.fetch_add(1, Ordering::Relaxed);
         self.enforcer.on_event(&mut event);
         let filter = self.forward.filter();
-        let steps = self.chains.observe(&event, filter.as_deref());
-        if !steps.is_empty() {
-            self.enforcer.on_chain_steps(&steps, &mut event);
+        if let Some(held) = self.chains.observe(&event, filter.as_deref()) {
+            self.enforcer.on_chain_steps(&held.steps, &mut event);
         }
         self.store(event);
     }

@@ -15,17 +15,6 @@ mod tests;
 
 const CACHE_FOR: Duration = Duration::from_secs(60);
 const DAEMONS: [&str; 2] = ["sshd", "dropbear"];
-/// Directories only root installs into.
-const SYSTEM_DIRS: [&str; 8] = [
-    "/usr/sbin",
-    "/usr/bin",
-    "/sbin",
-    "/bin",
-    "/usr/lib",
-    "/usr/libexec",
-    "/usr/local",
-    "/nix/store",
-];
 const TCP_LISTEN: &str = "0A";
 
 /// Scans at most once a minute.
@@ -47,19 +36,18 @@ impl SshPorts {
     }
 }
 
-/// The `comm` of a process is its own to choose, so the executable and the owner have to agree with it: any user can
-/// run a program called sshd, and its port would then replace the SSH port the lockout guard protects.
+/// The `comm` of a process is its own to choose, so the executable has to agree with it. Any user can run a program
+/// called sshd, whose port would replace the one the lockout guard protects: [`daemon_sockets`] reads only the processes
+/// of one owner. Where root installed the daemon does not matter.
 fn is_daemon(comm: &str, executable: &Path) -> bool {
     let Some(text) = executable.to_str() else {
         return false;
     };
     let executable = PathBuf::from(text.strip_suffix(" (deleted)").unwrap_or(text));
     let name = executable.file_name().and_then(|name| name.to_str());
-    let in_system_dir = SYSTEM_DIRS.iter().any(|dir| executable.starts_with(dir));
-    in_system_dir
-        && DAEMONS
-            .iter()
-            .any(|daemon| comm == *daemon && name.is_some_and(|name| name.starts_with(daemon)))
+    DAEMONS
+        .iter()
+        .any(|daemon| comm == *daemon && name.is_some_and(|name| name.starts_with(daemon)))
 }
 
 fn socket_inode(link: &Path) -> Option<u64> {

@@ -271,7 +271,9 @@ fn a_map_that_cannot_be_read_is_reconciled_against_the_own_writes() {
 
 #[test]
 fn entries_over_the_size_of_the_map_are_left_to_the_check_at_kill_time() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    // Room for more than the set takes, so only the cut limits it.
+    fixture.tgids = FakeMap::new(4096);
     for pid in 1000..2024 {
         fixture.tree.process(pid, &fixture.daemon);
     }
@@ -279,7 +281,58 @@ fn entries_over_the_size_of_the_map_are_left_to_the_check_at_kill_time() {
     set.allow_inheritance(&fixture.counts);
     assert_eq!(fixture.sync(&mut set), 1025);
     assert_eq!(set.entries(), MAX_ENTRIES);
+    let written: Vec<u32> = fixture.tgids.entries().iter().map(|e| e.0).collect();
+    let expected: Vec<u32> = [100].into_iter().chain(1000..2023).collect();
+    assert_eq!(written, expected);
     assert_eq!(fixture.budget()[0], 0);
+}
+
+#[test]
+fn many_copies_of_a_configured_path_leave_the_daemons_in_the_set() {
+    let mut fixture = Fixture::new();
+    let tool = fixture.tree.file("opt/tool", 0o755);
+    for pid in 1000..2100 {
+        fixture.tree.process(pid, &tool);
+        fixture.tree.status(pid, 1000, 2);
+    }
+    fixture.tree.process(5000, &fixture.daemon);
+    let settings = settings(&["agentd"], &[tool.to_str().unwrap()], true);
+    fixture.core.roster = Roster::new(&settings, &fixture.core.host.exe_dirs);
+    let mut set = fixture.set();
+    set.allow_inheritance(&fixture.counts);
+    assert_eq!(fixture.sync(&mut set), 1102);
+    let entries = fixture.tgids.entries();
+    assert_eq!(entries.len(), 2 + MAX_CONFIGURED);
+    assert!(entries.contains(&(5000, start_of(5000))));
+    assert!(fixture.budget()[0] > 0);
+    // The image set walks only the kept matches.
+    assert_eq!(set.verified.len(), entries.len());
+}
+
+#[test]
+fn the_cut_keeps_daemons_then_units_then_root_before_other_users() {
+    let found = |tgid, configured, unit: bool, root| Verified {
+        tgid,
+        start_ticks: 0,
+        configured,
+        unit: unit.then(|| "a.service".to_owned()),
+        exe: "/x".into(),
+        root,
+        file: None,
+    };
+    let mut matches: Vec<Verified> = (10..20).map(|pid| found(pid, true, false, false)).collect();
+    matches.extend([
+        found(30, true, false, true),
+        found(31, true, true, false),
+        found(32, false, false, true),
+    ]);
+    let kept = |limit, configured| {
+        let mut matches = matches.clone();
+        keep_first(&mut matches, limit, configured);
+        matches.iter().map(|p| p.tgid).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(1024, 3), [32, 31, 30, 10, 11]);
+    assert_eq!(kept(2, 3), [32, 31]);
 }
 
 #[test]

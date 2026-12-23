@@ -188,6 +188,24 @@ fn a_process_that_changed_since_the_scan_adds_nothing() {
 }
 
 #[test]
+fn the_host_reads_the_generation_the_filesystem_has() {
+    let tree = Tree::new();
+    let sshd = tree.file("sys/sshd", 0o755);
+    let file = open_file(&sshd).unwrap();
+    let on_disk = wafio_host_bpf::inode_generation(file.as_fd());
+    assert_eq!((Host::linux().generation)(file.as_fd()), on_disk);
+    let Ok(generation) = on_disk else {
+        assert_eq!(on_disk, Err(Errno::NOTTY));
+        return;
+    };
+    let mut host = tree.host();
+    host.generation = Host::linux().generation;
+    let images = kernel_images(&host, &roster(&tree, &["sshd"], &[]), &[]);
+    let keys: Vec<(u64, u32)> = images.keys().map(|key| (key.ino, key.r#gen)).collect();
+    assert_eq!(keys, [(inode(&sshd), generation)]);
+}
+
+#[test]
 fn a_file_is_left_out_when_its_generation_cannot_be_read() {
     let tree = Tree::new();
     tree.file("sys/sshd", 0o755);

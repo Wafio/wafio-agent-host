@@ -38,8 +38,8 @@ pub(super) fn attached(hooks: &[String]) -> u64 {
 }
 
 impl Lsm {
-    /// Brings the maps up to the tables and the gate, unless they are there. A failed write leaves policy matching
-    /// off, and a kill policy then only kills.
+    /// Brings the maps up to the tables and the gate, unless they are there. A write that fails after matching went off
+    /// leaves it off, and a kill policy then only kills; when switching it off fails, the old tables keep denying.
     pub(super) fn sync(&mut self) {
         let enabled = self.tables.enabled || self.chains;
         let same_tables = match &self.written {
@@ -63,6 +63,9 @@ impl Lsm {
         };
         if let Err(error) = self.maps.ctl.insert(&0, &control) {
             warn!("BPF-LSM: write control: {error}");
+            if !same_tables {
+                self.active.clear();
+            }
             return;
         }
         self.written = Some((self.tables.clone(), enabled));
@@ -89,6 +92,7 @@ impl Lsm {
         thread::sleep(QUIESCE);
         if let Err(error) = self.write_tables() {
             warn!("BPF-LSM: {error}: no Kill policy denies until the next policy change");
+            self.active.clear();
             return false;
         }
         true

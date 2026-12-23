@@ -2,8 +2,11 @@
 
 use std::fs;
 
-use wafio_host_bpf::MapSizes;
-use wafio_host_model::{Timestamp, firewall::FeatureSet};
+use wafio_host_bpf::{MapSizes, UnfilteredFamily};
+use wafio_host_model::{
+    Timestamp,
+    firewall::{BASELINE_COVERAGE_NOTES, FeatureSet},
+};
 
 use crate::{
     FirewallStatus, Settings, clock::Now, config, dataplane::Dataplane, events::Counters, geo_sync,
@@ -16,19 +19,13 @@ mod tests;
 /// The jailed addresses a status carries; it goes to the control plane every few seconds.
 const JAIL_ROWS: usize = 100;
 
-/// What no version of the dataplane covers.
-const BASELINE_NOTES: [&str; 3] = [
-    "fragment reassembly and more than two VLAN tags or eight IPv6 extension headers are unsupported; enforcement \
-     rejects these packets",
-    "return-flow cache does not validate TCP sequence numbers",
-    "detection state capacity exhaustion and idle cleanup races can reduce coverage",
-];
-
 /// The programs on the interface.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct Attached {
     pub interface_index: u32,
     pub started_at: Timestamp,
+    /// The address families XDP passes without a look.
+    pub unfiltered: Vec<UnfilteredFamily>,
 }
 
 /// The parts of the status that are not in the maps.
@@ -36,7 +33,7 @@ pub(crate) struct Surroundings<'a> {
     pub settings: &'a Settings,
     pub sizes: &'a MapSizes,
     /// `None` when nothing was ever attached.
-    pub attached: Option<Attached>,
+    pub attached: Option<&'a Attached>,
     pub running: bool,
     /// What the loaded objects can do.
     pub features: FeatureSet,
@@ -80,7 +77,10 @@ pub(crate) fn report(
         status.interface_idx = attached.interface_index;
     }
     let lists_missing = dataplane.maps.allow4.is_none() || dataplane.maps.block4.is_none();
-    status.coverage_warnings = coverage_warnings(&status, lists_missing);
+    let unfiltered = around
+        .attached
+        .map_or(&[][..], |attached| &attached.unfiltered);
+    status.coverage_warnings = coverage_warnings(&status, lists_missing, unfiltered);
     if !running {
         return status;
     }
@@ -130,9 +130,13 @@ fn live_sections(
     }
 }
 
-/// What the objects and hooks cannot do, from the baseline notes down to the hooks that are not attached.
-fn coverage_warnings(status: &FirewallStatus, lists_missing: bool) -> Vec<String> {
-    let mut warnings: Vec<String> = BASELINE_NOTES.map(str::to_owned).to_vec();
+/// What the objects and hooks cannot do, from the baseline notes down to the families XDP does not filter.
+fn coverage_warnings(
+    status: &FirewallStatus,
+    lists_missing: bool,
+    unfiltered: &[UnfilteredFamily],
+) -> Vec<String> {
+    let mut warnings: Vec<String> = BASELINE_COVERAGE_NOTES.map(str::to_owned).to_vec();
     let mut add = |applies: bool, warning: &str| {
         if applies {
             warnings.push(warning.to_owned());
@@ -162,6 +166,7 @@ fn coverage_warnings(status: &FirewallStatus, lists_missing: bool) -> Vec<String
     );
     add(!status.tc_ingress_attached, "TC ingress is not attached");
     add(!status.tc_egress_attached, "TC egress is not attached");
+    warnings.extend(unfiltered.iter().map(ToString::to_string));
     warnings
 }
 

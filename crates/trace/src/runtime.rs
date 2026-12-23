@@ -107,23 +107,25 @@ impl TraceRuntime {
         lock(&self.inner.recent).page(query)
     }
 
-    /// Drops the progress and the arms of the chains before.
+    /// Drops the progress and the arms of the chains before. An equal list in the same order changes nothing; another
+    /// one replaces the tracker and calls `Enforcer::clear_arms` with the tracker still locked, so no step of the old
+    /// chains arms afterwards.
     pub fn set_kill_chains(&self, chains: Vec<KillChain>) {
         let count = chains.len();
-        if self.inner.chains.replace(chains) {
-            self.inner.enforcer.clear_arms();
+        let disarm = || self.inner.enforcer.clear_arms();
+        if self.inner.chains.replace(chains, disarm) {
             info!("[trace] correlation enforcement: {count} kill chains");
         }
     }
 
     /// Called with [`StreamFilter::Off`] when a stream ends, and before the last batch of a stop, then for each filter a
-    /// stream carries. An event queued under another filter is decided again at the drain.
+    /// stream carries. An event queued under another filter is decided again at the drain. Hits not reported yet stay.
     pub fn set_forward_filter(&self, filter: StreamFilter) {
         self.inner.forward.set(filter);
     }
 
-    /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the
-    /// digest and keeps the hits.
+    /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the digest
+    /// and keeps the hits. A hit is a suppressed or unstored event with a rule id.
     pub fn take_forward_report(&self) -> ForwardReport {
         self.inner.forward.report()
     }

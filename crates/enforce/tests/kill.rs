@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::{Host, PID, START_NS, Setup, event, host, now_ns, policy};
+use support::{Host, PID, START_NS, Setup, event, now_ns, policy};
 use wafio_host_bpf::Map;
 use wafio_host_bpf::abi::{DEFERRED_DONE, DEFERRED_NEW, DEFERRED_PENDING, DeferredSignal};
 use wafio_host_enforce::KillOutcome;
@@ -254,6 +254,46 @@ async fn a_reused_process_id_settles_the_old_request_and_asks_anew() {
 }
 
 #[tokio::test]
+async fn an_event_of_the_earlier_process_read_late_leaves_the_newer_request() {
+    let host = deferring().await;
+    let newer = TraceEvent {
+        process_start_ns: START_NS + SECOND,
+        ..event("execve")
+    };
+    act(&host, newer);
+    let waiting = request(&host);
+    let older = act(&host, event("execve"));
+    assert_eq!(older.signal_outcome, Some(SignalOutcome::Failed));
+    assert_eq!(request(&host), waiting);
+    assert!(outcomes(&host).is_empty());
+    assert_eq!(drain(&host)[1].failure_reason, "process exited before kill");
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_removed_stays_to_be_collected() {
+    let host = deferring().await;
+    act(&host, event("execve"));
+    host.deferred.fail_after(0);
+    let later = TraceEvent {
+        process_start_ns: START_NS + SECOND,
+        ..event("execve")
+    };
+    assert_eq!(
+        act(&host, later).signal_outcome,
+        Some(SignalOutcome::Failed)
+    );
+    host.deferred.heal();
+    answer(&host, DEFERRED_DONE, 0);
+    let updates = outcomes(&host);
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        (updates[0].process_start_ns, updates[0].signal_outcome),
+        (START_NS, Some(SignalOutcome::Accepted))
+    );
+    assert!(host.deferred.entries().is_empty());
+}
+
+#[tokio::test]
 async fn nothing_is_left_to_the_kernel_for_a_process_it_could_mistake() {
     let stale = now_ns() - 2 * SECOND;
     type Change = fn(&mut TraceEvent, u64);
@@ -306,12 +346,15 @@ async fn a_trace_object_without_the_map_cannot_defer() {
 
 #[tokio::test]
 async fn a_kill_row_waits_for_its_result_until_the_hold_is_released() {
-    let host = host().await;
-    host.replace(vec![policy(1, "alert")]);
-    assert!(!host.enforcer.log_pending());
-    host.enforcer.on_event(&mut event("execve"));
-    assert!(host.enforcer.log_pending());
-    host.enforcer.release_outcome_hold();
+    let host = killing(Setup::default()).await;
+    let enforcer = host.enforcer.clone();
+    host.signals.during_the_next_signal(move || {
+        assert!(!enforcer.log_pending(), "the row waits");
+        enforcer.release_outcome_hold();
+        assert!(enforcer.log_pending());
+    });
+    act(&host, event("execve"));
+    assert_eq!(host.signals.killed().len(), 1);
     assert_eq!(drain(&host).len(), 1);
     assert!(!host.enforcer.log_pending());
 }

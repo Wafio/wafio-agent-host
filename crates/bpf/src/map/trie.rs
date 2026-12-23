@@ -1,5 +1,7 @@
 //! LPM tries of the kernel: a key is a prefix length and the bytes it is taken from.
 
+use std::ops::ControlFlow;
+
 use aya::{
     Pod,
     maps::{
@@ -114,6 +116,13 @@ impl<K: PrefixKey, V: Pod + Send> Map<K, V> for Trie<K, V> {
     }
 
     fn for_each(&self, visit: &mut dyn FnMut(&K, &V)) -> Result<(), MapError> {
+        self.walk_until(&mut |key, value| {
+            visit(key, value);
+            ControlFlow::Continue(())
+        })
+    }
+
+    fn walk_until(&self, visit: &mut dyn FnMut(&K, &V) -> ControlFlow<()>) -> Result<(), MapError> {
         let keys = self.map.keys();
         let keys = keys.map(|key| key.map(|key| K::from_trie(&key)));
         walk_keys(keys, self.capacity, |key| self.get(key), visit)

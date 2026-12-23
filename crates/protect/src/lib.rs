@@ -22,6 +22,7 @@ mod process;
 mod procfs;
 mod roster;
 mod scan;
+mod seen;
 mod self_check;
 mod set;
 mod settings;

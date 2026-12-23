@@ -210,6 +210,7 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
         [vec![], vec![gone, impostor], vec![gone]]
     );
     assert_eq!(*lock(&sink.pinned), [gone]);
+    assert!(lock(&sink.verified).is_empty(), "nothing passed");
     assert!(
         peers.try_recv().is_err(),
         "nothing was sent to the impostor"
@@ -220,6 +221,20 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
     let mut dialer = Dialer::new(&settings_for(&ours, address), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
     assert_eq!(*lock(&sink.pinned), [address]);
+    assert_eq!(*lock(&sink.verified), [vec![address]]);
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_name_the_address_that_passed_is_not_kept_with_it() {
+    let ours = pki();
+    let (address, _peers) = control_plane(&ours, &ours.ca);
+    let unproven: SocketAddr = "127.0.0.1:1".parse().expect("address");
+    let sink = Arc::new(Sink::default());
+    // What a start leaves pinned: the saved address and what the resolver said since.
+    *lock(&sink.pinned) = vec![address, unproven];
+    let mut dialer = Dialer::new(&settings_for(&ours, unproven), sink.clone()).expect("settings");
+    dialer.dial().await.expect("connected");
+    assert_eq!(*lock(&sink.verified), [vec![address]]);
 }
 
 #[tokio::test]

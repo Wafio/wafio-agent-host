@@ -99,7 +99,7 @@ async fn an_event_of_a_container_not_seen_yet_is_decided_when_it_leaves() {
 #[tokio::test]
 async fn a_chain_that_completes_marks_the_event_before_it_is_stored() {
     let (pipeline, _background) = pipeline();
-    pipeline.chains.replace(kill_chains());
+    pipeline.chains.replace(kill_chains(), || {});
     let mut open = Record::new(EventKind::OPENAT);
     open.filename(b"/tmp/x").process_start(1);
     pipeline.ingest(&decoder(), open.bytes());

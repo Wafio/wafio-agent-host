@@ -34,7 +34,10 @@ fn a_present_and_an_absent_key_are_answers() {
 fn a_walk_that_does_not_end_is_cut_off() {
     let mut seen = 0;
     let keys = std::iter::repeat_with(|| Ok(1u32));
-    let walk = walk_keys(keys, 8, |_| Ok(Some(())), &mut |_, ()| seen += 1);
+    let walk = walk_keys(keys, 8, |_| Ok(Some(())), &mut |_, ()| {
+        seen += 1;
+        ControlFlow::Continue(())
+    });
     assert!(matches!(walk, Err(MapError::Io(_))));
     assert_eq!(seen, 8);
 }
@@ -44,8 +47,41 @@ fn a_walk_skips_a_key_that_left() {
     let mut seen = Vec::new();
     let keys = [1u32, 2].into_iter().map(Ok);
     let get = |key: &u32| Ok((*key == 2).then_some(*key));
-    walk_keys(keys, 8, get, &mut |key, _| seen.push(*key)).unwrap();
+    walk_keys(keys, 8, get, &mut |key, _| {
+        seen.push(*key);
+        ControlFlow::Continue(())
+    })
+    .unwrap();
     assert_eq!(seen, [2]);
+}
+
+#[test]
+fn a_walk_over_keys_ends_where_it_is_broken_off() {
+    let mut seen = 0;
+    let keys = [1u32, 2].into_iter().map(Ok);
+    walk_keys(keys, 8, |_| Ok(Some(())), &mut |_, ()| {
+        seen += 1;
+        ControlFlow::Break(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+}
+
+/// A map that only knows `for_each` gets `walk_until` from the trait.
+#[test]
+fn a_map_without_a_walk_of_its_own_stops_visiting_after_a_break() {
+    let fake = FakeMap::new(4);
+    for key in 1..4u32 {
+        fake.boxed().insert(&key, &9u64).unwrap();
+    }
+    let keys: BoxMap<u32, ()> = keys_only(fake.boxed());
+    let mut seen = Vec::new();
+    keys.walk_until(&mut |key, ()| {
+        seen.push(*key);
+        ControlFlow::Break(())
+    })
+    .unwrap();
+    assert_eq!(seen, [1]);
 }
 
 #[test]

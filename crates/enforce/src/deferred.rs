@@ -118,14 +118,21 @@ impl Deferred {
             ));
         }
         if let Some(waiting) = self.waiting.get(&event.pid) {
-            if waiting.event.process_start_ns == event.process_start_ns {
+            let held = waiting.event.process_start_ns;
+            if held == event.process_start_ns {
                 return Ok(Queued::Coalesced);
             }
-            // The id was reused, so the process of the old request is gone.
+            // Two threads read the events, so one of the earlier process of this id can come last.
+            if event.process_start_ns < held {
+                return Err(KillFailure::exited());
+            }
+            // The id was reused, so the process of the old request is gone. The map entry goes first: a request
+            // that is no longer waiting is never collected.
+            let record = map.get(&event.pid).ok().flatten();
+            let record = record.unwrap_or(waiting.request);
+            map.remove(&event.pid).map_err(queue_failed)?;
             if let Some(old) = self.waiting.remove(&event.pid) {
-                let record = map.get(&event.pid).ok().flatten().unwrap_or(old.request);
                 self.finished.push(finish(old.event, &record));
-                map.remove(&event.pid).map_err(queue_failed)?;
             }
         }
         let request = DeferredSignal {

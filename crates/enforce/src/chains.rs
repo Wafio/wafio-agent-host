@@ -28,6 +28,9 @@ fn holder(entity: Entity) -> Option<Holder> {
 
 impl Enforcer {
     /// Arms, disarms, and kills for a completed chain. A kill sets the action fields of the event.
+    ///
+    /// Call it after [`Self::on_event`] with the same event. Steps must arrive in the order the tracker produced them,
+    /// also with two ring threads: an arm applied after its completion or disarm denies for its whole window.
     pub fn on_chain_steps(&self, steps: &[ChainStep], event: &mut TraceEvent) {
         let mut completed = None;
         let mut step_denied = false;

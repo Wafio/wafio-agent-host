@@ -37,7 +37,8 @@ impl Run {
     }
 
     fn check(&self, link: &str) -> (Check, Option<String>) {
-        let found = check(&self.host, &self.tree.path("proc/10"), link.as_ref(), None);
+        let dir = self.tree.path("proc/10");
+        let found = check(&self.host, &dir, link.as_ref(), None, |_| false);
         (
             found.verdict,
             found.untrusted.map(|path| path.into_string().unwrap()),
@@ -57,7 +58,8 @@ fn no(untrusted: Option<&str>) -> (Check, Option<String>) {
 fn a_file_or_directory_that_others_can_write_is_no_host_binary() {
     let mut run = Run::new();
     assert_eq!(run.check(EXE), yes());
-    let image = check(&run.host, &run.tree.path("proc/10"), EXE.as_ref(), None).image;
+    let dir = run.tree.path("proc/10");
+    let image = check(&run.host, &dir, EXE.as_ref(), None, |_| false).image;
     let file = FileInfo::of_path(&run.path("agentd")).unwrap();
     assert!(image.is_some_and(|image| image.same_file(&file)));
 
@@ -94,7 +96,8 @@ fn another_file_than_the_one_at_the_path_is_no_and_names_nothing() {
 #[test]
 fn no_running_image_is_unknown() {
     let run = Run::new();
-    let found = check(&run.host, &run.tree.path("proc/11"), EXE.as_ref(), None);
+    let dir = run.tree.path("proc/11");
+    let found = check(&run.host, &dir, EXE.as_ref(), None, |_| false);
     assert!(found.verdict == Check::Unknown && found.image.is_none());
 }
 
@@ -112,6 +115,13 @@ fn a_replaced_image_is_judged_by_itself_and_its_directory() {
     // The mark alone is no proof: a mount can show any file under a name that ends in it.
     run.image("other");
     assert_eq!(run.check(&deleted), no(None));
+    // A file with a name left counts once a refresh verified it, on the same terms as before.
+    let dir = run.tree.path("proc/10");
+    let seen = |host: &Host| check(host, &dir, deleted.as_ref(), None, |_| true).verdict;
+    assert_eq!(seen(&run.host), Check::Yes);
+    mode(&run.path("other"), 0o775);
+    assert_eq!(seen(&run.host), Check::No);
+    mode(&run.path("other"), 0o755);
 
     let (held, gone) = unlinked(&run.path("other"));
     relink(&gone, &run.tree.path("proc/10/exe"));
@@ -165,7 +175,8 @@ fn a_configured_path_is_judged_by_its_walk_alone() {
     let deleted = format!("{link} (deleted)");
     let judged = |running: &Path, link: &str, walk: &ExeWalk| {
         relink(running, &tree.path("proc/1/exe"));
-        let found = check(&host, &tree.path("proc/1"), link.as_ref(), Some(walk));
+        let dir = tree.path("proc/1");
+        let found = check(&host, &dir, link.as_ref(), Some(walk), |_| false);
         (
             found.verdict,
             found.untrusted.map(|path| path.into_string().unwrap()),

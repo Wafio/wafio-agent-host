@@ -110,6 +110,8 @@ fn a_tracer_that_does_not_run_leaves_the_firewall_as_it_was() {
         refusal,
         Refusal::Bundle("runtime tracing unavailable".into())
     );
+    // Known before the first write: the firewall is not written and put back.
+    assert_eq!(running.calls(), []);
 }
 
 #[test]

@@ -114,14 +114,19 @@ impl Dialer {
         wanted
     }
 
-    /// `target` completed the handshake: it stays, with the earlier ones DNS still names.
+    /// `target` completed the handshake: it stays. Earlier ones stay with it only while DNS names them and `target`, for
+    /// an answer without `target` may not be the control plane's.
     async fn keep(&mut self, target: SocketAddr, resolved: &[SocketAddr]) {
+        let named = resolved.contains(&target);
         self.verified
-            .retain(|known| *known != target && resolved.contains(known));
+            .retain(|known| named && *known != target && resolved.contains(known));
         self.verified.insert(0, target);
         // Leaves room for the answers of a control plane that moved.
         self.verified.truncate(MAX_ENDPOINTS / 2);
-        self.pin(self.verified.clone()).await;
+        // A failed pin leaves the set of before, which may hold addresses that proved nothing.
+        if self.pin(self.verified.clone()).await == self.verified {
+            off_task(&self.sink, |sink| sink.control_plane_verified()).await;
+        }
     }
 }
 
