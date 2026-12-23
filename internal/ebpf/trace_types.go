@@ -816,6 +816,11 @@ type EnforcementLogEntry struct {
 	awaitingSince time.Time
 	// cleared: hidden from GetEnforcementLog, still waiting to be sent.
 	cleared bool
+	// repeat: the same policy failed to kill the same process shortly before.
+	repeat bool
+	// rev grows with every entry added or changed; a stream client remembers
+	// the last one it was sent (EnforcementLogSince).
+	rev uint64
 	// stepDenied: BPF-LSM refused the step that completed this correlation
 	// chain (its arm held it). Not sent; it turns "process exited before the
 	// kill" into the outcome blocked.

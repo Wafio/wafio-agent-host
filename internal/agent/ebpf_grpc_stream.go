@@ -225,17 +225,17 @@ func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 }
 
 func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) error {
-	creds, err := ebpfStreamCredentials(cfg)
-	if err != nil {
-		return err
-	}
-
 	// The dataplane must know the control plane before the stream
 	// exists, so egress Deny All or a blocklist can never cut it, and the
 	// stream dials exactly the endpoints the dataplane passes.
 	pinned := refreshControlPlaneEndpoints(ctx, cfg.serverAddr)
 	if len(pinned) > 0 {
 		reapplyUnrelaxed()
+	}
+	// After the pinning, which a certificate that cannot be read must not stop.
+	creds, err := ebpfStreamCredentials(cfg)
+	if err != nil {
+		return err
 	}
 	target, dialOpts := controlPlaneDialTarget(cfg.serverAddr, pinned)
 

@@ -107,10 +107,13 @@ func (b LSMBoot) Disable(w io.Writer) error {
 	case err != nil:
 		return err
 	}
-	if updateGrub, err := b.LookPath("update-grub"); err == nil {
-		if err := b.Run(updateGrub); err != nil {
-			return fmt.Errorf("removed %s, but update-grub failed: %w", b.dropIn(), err)
-		}
+	updateGrub, err := b.LookPath("update-grub")
+	if err != nil {
+		fmt.Fprintf(w, "Removed %s. update-grub was not found, so the boot configuration still asks for BPF-LSM: run update-grub (as root, /usr/sbin/update-grub) before the next reboot.\n", b.dropIn())
+		return nil
+	}
+	if err := b.Run(updateGrub); err != nil {
+		return fmt.Errorf("removed %s, but update-grub failed: %w", b.dropIn(), err)
 	}
 	fmt.Fprintf(w, "Removed %s and ran update-grub; the kernel drops BPF-LSM at the next reboot.\n", b.dropIn())
 	return nil

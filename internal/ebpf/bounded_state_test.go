@@ -68,9 +68,55 @@ func TestFullEnforcementLogKeepsKills(t *testing.T) {
 	}
 }
 
+// An entry that was sent stays in the local view until a new one needs its
+// room, and is not sent again.
+func TestSentEnforcementEntriesStayReadable(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 4
+	add := func(pid uint32) {
+		pe.appendLogLocked(EnforcementLogEntry{Action: "alert", Event: TraceEvent{PID: pid}})
+	}
+	shown := func() (out []uint32) {
+		for _, e := range pe.GetEnforcementLog(0) {
+			out = append(out, e.Event.PID)
+		}
+		return out
+	}
+	add(1)
+	add(2)
+	add(3)
+	if n := len(pe.DrainEnforcementLog(0)); n != 3 {
+		t.Fatalf("%d entries sent, want 3", n)
+	}
+	if got := shown(); !slices.Equal(got, []uint32{3, 2, 1}) {
+		t.Fatalf("shown after sending %v", got)
+	}
+	if pe.EnforcementLogPending() || pe.DrainEnforcementLog(0) != nil {
+		t.Fatal("sent entries are waiting to be sent again")
+	}
+	add(4)
+	add(5)
+	if got := shown(); !slices.Equal(got, []uint32{5, 4, 3, 2}) || pe.EnforcementDropped() != 0 {
+		t.Fatalf("shown %v with %d dropped, want the oldest sent entry gone and nothing dropped", got, pe.EnforcementDropped())
+	}
+	if got := pe.GetEnforcementLog(3); len(got) != 3 || got[2].Event.PID != 3 {
+		t.Fatalf("limit across sent and waiting: %+v", got)
+	}
+	pe.ClearEnforcementLog()
+	if got := shown(); got != nil {
+		t.Fatalf("cleared log shows %v", got)
+	}
+	if n := len(pe.DrainEnforcementLog(0)); n != 2 {
+		t.Fatalf("%d entries sent after the clear, want the 2 that waited", n)
+	}
+	if got := shown(); got != nil {
+		t.Fatalf("cleared entries came back after sending: %v", got)
+	}
+}
+
 // The eviction search starts where the last one ended; every way an entry
 // leaves or changes rank has to keep that right. Compared with a search of the
-// whole log.
+// whole log, for the entries waiting and the ones sent.
 func TestFullEnforcementLogEvictionOrder(t *testing.T) {
 	type entry struct {
 		id, severity uint32
@@ -82,7 +128,16 @@ func TestFullEnforcementLogEvictionOrder(t *testing.T) {
 	}
 	pe := NewPolicyEngine()
 	pe.maxLogEntries = 8
-	var want []entry
+	var want, sent []entry
+	lowest := func(log []entry) []entry {
+		victim := 0
+		for i := range log {
+			if rank(log[i]) < rank(log[victim]) {
+				victim = i
+			}
+		}
+		return slices.Delete(log, victim, victim+1)
+	}
 	rng := rand.New(rand.NewPCG(1, 2))
 	for id := range uint32(20000) {
 		switch op := rng.IntN(40); {
@@ -91,8 +146,15 @@ func TestFullEnforcementLogEvictionOrder(t *testing.T) {
 			for i := range want {
 				want[i].cleared = true
 			}
+			sent = nil
 		case op == 1:
-			want = want[len(pe.DrainEnforcementLog(3)):]
+			n := len(pe.DrainEnforcementLog(3))
+			for _, e := range want[:n] {
+				if !e.cleared {
+					sent = append(sent, e)
+				}
+			}
+			want = want[n:]
 		case op < 6 && len(want) > 0:
 			i := rng.IntN(len(want))
 			pe.RecordSignalCoalesced(0, TraceEvent{PID: want[i].id, TimestampNs: int64(want[i].id)})
@@ -106,26 +168,23 @@ func TestFullEnforcementLogEvictionOrder(t *testing.T) {
 				e.severity = SevHigh
 			}
 			pe.appendLogLocked(EnforcementLogEntry{Action: e.action, Event: TraceEvent{PID: id, TimestampNs: int64(id), Severity: e.severity}})
-			if want = append(want, e); len(want) > pe.maxLogEntries {
-				victim := 0
-				for i := range want {
-					if rank(want[i]) < rank(want[victim]) {
-						victim = i
-					}
+			if want = append(want, e); len(want)+len(sent) > pe.maxLogEntries {
+				if len(sent) > 0 {
+					sent = lowest(sent)
+				} else {
+					want = lowest(want)
 				}
-				want = slices.Delete(want, victim, victim+1)
 			}
 		}
-		got := make([]uint32, len(pe.enforcementLog))
-		for i, e := range pe.enforcementLog {
-			got[i] = e.Event.PID
+		var got, ids []uint32
+		for _, e := range slices.Concat(pe.sentLog, pe.enforcementLog) {
+			got = append(got, e.Event.PID)
 		}
-		ids := make([]uint32, len(want))
-		for i, e := range want {
-			ids[i] = e.id
+		for _, e := range slices.Concat(sent, want) {
+			ids = append(ids, e.id)
 		}
-		if !slices.Equal(got, ids) {
-			t.Fatalf("step %d: log %v, want %v", id, got, ids)
+		if !slices.Equal(got, ids) || len(pe.sentLog) != len(sent) {
+			t.Fatalf("step %d: log %v (%d sent), want %v (%d sent)", id, got, len(pe.sentLog), ids, len(sent))
 		}
 	}
 }

@@ -14,7 +14,9 @@ type recordedEffects struct {
 func (r *recordedEffects) effects() userspaceActionEffects {
 	return userspaceActionEffects{
 		kill: func(_ *TraceEvent, policyID uint32) { r.kills = append(r.kills, policyID) },
-		logf: func(format string, args ...any) { r.logs = append(r.logs, fmt.Sprintf(format, args...)) },
+		logf: func(_ *TraceEvent, _ uint32, format string, args ...any) {
+			r.logs = append(r.logs, fmt.Sprintf(format, args...))
+		},
 	}
 }
 
