@@ -307,6 +307,48 @@ func TestConfiguredPathBehindWritableAncestorProtectsNothing(t *testing.T) {
 	}
 }
 
+// A replaced image counts while no name of it is left, or while the name is the
+// one dpkg keeps it under. Nothing remembers a refusal: the next scan after the
+// last name is gone protects the process again.
+func TestReplacedImageCountsOnceItsNamesAreGone(t *testing.T) {
+	asTrustedOwner(t)
+	configured := writeFile(t, filepath.Join(imageTestDir(t), "app"), sleepBinary(t), 0o755)
+
+	child := startChild(t, configured)
+	proc := selfProc(t)
+	pid := child.Process.Pid
+	if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{configured}, ReplaceDefaults: true})
+	protected := func(when string, want int) {
+		t.Helper()
+		s.refreshExeLeads(proc)
+		got, _, err := s.scanProtectedTGIDs(proc, os.Getpid())
+		if err != nil || len(got) != want {
+			t.Fatalf("%s: %d processes (%v), want %d", when, len(got), err, want)
+		}
+	}
+	protected("before the upgrade", 1)
+
+	// What dpkg does: keep the old file under .dpkg-tmp, put the new one at the path.
+	step := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(os.Link(configured, configured+".dpkg-tmp"))
+	step(os.Link(configured, configured+".bak"))
+	step(os.Remove(configured))
+	writeFile(t, configured, "new version", 0o755)
+	protected("during the unpack", 1)
+	step(os.Remove(configured + ".dpkg-tmp"))
+	protected("while another name is left", 0)
+	step(os.Remove(configured + ".bak"))
+	protected("once the last name is gone", 1)
+}
+
 // configuredExeCheck takes a running image for the file at a configured path
 // only when it is the file the walk reached, and a replaced image only when it is
 // root's alone and on the filesystem of the directory the walk reached.

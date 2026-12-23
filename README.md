@@ -377,10 +377,16 @@ relative to that namespace: the agent then reads the unit's `cgroup.procs` under
 PID 1's root (`/sys/fs/cgroup/system.slice/<unit>`) and counts a process the file
 lists. A binary replaced on disk
 (a package upgrade) counts until the next restart, but only while the running
-file is one that only root can write and sits on the filesystem of the directory
-its path names; for a path that is not bound to a unit the process must also be
-in the host mount namespace. `systemd-executor` is the helper
-systemd 255 and later run between PID 1 and each service.
+file is one that only root can write, sits on the filesystem of the directory
+its path names and has no name left; for a path that is not bound to a unit the
+process must also be in the host mount namespace. While dpkg unpacks a package,
+the old file keeps the name `<path>.dpkg-tmp` for a few seconds, and it counts
+under that name too. A running file that something else keeps under another
+name, such as a second hard link, does not count until that name is removed. On
+a root filesystem that is an overlay, a replaced file of a lower layer keeps its
+link count, so its process counts again only after a restart.
+`systemd-executor` is the helper systemd 255 and later run between PID 1 and
+each service.
 
 The checks of a process whose executable names a protected binary read its
 files, which can wait on the process or on a file system. They do not hold up the

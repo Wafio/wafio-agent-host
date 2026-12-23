@@ -749,6 +749,15 @@ func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *e
 			return triNo, ""
 		}
 	}
+	// A replaced image has no name left. dpkg is the exception: while it unpacks
+	// a package, the old file is <path>.dpkg-tmp, which only root can create in a
+	// directory that passes below.
+	if deleted && !unlinked(running) {
+		backup, err := os.Stat(filepath.Join(procRoot, "1", "root", exe+".dpkg-tmp"))
+		if err != nil || !os.SameFile(running, backup) {
+			return triNo, ""
+		}
+	}
 	if walk != nil {
 		return configuredExeCheck(running, link, deleted, walk)
 	}
@@ -778,7 +787,8 @@ func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *e
 
 // configuredExeCheck is hostExeCheck for a process matched by a configured path:
 // running must be the file that the walk of the path reached, where the file and
-// every directory on the way are root's alone. A replaced image has no file at
+// every directory on the way are root's alone. A replaced image (deleted, which
+// runningIsHostExe has checked for a name that is left) has no file at
 // the path: it passes when it is on the filesystem of the directory that held it
 // (walk.dir, reached on the same terms) and is root's alone itself. The string
 // names what stopped the walk, or the replaced image that an account other than
