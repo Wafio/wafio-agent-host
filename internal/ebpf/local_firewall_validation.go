@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -55,6 +56,15 @@ type localFirewallChange struct {
 // live state fails closed: an unreadable state refuses the write rather than
 // skipping the check.
 func validateLocalFirewallChange(r firewallStateReader, ch localFirewallChange) ([]FirewallWarning, error) {
+	// The IP jail blocks one address at a time, and often. Such a write asks
+	// nothing of the SSH port, so it keeps the cached listeners.
+	oneAddress := func(e IPEntry) bool {
+		_, err := netip.ParseAddr(strings.TrimSpace(e.IP))
+		return err == nil
+	}
+	if len(ch.blockAdd) == 0 || !all(ch.blockAdd, oneAddress) {
+		ForgetSSHPorts()
+	}
 	in, env, err := liveSafetyInput(r, ch)
 	if err != nil {
 		return nil, err
@@ -347,6 +357,11 @@ func addsWideBlock(was, next []BlocklistEntry) bool {
 	}
 	added := slices.DeleteFunc(slices.Clone(next), func(b BlocklistEntry) bool { return had[canonicalIPKey(b.IP)] })
 	return wide(added) || wide(next) && !wide(was)
+}
+
+// all reports whether every element of s satisfies f.
+func all[T any](s []T, f func(T) bool) bool {
+	return !slices.ContainsFunc(s, func(v T) bool { return !f(v) })
 }
 
 // tightensGeoAllow reports whether next admits fewer countries than was.

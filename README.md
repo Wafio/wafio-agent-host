@@ -153,6 +153,9 @@ is added, and geo allow mode gets no tighter. In that state the agent also
 reports the open SSH ports to the control plane, so that the policy can still be
 edited there.
 
+The listeners are read again for each change, except a block of single
+addresses, which uses a reading at most a minute old.
+
 ### Kill with BPF-LSM
 
 Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`

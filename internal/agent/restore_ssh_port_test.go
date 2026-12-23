@@ -51,3 +51,15 @@ func TestSavedPolicyIsRestoredWhereTheSSHCheckGotStricter(t *testing.T) {
 		}
 	}
 }
+
+// A policy is judged on where SSH listens now, not on the cached ports.
+func TestPolicyCheckReadsTheListenersAgain(t *testing.T) {
+	forget, detect := forgetSSHPorts, detectSSHPorts
+	t.Cleanup(func() { forgetSSHPorts, detectSSHPorts = forget, detect })
+	port := uint16(22)
+	forgetSSHPorts = func() { port = 2222 }
+	detectSSHPorts = func() []uint16 { return []uint16{port} }
+	if got := currentFirewallEnv().sshPorts; !slices.Equal(got, []uint16{2222}) {
+		t.Errorf("SSH ports = %v, want the ones read after forgetting", got)
+	}
+}
