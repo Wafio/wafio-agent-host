@@ -181,6 +181,10 @@ impl TraceConfigTarget for Host {
 }
 
 impl PolicyTarget for Host {
+    fn running(&self) -> bool {
+        self.world().tracing
+    }
+
     fn policies(&self) -> Vec<EnforcementPolicy> {
         self.world().policies.clone()
     }

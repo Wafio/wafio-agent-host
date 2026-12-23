@@ -84,6 +84,7 @@ fn golden_last_good_write() {
         bundles.apply(input.generation, body.as_bytes()).unwrap();
         if input.update_endpoints {
             bundles.pin_control_plane(input.later_endpoints.as_deref().unwrap_or_default());
+            bundles.control_plane_verified();
         }
         case.check(&written(dir.path()));
     }

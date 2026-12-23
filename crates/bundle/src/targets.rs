@@ -38,6 +38,8 @@ pub trait TraceConfigTarget: Send + Sync {
 }
 
 pub trait PolicyTarget: Send + Sync {
+    /// Whether the tracer started.
+    fn running(&self) -> bool;
     fn policies(&self) -> Vec<EnforcementPolicy>;
     fn replace(&self, policies: Vec<EnforcementPolicy>) -> Result<(), TargetError>;
 }

@@ -157,7 +157,8 @@ fn a_state_restored_without_a_pinned_control_plane_lets_dns_out_until_the_pin() 
         (PolicyOrigin::Saved, "5")
     );
 
-    // The record holds the state as it was saved, and now the endpoints.
+    // The record holds the state as it was saved, and the endpoints once the control plane proved itself.
+    bundles.control_plane_verified();
     let record = std::fs::read_to_string(&file).unwrap();
     assert!(
         record.contains(r#""control_plane":["203.0.113.9:9090"]"#),
@@ -200,24 +201,83 @@ fn pinned_endpoints_survive_a_restart() {
     assert_eq!(second.pin_control_plane(&[]), endpoints);
 }
 
+/// One wrong DNS answer at boot must not cut the host off from its control plane.
 #[test]
-fn a_restore_prefers_the_resolved_endpoints_and_saves_them() {
+fn a_restore_keeps_the_saved_endpoints_until_others_prove_themselves() {
     let dir = tempfile::tempdir().unwrap();
     let file = paths(dir.path()).state;
     let saved = record_of("{}").replace(
         r#""ebpf_state""#,
-        r#""control_plane":["192.0.2.1:9090"],"ebpf_state""#,
+        r#""control_plane":["203.0.113.10:443"],"ebpf_state""#,
     );
     put(&file, &saved);
+    let old = endpoint("203.0.113.10:443");
+    let answered = endpoint("198.51.100.66:443");
     let host = unpinned_host();
-    let resolved = [endpoint("192.0.2.2:9090")];
-    agent(&host, dir.path()).restore_last_good(&resolved);
-    assert_eq!(host.world().pins, [resolved.to_vec()]);
+    let bundles = agent(&host, dir.path());
+    bundles.restore_last_good(&[answered, old]);
+    assert_eq!(host.world().pins, [vec![old, answered]]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+    bundles.pin_control_plane(&[answered]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    bundles.control_plane_verified();
     let record = std::fs::read_to_string(&file).unwrap();
     assert!(
-        record.contains(r#""control_plane":["192.0.2.2:9090"]"#),
+        record.contains(r#""control_plane":["198.51.100.66:443"]"#),
         "{record}"
     );
+}
+
+#[test]
+fn the_saved_and_the_resolved_endpoints_are_cut_to_what_the_map_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = record_of("{}").replace(
+        r#""ebpf_state""#,
+        r#""control_plane":["203.0.113.10:443"],"ebpf_state""#,
+    );
+    put(&paths(dir.path()).state, &saved);
+    let resolved: Vec<SocketAddr> = (1..=20)
+        .map(|host| endpoint(&format!("198.51.100.{host}:443")))
+        .collect();
+    let host = unpinned_host();
+    agent(&host, dir.path()).restore_last_good(&resolved);
+    let pinned = host.world().pins[0].clone();
+    assert_eq!(pinned.len(), 16);
+    assert_eq!(pinned[0], endpoint("203.0.113.10:443"));
+}
+
+#[test]
+fn a_verification_with_nothing_pinned_leaves_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = paths(dir.path()).state;
+    let saved = record_of("{}").replace(
+        r#""ebpf_state""#,
+        r#""control_plane":["203.0.113.10:443"],"ebpf_state""#,
+    );
+    put(&file, &saved);
+    agent(&Arc::new(Host::stopped()), dir.path()).control_plane_verified();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+}
+
+#[test]
+fn a_record_that_cannot_be_read_at_the_pin_is_read_again_at_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = paths(dir.path()).state;
+    put(&file, &record_of(DENY_EGRESS));
+    let host = unpinned_host();
+    let bundles = agent(&host, dir.path());
+    assert_eq!(bundles.restore_last_good(&[]), RestoreOutcome::Relaxed);
+
+    put(&file, "{");
+    let endpoints = [endpoint("203.0.113.9:9090")];
+    bundles.pin_control_plane(&endpoints);
+    assert!(bundles.policy_source().dns_relaxed);
+
+    put(&file, &record_of(DENY_EGRESS));
+    bundles.pin_control_plane(&[]);
+    assert!(!bundles.policy_source().dns_relaxed);
+    assert_eq!(allowed_ports(&host), [443]);
 }
 
 #[test]
