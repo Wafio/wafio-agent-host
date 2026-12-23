@@ -26,6 +26,14 @@ struct {
     __type(value, __u32);
 } wafio_packet_abi SEC(".maps");
 
+/* Presence: as in wafio_xdp.c. */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} wafio_other_proto SEC(".maps");
+
 /* Global configuration: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -398,21 +406,41 @@ match_port_rule(__u16 port, __u8 proto, __u8 direction, __u64 now_ns) {
     return live_port_rule(&k, now_ns);
 }
 
+/* check_port_policy_egress: as check_port_policy_ingress (wafio_xdp.c). icmp:
+ * type and aux (icmp_essential) of a protocol without ports, NULL for TCP and
+ * UDP. */
 static __always_inline int
-check_port_policy_egress(__u16 dport_host, __u8 proto, __u64 now_ns) {
+check_port_policy_egress(__u16 dport_host, __u8 proto, __u64 now_ns, __u8 *icmp) {
     __u32 cfg_key = 0;
     struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
     if (!pcfg || !pcfg->enabled)
         return ACTION_ALLOW;
 
+    if (icmp) {
+        __u32 mode = other_proto_mode(pcfg, 1);
+        if (pcfg->default_egress != 1 || mode == OTHER_PROTO_ALLOW ||
+            icmp_essential(mode, proto, icmp[0], icmp[1], 1))
+            return ACTION_ALLOW;
+    }
     struct port_policy_val *pv = match_port_rule(dport_host, proto, PORT_DIR_EGRESS, now_ns);
     if (pv) {
         __sync_fetch_and_add(&pv->hit_count, 1);
         return pv->action;
     }
-    if (pcfg->default_egress == 1)
-        return ACTION_DROP;
-    return ACTION_ALLOW;
+    return pcfg->default_egress == 1 ? ACTION_DROP : ACTION_ALLOW;
+}
+
+/* other_proto_flow: a protocol without ports is tracked for the answers that
+ * essential mode passes, in either direction. */
+static __always_inline int
+other_proto_flow(__u8 proto) {
+    if (!other_proto_tracked(proto))
+        return 0;
+    __u32 cfg_key = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
+    return pcfg && pcfg->enabled &&
+           (other_proto_mode(pcfg, 0) == OTHER_PROTO_ESSENTIAL ||
+            other_proto_mode(pcfg, 1) == OTHER_PROTO_ESSENTIAL);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -619,7 +647,7 @@ struct {
 static __always_inline void
 tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
               struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
-              __u8 proto, __u32 pkt_len, __u64 now_ns, __u8 reason) {
+              __u8 proto, __u8 icmp_type, __u32 pkt_len, __u64 now_ns, __u8 reason) {
     __u32 zero = 0;
     struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_tc_evt_buf, &zero);
     if (!evt)
@@ -631,6 +659,7 @@ tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
     evt->src_port = sport;
     evt->dst_port = dport;
     evt->proto = proto;
+    evt->tcp_flags = icmp_type;
     evt->action = cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP;
     evt->reason = reason;
     evt->pkt_len = pkt_len;
@@ -745,7 +774,7 @@ tc_egress_unverifiable(struct __sk_buff *skb, struct global_config *cfg,
         }
     }
     if (cfg->log_blocked)
-        tc_drop_event(skb, cfg, &fk.src, &fk.dst, 0, 0, h->proto, pkt_len, now_ns, (__u8)reason);
+        tc_drop_event(skb, cfg, &fk.src, &fk.dst, 0, 0, h->proto, 0, pkt_len, now_ns, (__u8)reason);
     return cfg->mode == 1 ? TC_ACT_OK : TC_ACT_SHOT;
 }
 
@@ -772,6 +801,7 @@ struct adopt_buf {
     struct bpf_sock_tuple t;
     struct conn_key ik;
     struct conn_val nv;
+    struct conn_key rk; /* tc_egress_other: the reverse of ik */
 };
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -1085,9 +1115,73 @@ tc_ingress_cut(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto) {
         if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
     }
     if (cfg->log_blocked)
-        tc_drop_event(skb, cfg, &ck.src, &ck.dst, ports[0], ports[1], proto,
+        tc_drop_event(skb, cfg, &ck.src, &ck.dst, ports[0], ports[1], proto, 0,
                       skb->len, now_ns, EVENT_REASON_PORT_POLICY);
     return cfg->mode == 1 ? TC_ACT_OK : TC_ACT_SHOT;
+}
+
+/* tc_egress_other: the exemption, blocklist, port policy and tracking steps of
+ * wafio_tc_egress for a protocol without ports. The caller leaves the flow key in
+ * wafio_adopt_buf.ik. Global, as tc_ingress_cut. */
+__noinline int
+tc_egress_other(struct __sk_buff *skb, __u32 l4_offset, __u32 network_offset) {
+    __u32 zero = 0;
+    struct global_config *cfg = tc_get_config();
+    struct adopt_buf *b = bpf_map_lookup_elem(&wafio_adopt_buf, &zero);
+    if (!cfg || !b)
+        return TC_ACT_OK;
+    __u8 proto = b->ik.proto;
+    __u64 now_ns = bpf_ktime_get_ns();
+
+    __u8 icmp[2] = {}; /* type and aux (icmp_essential) */
+    if (proto == IPPROTO_ICMP || proto == WAFIO_IPPROTO_ICMPV6) {
+        if (bpf_skb_load_bytes(skb, l4_offset, icmp, 2))
+            icmp[0] = ICMP_TYPE_UNREAD;
+        if (proto == WAFIO_IPPROTO_ICMPV6)
+            bpf_skb_load_bytes(skb, network_offset + 7, &icmp[1], 1); /* hop limit */
+    }
+
+    int track = cfg->enable_conntrack && other_proto_flow(proto);
+    struct conn_val *cv = NULL;
+    int answer = 0;
+    if (track) {
+        cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ik);
+        if (cv && !(cv->flags_seen & CONN_OUTBOUND))
+            cv = NULL;
+    }
+    if (track && !cv) {
+        __builtin_memset(&b->rk, 0, sizeof(b->rk));
+        __builtin_memcpy(&b->rk.src, &b->ik.dst, sizeof(b->rk.src));
+        __builtin_memcpy(&b->rk.dst, &b->ik.src, sizeof(b->rk.dst));
+        b->rk.proto = proto;
+        struct conn_val *iv = bpf_map_lookup_elem(&wafio_conntrack, &b->rk);
+        answer = iv && !(iv->flags_seen & (CONN_OUTBOUND | CONN_REPLY)) &&
+                 ct_fresh(now_ns, iv->last_seen_ns, CONN_TCP_TTL_NS);
+    }
+
+    __u8 reason = EVENT_REASON_EGRESS_IP;
+    int action = check_egress_ip(&b->ik.dst, now_ns, answer);
+    if (action != ACTION_DROP && !answer) {
+        reason = EVENT_REASON_PORT_POLICY;
+        action = check_port_policy_egress(0, proto, now_ns, icmp);
+    }
+    if (action == ACTION_DROP) {
+        struct metrics_val *metrics = tc_get_metrics();
+        if (metrics) {
+            __u64 *drops = reason == EVENT_REASON_EGRESS_IP ? &metrics->egress_ip_drops
+                                                            : &metrics->port_policy_drops;
+            record_firewall_drop(metrics, skb->len, cfg->mode);
+            if (cfg->mode != 1) __sync_fetch_and_add(drops, 1);
+        }
+        if (cfg->log_blocked)
+            tc_drop_event(skb, cfg, &b->ik.src, &b->ik.dst, 0, 0, proto, icmp[0], skb->len,
+                          now_ns, reason);
+        return cfg->mode == 1 ? TC_ACT_OK : TC_ACT_SHOT;
+    }
+
+    if (track && !answer)
+        tc_track_outbound(&b->ik, cv, 0, skb->len, now_ns);
+    return TC_ACT_OK;
 }
 
 SEC("tc")
@@ -1193,6 +1287,15 @@ int wafio_tc_egress(struct __sk_buff *skb) {
             dport = udph->dest;
             udp_len = bpf_ntohs(udph->len);
         }
+    } else {
+        __u32 zero = 0;
+        struct adopt_buf *b = bpf_map_lookup_elem(&wafio_adopt_buf, &zero);
+        if (!b) return TC_ACT_OK;
+        __builtin_memcpy(&b->ik, &ck, sizeof(ck));
+        int verdict = tc_egress_other(skb, headers.l4_offset, headers.network_offset);
+        if (verdict == TC_ACT_OK && frag_head)
+            tc_frag_passed(&headers, &ck.src, &ck.dst, now_ns);
+        return verdict;
     }
     /* ── 2. Exemptions ────────────────────────────────────────────────── */
     /* cp_peer: the agent's control plane, never cut by egress policy.
@@ -1253,7 +1356,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
             }
             if (cfg->log_blocked) {
                 tc_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
-                              headers.proto, pkt_len, now_ns, EVENT_REASON_EGRESS_IP);
+                              headers.proto, 0, pkt_len, now_ns, EVENT_REASON_EGRESS_IP);
             }
             if (cfg->mode == 1) return TC_ACT_OK; /* monitor-only */
             return TC_ACT_SHOT;
@@ -1263,9 +1366,9 @@ int wafio_tc_egress(struct __sk_buff *skb) {
         return TC_ACT_OK;
 
     /* ── 4. Egress port policy ────────────────────────────────────────── */
-    if (dport != 0 && !cp_peer && !exempt) {
+    if (!cp_peer && !exempt) {
         __u16 dport_host = bpf_ntohs(dport);
-        int action = check_port_policy_egress(dport_host, headers.proto, now_ns);
+        int action = check_port_policy_egress(dport_host, headers.proto, now_ns, NULL);
         if (action == ACTION_DROP) {
             struct metrics_val *metrics = tc_get_metrics();
             if (metrics) {
@@ -1274,7 +1377,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
             }
             if (cfg->log_blocked) {
                 tc_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
-                              headers.proto, pkt_len, now_ns, EVENT_REASON_PORT_POLICY);
+                              headers.proto, 0, pkt_len, now_ns, EVENT_REASON_PORT_POLICY);
             }
             if (cfg->mode == 1) return TC_ACT_OK;
             return TC_ACT_SHOT;

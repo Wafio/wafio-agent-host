@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
@@ -29,7 +30,7 @@ const (
 )
 
 // denyFirewall starts the firewall on the pair with a default deny in one
-// direction, "ingress" or "egress".
+// direction ("ingress" or "egress") or in both ("both").
 func denyFirewall(t *testing.T, n *labNet, deny, tag string) *ebpf.Manager {
 	t.Helper()
 	m := startLabFirewall(t, n, ebpf.ComputeMapSizes(0.001, labCPUs(t)), tag)
@@ -37,9 +38,10 @@ func denyFirewall(t *testing.T, n *labNet, deny, tag string) *ebpf.Manager {
 		t.Fatal(err)
 	}
 	cfg := ebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "allow"}
-	if deny == "ingress" {
+	if deny != "egress" {
 		cfg.DefaultIngress = "deny"
-	} else {
+	}
+	if deny != "ingress" {
 		cfg.DefaultEgress = "deny"
 	}
 	if err := m.UpdatePortPolicyConfig(cfg); err != nil {
@@ -139,6 +141,62 @@ func TestVMScenarioTimeWaitPortsReused(t *testing.T) {
 	n.send("reuse %s %s", addr, netip.AddrFrom4(client))
 	if got := n.expect("reuse", 30*time.Second); got != "closed=true ack=true synack=true" {
 		t.Errorf("new connection on the ports of a TIME_WAIT socket: %s", got)
+	}
+}
+
+// IPv6 works on the link in every mode for protocols without ports: each side
+// finds the other with an empty neighbour table.
+func TestVMScenarioIPv6Neighbours(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	const hostIP, peerIP = "fd57:4146::1", "fd57:4146::2"
+	n := newLabNet(t)
+	host, err := netlink.LinkByName(n.hostIf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := addAddr(host, hostIP+"/64"); err != nil {
+		t.Skipf("no IPv6 on this kernel: %v", err)
+	}
+	n.send("addr %s/64", peerIP)
+	if got := n.expect("addr", 5*time.Second); got != "ok" {
+		t.Fatalf("address of the peer: %s", got)
+	}
+	web := net.JoinHostPort(hostIP, strconv.Itoa(labWebPort))
+	server := net.JoinHostPort(peerIP, strconv.Itoa(labWebPort))
+	serveLegit(t, web)
+	n.send("push %s", server)
+	n.expect("push-listening", 5*time.Second)
+	m := denyFirewall(t, n, "both", "ipv6")
+	for _, dir := range []string{"ingress", "egress"} {
+		if err := m.AddPortPolicy(ebpf.PortPolicyAPI{Port: labWebPort, Proto: "tcp", Direction: dir, Action: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := newestMap(t, "wafio_port_policy_config", cebpf.Array)
+	for mode, name := range []string{"allow", "essential", "deny"} {
+		t.Run(name, func(t *testing.T) {
+			v := uint32(mode)
+			if err := config.Put(uint32(0), ebpf.PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1, Pad: v | v<<8}); err != nil {
+				t.Fatal(err)
+			}
+			flush := func() {
+				t.Helper()
+				flushNeigh(host)
+				n.send("flushneigh")
+				n.expect("flushneigh", 5*time.Second)
+			}
+			flush()
+			n.send("probe %s %s", web, peerIP)
+			if got := n.expect("probe", 10*time.Second); got != "ok" {
+				t.Errorf("request of the peer: %s", got)
+			}
+			flush()
+			if got := dialResult(server); got != "ok" {
+				t.Errorf("connection to the peer: %s", got)
+			}
+		})
 	}
 }
 
@@ -286,12 +344,31 @@ func forgetConn(c net.Conn) error {
 	return errors.Join(opt, c.Close())
 }
 
+func addAddr(link netlink.Link, cidr string) error {
+	a, err := netlink.ParseAddr(cidr)
+	if err != nil {
+		return err
+	}
+	if a.IP.To4() == nil {
+		_ = os.WriteFile("/proc/sys/net/ipv6/conf/"+link.Attrs().Name+"/disable_ipv6", []byte("0"), 0o644)
+		a.Flags = unix.IFA_F_NODAD
+	}
+	return netlink.AddrAdd(link, a)
+}
+
 func addRoute(link netlink.Link, cidr, via string) error {
 	_, dst, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return err
 	}
 	return netlink.RouteAdd(&netlink.Route{LinkIndex: link.Attrs().Index, Dst: dst, Gw: net.ParseIP(via)})
+}
+
+func flushNeigh(link netlink.Link) {
+	list, _ := netlink.NeighList(link.Attrs().Index, unix.AF_INET6)
+	for i := range list {
+		_ = netlink.NeighDel(&list[i])
+	}
 }
 
 // ── the peer ────────────────────────────────────────────────────────────

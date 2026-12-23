@@ -60,6 +60,15 @@ struct {
     __type(value, __u32);
 } wafio_allow_scopes SEC(".maps");
 
+/* Presence, here and in the TC object, tells the agent that the objects read
+ * port_policy_config.other_proto and protocol rules (port 0). */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} wafio_other_proto SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __type(key, struct subnet_v4_key);
@@ -1597,24 +1606,16 @@ match_port_rule(__u16 port, __u8 proto, __u8 direction, __u64 now_ns) {
     return live_port_rule(&k, now_ns);
 }
 
-static __always_inline int
-check_port_policy_ingress(__u16 dport_host, __u8 proto, __u64 now_ns, int is_reply) {
+/* other_proto_essential: a protocol without ports whose answers pass in the
+ * given direction, so its flows are tracked. Out of line: xdp_l4_stage's frame
+ * is full (TestXDPStackHeadroom). */
+static __noinline int
+other_proto_essential(__u32 proto, int egress) {
+    if (!other_proto_tracked(proto))
+        return 0;
     __u32 cfg_key = 0;
     struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
-    if (!pcfg || !pcfg->enabled)
-        return ACTION_ALLOW;
-
-    struct port_policy_val *pv = match_port_rule(dport_host, proto, PORT_DIR_INGRESS, now_ns);
-    if (pv) {
-        __sync_fetch_and_add(&pv->hit_count, 1);
-        return pv->action;
-    }
-
-    /* No live rule → default policy. Replies (and on-link DHCP replies)
-     * are exempt from the default deny only. */
-    if (!is_reply && pcfg->default_ingress == 1)
-        return ACTION_DROP;
-    return ACTION_ALLOW;
+    return pcfg && pcfg->enabled && other_proto_mode(pcfg, egress) == OTHER_PROTO_ESSENTIAL;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1662,11 +1663,12 @@ struct xdp_l4_args {
     __be16 sport;       /* wire order, 0 when unread */
     __be16 dport;
     __u8 proto;
-    __u8 tcp_flags;
+    __u8 tcp_flags;     /* ICMP and ICMPv6: the message type */
     __u8 is_reply;      /* reply to a flow this host opened (conntrack_reply) */
     __u8 dhcp_reply;    /* request-bound DHCP reply: skips the default deny only */
     __u8 l4_ok;         /* the TCP/UDP header was read */
-    __u8 pad[7];
+    __u8 icmp_aux;      /* see icmp_essential */
+    __u8 pad[6];
 };
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -1674,6 +1676,32 @@ struct {
     __type(key, __u32);
     __type(value, struct xdp_l4_args);
 } wafio_xdp_l4_args SEC(".maps");
+
+/* check_port_policy_ingress: the rule for the port, then the default deny.
+ * Replies (and on-link DHCP replies) are exempt from the default deny only. A
+ * protocol without ports asks for its rule last: one can only allow. */
+static __always_inline int
+check_port_policy_ingress(struct xdp_l4_args *a) {
+    __u32 cfg_key = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &cfg_key);
+    if (!pcfg || !pcfg->enabled)
+        return ACTION_ALLOW;
+
+    int open = a->is_reply || a->dhcp_reply || pcfg->default_ingress != 1;
+    if (a->proto != IPPROTO_TCP && a->proto != IPPROTO_UDP) {
+        __u32 mode = other_proto_mode(pcfg, 0);
+        if (open || mode == OTHER_PROTO_ALLOW ||
+            icmp_essential(mode, a->proto, a->tcp_flags, a->icmp_aux, 0))
+            return ACTION_ALLOW;
+    }
+
+    struct port_policy_val *pv = match_port_rule(bpf_ntohs(a->dport), a->proto, PORT_DIR_INGRESS, a->now_ns);
+    if (pv) {
+        __sync_fetch_and_add(&pv->hit_count, 1);
+        return pv->action;
+    }
+    return open ? ACTION_ALLOW : ACTION_DROP;
+}
 
 __noinline int
 xdp_l4_stage(struct xdp_md *ctx) {
@@ -1699,6 +1727,14 @@ xdp_l4_stage(struct xdp_md *ctx) {
             if (a->proto == IPPROTO_TCP)
                 evt->tcp_flags = a->tcp_flags;
         }
+    } else {
+        struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_xdp_evt_buf, &zero);
+        if (evt)
+            evt->tcp_flags = a->tcp_flags;
+        /* An answer to a protocol without ports, SCTP or a tunnel. */
+        if (cfg->enable_conntrack && other_proto_essential(a->proto, 0))
+            a->is_reply = conntrack_reply(&a->src, &a->dst, 0, 0, a->proto, 0,
+                                          a->pkt_len, a->now_ns) != 0;
     }
 
     /* ── TCP: SYN flood, port scan ────────────────────────────────────── */
@@ -1756,30 +1792,28 @@ xdp_l4_stage(struct xdp_md *ctx) {
     }
 
     /* ── Port policy enforcement (ingress) ────────────────────────────── */
-    if (a->dport != 0) {
-        __u16 dport_host = bpf_ntohs(a->dport);
-        action = check_port_policy_ingress(dport_host, a->proto, a->now_ns, a->is_reply || a->dhcp_reply);
-        /* The default deny (no rule for the port) spares replies: one that
-         * lost its conntrack entry passes on socket proof. */
-        if (action == ACTION_DROP && !a->is_reply && cfg->enable_conntrack &&
-            reply_candidate(a->proto, a->tcp_flags) &&
-            !match_port_rule(dport_host, a->proto, PORT_DIR_INGRESS, a->now_ns) &&
-            conntrack_reply_proof(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags)) {
-            a->is_reply = 1;
-            action = ACTION_ALLOW;
+    /* No rule can name TCP or UDP port 0: such a packet meets the default. */
+    action = check_port_policy_ingress(a);
+    /* The default deny (no rule for the port) spares replies: one that
+     * lost its conntrack entry passes on socket proof. */
+    if (action == ACTION_DROP && !a->is_reply && cfg->enable_conntrack &&
+        reply_candidate(a->proto, a->tcp_flags) &&
+        !match_port_rule(bpf_ntohs(a->dport), a->proto, PORT_DIR_INGRESS, a->now_ns) &&
+        conntrack_reply_proof(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags)) {
+        a->is_reply = 1;
+        action = ACTION_ALLOW;
+    }
+    if (action == ACTION_DROP) {
+        struct metrics_val *metrics = get_metrics();
+        if (metrics) {
+            record_firewall_drop(metrics, a->pkt_len, cfg->mode);
+            if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
         }
-        if (action == ACTION_DROP) {
-            struct metrics_val *metrics = get_metrics();
-            if (metrics) {
-                record_firewall_drop(metrics, a->pkt_len, cfg->mode);
-                if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
-            }
-            if (cfg->log_blocked) {
-                xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, EVENT_REASON_PORT_POLICY);
-            }
-            if (cfg->mode == 1) return XDP_PASS;
-            return XDP_DROP;
+        if (cfg->log_blocked) {
+            xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, EVENT_REASON_PORT_POLICY);
         }
+        if (cfg->mode == 1) return XDP_PASS;
+        return XDP_DROP;
     }
 
     /* ── Per-IP rate limiting (new inbound flows only) ───────────────── */
@@ -1813,7 +1847,8 @@ xdp_l4_stage(struct xdp_md *ctx) {
     }
 
     /* ── Connection tracking ──────────────────────────────────────────── */
-    if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP)) {
+    if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP ||
+                                  other_proto_essential(a->proto, 1))) {
         update_conntrack(ctx, &a->src, &a->dst, a->sport, a->dport, a->proto, a->tcp_flags,
                          a->is_reply ? CONN_REPLY : 0, 0);
     }
@@ -1825,7 +1860,8 @@ xdp_l4_stage(struct xdp_md *ctx) {
 static __always_inline int
 xdp_l4_handoff(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
                __u64 now_ns, __u32 pkt_len, __be16 sport, __be16 dport,
-               __u8 proto, __u8 tcp_flags, int is_reply, int dhcp_reply, int l4_ok) {
+               __u8 proto, __u8 tcp_flags, __u8 icmp_aux, int is_reply, int dhcp_reply,
+               int l4_ok) {
     __u32 zero = 0;
     struct xdp_l4_args *a = bpf_map_lookup_elem(&wafio_xdp_l4_args, &zero);
     if (!a)
@@ -1841,6 +1877,7 @@ xdp_l4_handoff(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
     a->is_reply = is_reply != 0;
     a->dhcp_reply = dhcp_reply != 0;
     a->l4_ok = l4_ok != 0;
+    a->icmp_aux = icmp_aux;
     return xdp_l4_stage(ctx);
 }
 
@@ -1883,7 +1920,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
      * before the IP lists. Section 4 re-reads them with the full
      * bounds check. */
     __be16 sport = 0, dport = 0;
-    __u8 tcp_flags = 0;
+    __u8 tcp_flags = 0; /* ICMP: the message type */
+    __u8 icmp_code = 0;
     int l4_ok = 0;
     if (iph->protocol == IPPROTO_TCP) {
         struct tcphdr *tcph_e = (void *)iph + (iph->ihl * 4);
@@ -1899,6 +1937,13 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
             sport = udph_e->source;
             dport = udph_e->dest;
             l4_ok = 1;
+        }
+    } else if (iph->protocol == IPPROTO_ICMP) {
+        __u8 *icmp = (void *)iph + (iph->ihl * 4);
+        tcp_flags = ICMP_TYPE_UNREAD;
+        if ((void *)(icmp + 2) <= data_end) {
+            tcp_flags = icmp[0];
+            icmp_code = icmp[1];
         }
     }
 
@@ -1983,11 +2028,8 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
             action = ACTION_ALLOW;
         } else {
             action = ACTION_DROP;
-            if (iph->protocol == IPPROTO_ICMP) {
-                __u8 *icmp = (void *)iph + (iph->ihl * 4);
-                if ((void *)(icmp + 1) <= data_end && geo_icmp4_exempt(icmp[0]))
-                    action = ACTION_ALLOW;
-            }
+            if (iph->protocol == IPPROTO_ICMP && geo_icmp4_exempt(tcp_flags))
+                action = ACTION_ALLOW;
             if (action == ACTION_DROP) {
                 struct geo_cidr_v4_key glk = { .prefixlen = 32, .addr = iph->saddr };
                 action = geo_allow_verdict(bpf_map_lookup_elem(&wafio_geo_cidr4, &glk),
@@ -2046,7 +2088,7 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
 
     /* ── 4.–7. SYN flood, port scan, port policy, rate limit, conntrack ── */
     return xdp_l4_handoff(ctx, &src_key, &dst_key, now_ns, pkt_len, sport, dport,
-                          iph->protocol, tcp_flags, is_reply, dhcp_reply, l4_ok);
+                          iph->protocol, tcp_flags, icmp_code, is_reply, dhcp_reply, l4_ok);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -2093,7 +2135,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
      * deny; control-plane replies always pass. Section 3 re-reads the
      * header with the full bounds check. */
     __be16 sport = 0, dport = 0;
-    __u8 tcp_flags = 0;
+    __u8 tcp_flags = 0; /* ICMPv6: the message type */
     int l4_ok = 0;
     if (headers->proto == IPPROTO_TCP) {
         volatile __u32 early_offset = headers->l4_offset;
@@ -2116,6 +2158,12 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             dport = udph_e->dest;
             l4_ok = 1;
         }
+    } else if (headers->proto == WAFIO_IPPROTO_ICMPV6) {
+        volatile __u32 early_offset = headers->l4_offset;
+        __u32 l4e = early_offset;
+        if (l4e > 16446) return XDP_PASS;
+        __u8 *icmp = data + l4e;
+        tcp_flags = (void *)(icmp + 1) <= data_end ? icmp[0] : ICMP_TYPE_UNREAD;
     }
     int cp_peer = control_plane_peer(&src_key, sport, headers->proto);
     int is_reply = 0;
@@ -2179,15 +2227,8 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
             action = ACTION_ALLOW;
         } else {
             action = ACTION_DROP;
-            if (headers->proto == WAFIO_IPPROTO_ICMPV6) {
-                volatile __u32 icmp_wire = headers->l4_offset;
-                __u32 icmp_off = icmp_wire;
-                if (icmp_off <= 16446) {
-                    __u8 *icmp = data + icmp_off;
-                    if ((void *)(icmp + 1) <= data_end && geo_icmp6_exempt(icmp[0]))
-                        action = ACTION_ALLOW;
-                }
-            }
+            if (headers->proto == WAFIO_IPPROTO_ICMPV6 && geo_icmp6_exempt(tcp_flags))
+                action = ACTION_ALLOW;
             if (action == ACTION_DROP) {
                 action = geo_allow_verdict(bpf_map_lookup_elem(&wafio_geo_cidr6, &glk),
                                            &src_key, &dst_key, sport, dport,
@@ -2238,7 +2279,7 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
 
     /* ── 3.–6. SYN flood, port scan, port policy, rate limit, conntrack ── */
     return xdp_l4_handoff(ctx, &src_key, &dst_key, now_ns, pkt_len, sport, dport,
-                          headers->proto, tcp_flags, is_reply, dhcp_reply, l4_ok);
+                          headers->proto, tcp_flags, ip6h->hop_limit, is_reply, dhcp_reply, l4_ok);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════

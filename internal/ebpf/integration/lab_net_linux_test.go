@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -293,8 +294,15 @@ func (p *labPeer) run(t *testing.T) {
 			go p.abuse(f[1], f[2], f[3], atoi(f[4]), atoi(f[5]))
 		case "probe":
 			go p.probe(f[1], f[2])
+		case "ip":
+			p.ip(f[1], f[2], f[3])
+		case "addr":
+			p.did("addr", addAddr(link, f[1]))
 		case "route":
 			p.did("route", addRoute(link, f[1], f[2]))
+		case "flushneigh":
+			flushNeigh(link)
+			p.did("flushneigh", nil)
 		case "tail":
 			go p.tail(f[1])
 		case "dial":
@@ -424,6 +432,30 @@ func (p *labPeer) abuse(kind, dst, src string, count, pps int) {
 	a := netip.MustParseAddr(src).As4()
 	sent := p.rawSend(kind, dst, count, pps, func(int) [4]byte { return a })
 	p.say("abuse sent=%d", sent)
+}
+
+// ip sends one IP packet of the protocol number with the hex payload.
+func (p *labPeer) ip(proto, dst, payload string) {
+	b, err := hex.DecodeString(payload)
+	if err != nil {
+		panic(err)
+	}
+	if err := sendIP(proto, dst, b); err != nil {
+		p.say("ip-error %v", err)
+		return
+	}
+	p.say("ip sent")
+}
+
+// sendIP sends one IP packet of the protocol number.
+func sendIP(proto, dst string, payload []byte) error {
+	c, err := net.Dial("ip4:"+proto, dst)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.Write(payload)
+	return err
 }
 
 // rawSend returns how many packets the kernel took.

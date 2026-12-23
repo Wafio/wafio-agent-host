@@ -328,6 +328,54 @@ ipv6_nd_to_link(void *data, void *data_end, struct packet_headers *h) {
     return d0 == 0xff || (d0 == 0xfe && (d1 & 0xc0) == 0x80);
 }
 
+/* other_proto_mode: the OTHER_PROTO_* setting of one direction. */
+static __always_inline __u32
+other_proto_mode(struct port_policy_config *pcfg, int egress) {
+    __u32 mode = egress ? pcfg->other_proto >> 8 : pcfg->other_proto;
+    mode &= 0xff;
+    return mode > OTHER_PROTO_DENY ? OTHER_PROTO_ALLOW : mode;
+}
+
+/* other_proto_tracked: a protocol whose answers are found by a conntrack entry
+ * without ports. The ICMP answers are known by their type. */
+static __always_inline int
+other_proto_tracked(__u8 proto) {
+    return proto != IPPROTO_TCP && proto != IPPROTO_UDP &&
+           proto != IPPROTO_ICMP && proto != WAFIO_IPPROTO_ICMPV6;
+}
+
+/* icmp_essential: ICMP messages a default deny passes. type is
+ * ICMP_TYPE_UNREAD when the message was cut. aux is the code for ICMP and the
+ * IPv6 hop limit for ICMPv6. OTHER_PROTO_DENY keeps path MTU discovery,
+ * neighbour and router discovery (an advertisement goes to the global address
+ * that asked) and multicast listener reports (a snooping switch needs them to
+ * deliver neighbour discovery).
+ * OTHER_PROTO_ESSENTIAL follows RFC 4890 section 4.4.1 and the ufw defaults:
+ * errors and ping to this host. A ping the host starts needs a rule. */
+#define ICMP_TYPE_UNREAD 255
+static __always_inline int
+icmp_essential(__u32 mode, __u8 proto, __u8 type, __u8 aux, int egress) {
+    if (proto == IPPROTO_ICMP) {
+        if (type == 3 && aux == 4)
+            return 1;
+        if (mode == OTHER_PROTO_DENY)
+            return 0;
+        return type == 0 || type == 3 || type == 11 || type == 12 || (type == 8 && !egress);
+    }
+    if (proto != WAFIO_IPPROTO_ICMPV6)
+        return 0;
+    if (type == 2 || (aux == 255 && type >= 133 && type <= 137) ||
+        (aux == 1 && ((type >= 130 && type <= 132) || type == 143)))
+        return 1;
+    if (mode == OTHER_PROTO_DENY)
+        return 0;
+    if (type == 1 || type == 3 || type == 4 || type == 129 || (type == 128 && !egress))
+        return 1;
+    /* Inverse neighbour discovery, SEND, multicast router discovery. */
+    return (aux == 255 && (type == 141 || type == 142 || type == 148 || type == 149)) ||
+           (aux == 1 && type >= 151 && type <= 153);
+}
+
 /* DHCP message bounds (UDP length incl. its 8-byte header): DHCPv4 needs
  * the 236-byte BOOTP header, DHCPv6 the 4-byte message header. */
 #define DHCP4_MIN_UDP_LEN (8 + 236)

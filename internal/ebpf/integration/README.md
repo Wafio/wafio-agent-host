@@ -112,8 +112,9 @@ the agent's order: guard, config, rules replaced, deny switch last):
   its sessions are untouched; a broad Kill without `kill_acknowledged` is
   refused as saved and applied as alert.
 
-`firewall_protocols_linux_test.go` has one more, on the private veth pair of the map
-sizing scenarios (`docs/lab.md`): `TestVMScenarioForgedScanSparesPeer`. The scenarios of
+`firewall_protocols_linux_test.go` has two more, on the private veth pair of the
+map sizing scenarios (`docs/lab.md`): `TestVMScenarioOtherProtocols` and
+`TestVMScenarioForgedScanSparesPeer`. The scenarios of
 `firewall_connections_linux_test.go` use the pair as well, some with a second one
 for a container behind the host.
 

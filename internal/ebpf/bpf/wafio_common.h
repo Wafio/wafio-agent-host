@@ -198,7 +198,7 @@ struct conn_key {
     struct ip_key dst;
     __be16 sport;
     __be16 dport;
-    __u8   proto;         /* IPPROTO_TCP or IPPROTO_UDP */
+    __u8   proto;         /* other than TCP and UDP: both ports are 0 */
     __u8   pad[3];
 } __attribute__((packed));
 
@@ -288,7 +288,7 @@ struct perf_event_data {
     __u8   proto;
     __u8   action;          /* ACTION_ALLOW/DROP/LOG */
     __u8   reason;          /* see EVENT_REASON_* below */
-    __u8   tcp_flags;
+    __u8   tcp_flags;       /* ICMP and ICMPv6: the message type */
     __u32  pkt_len;
     __u32  rule_id;         /* which rule triggered (for audit) */
 } __attribute__((packed));
@@ -416,8 +416,15 @@ struct port_policy_config {
     __u32 enabled;           /* master enable for port policies */
     __u32 default_ingress;   /* 0=allow-all, 1=deny-all (allowlist mode) */
     __u32 default_egress;    /* 0=allow-all, 1=deny-all (allowlist mode) */
-    __u32 pad;
+    __u32 other_proto;       /* OTHER_PROTO_*: bits 0-7 ingress, 8-15 egress */
 };
+
+/* What a default deny does with a protocol other than TCP and UDP that no
+ * rule names. A protocol rule is a port rule with port 0 and the protocol
+ * number. An unknown value means OTHER_PROTO_ALLOW. */
+#define OTHER_PROTO_ALLOW     0
+#define OTHER_PROTO_ESSENTIAL 1
+#define OTHER_PROTO_DENY      2
 
 /* Maximum entries for port policy maps */
 #define MAX_PORT_POLICIES     4096

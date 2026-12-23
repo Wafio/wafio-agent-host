@@ -147,8 +147,11 @@ the primary interface:
 - `TestVMScenarioLastGoodEgressListAtFloorScale`: 100000 egress entries apply at the
   smallest scale.
 
-One scenario in `firewall_protocols_linux_test.go` uses the pair too:
+Two scenarios in `firewall_protocols_linux_test.go` use the pair too:
 
+- `TestVMScenarioOtherProtocols`: under a default deny in both directions, ping, GRE
+  and an ICMP port unreachable pass or drop as each mode for protocols without ports
+  says, protocol rules win, and requests to an allowed port work in every mode.
 - `TestVMScenarioForgedScanSparesPeer`: a port scan that carries the address of a peer
   is counted and dropped, and the connection open with that peer keeps its data.
 
@@ -162,6 +165,8 @@ stops it, so run them in a VM or a network namespace.
 - `TestVMScenarioTimeWaitPortsReused`: the host closed first, and a client takes the
   ports with an older sequence number: the ACK of the TIME_WAIT socket gets out, and
   the client connects.
+- `TestVMScenarioIPv6Neighbours`: each side finds the other over IPv6 with an empty
+  neighbour table, in every mode for protocols without ports.
 - `TestVMScenarioResetsReachClients`: a refused connection and one the server lost
   fail at once under ingress Deny All, on the host and in a container.
 - `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first

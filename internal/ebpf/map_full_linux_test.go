@@ -84,21 +84,30 @@ func newEventDrain(t *testing.T, c *cebpf.Collection) *eventDrain {
 	return &eventDrain{t: t, rd: rd}
 }
 
-// drain returns the events read since the last call.
+// drain returns how many events were written since the last call.
 func (d *eventDrain) drain() int {
 	d.t.Helper()
-	n := 0
+	return len(d.events())
+}
+
+// events returns the events written since the last call.
+func (d *eventDrain) events() (evs []PerfEventData) {
+	d.t.Helper()
 	for {
 		d.rd.SetDeadline(time.Now().Add(30 * time.Millisecond))
 		rec, err := d.rd.Read()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return n
+			return evs
 		}
 		if err != nil {
 			d.t.Fatalf("read events: %v", err)
 		}
 		if rec.LostSamples == 0 {
-			n++
+			ev, err := ParsePerfEvent(rec.RawSample)
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			evs = append(evs, ev)
 		}
 	}
 }
