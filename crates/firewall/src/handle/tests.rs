@@ -1,0 +1,98 @@
+//! The handle over maps without a kernel.
+
+use std::path::PathBuf;
+
+use wafio_host_bpf::{
+    HostMemory, MapSizes, MemorySource, ScaleSource, XdpMode, fake::firewall_maps,
+};
+use wafio_host_model::firewall::IpEntry;
+
+use super::*;
+use crate::ranges::tests::database;
+
+fn settings() -> Settings {
+    Settings {
+        interface: String::new(),
+        xdp_mode: XdpMode::Auto,
+        pin_dir: PathBuf::from("/sys/fs/bpf/wafio"),
+        sizes: MapSizes {
+            scale: 1.0,
+            source: ScaleSource::Auto,
+            memory: HostMemory {
+                bytes: 0,
+                source: MemorySource::Unknown,
+            },
+            possible_cpus: 1,
+            maps: Vec::new(),
+            warning: None,
+        },
+        control_plane_port: 0,
+    }
+}
+
+fn firewall() -> Firewall {
+    Firewall::from_maps(firewall_maps(), settings(), None)
+}
+
+fn block(address: &str) -> ListChange {
+    ListChange::AddBlocked(vec![IpEntry {
+        ip: address.to_owned(),
+        ..IpEntry::default()
+    }])
+}
+
+fn blocked(firewall: &Firewall) -> Vec<String> {
+    let entries = firewall.blocklist(0).unwrap();
+    entries.into_iter().map(|entry| entry.ip).collect()
+}
+
+#[test]
+fn a_snapshot_taken_before_an_apply_puts_it_back() {
+    let firewall = firewall();
+    firewall.change_list(block("192.0.2.1")).unwrap();
+    let snapshot = firewall.snapshot().unwrap();
+    let state = DesiredState {
+        blocklist: Some(Vec::new()),
+        ..DesiredState::default()
+    };
+    firewall.apply(&state).unwrap();
+    assert!(blocked(&firewall).is_empty());
+    firewall.restore(snapshot).unwrap();
+    assert_eq!(blocked(&firewall), ["192.0.2.1"]);
+}
+
+#[test]
+fn a_foreign_snapshot_is_refused() {
+    let refused = firewall().restore(FirewallSnapshot::new(7u8));
+    assert!(matches!(refused, Err(ApplyError::ForeignSnapshot)));
+}
+
+#[test]
+fn a_firewall_without_programs_says_so() {
+    let firewall = firewall();
+    let status = firewall.status();
+    assert!(!status.running);
+    assert_eq!(status.pin_path, "/sys/fs/bpf/wafio");
+    assert_eq!(firewall.metrics().unwrap().rx_packets, 0);
+    assert!(firewall.connections(0).is_empty() && firewall.bandwidth(0).is_empty());
+    assert_eq!(firewall.pending_events(), 0);
+    assert_eq!(firewall.geo_policy(), GeoPolicy::default());
+}
+
+#[test]
+fn geo_allow_is_announced_only_with_a_database() {
+    assert_eq!(firewall().features(), ["allowlist_ports"]);
+    let (_directory, database) = database();
+    let with_database = Firewall::from_maps(firewall_maps(), settings(), Some(database));
+    assert_eq!(with_database.features(), ["geo_allow", "allowlist_ports"]);
+}
+
+#[test]
+fn a_pin_remembers_the_port_of_the_control_plane() {
+    let firewall = firewall();
+    let endpoint: SocketAddr = "203.0.113.1:8443".parse().unwrap();
+    assert_eq!(firewall.pin_control_plane(&[endpoint]).unwrap(), [endpoint]);
+    assert_eq!(lock(&firewall.inner.dataplane).control_plane_port, 8443);
+    firewall.pin_control_plane(&[]).unwrap_err();
+    assert_eq!(lock(&firewall.inner.dataplane).control_plane_port, 8443);
+}

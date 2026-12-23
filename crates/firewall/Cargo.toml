@@ -12,10 +12,13 @@ publish.workspace = true
 fake = ["wafio-host-bpf/fake"]
 
 [dependencies]
+netlink-packet-route.workspace = true
+rtnetlink.workspace = true
 rustix.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 wafio-host-bpf.workspace = true
