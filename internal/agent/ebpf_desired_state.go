@@ -215,6 +215,22 @@ func validateEBPFRepresentable(s *ebpfDesiredState) error {
 	return wafebpf.ValidateEgressBlocklistCapacity(egress)
 }
 
+// applyTraceConfig hands the trace settings of a snapshot to the tracer. A host
+// whose tracing is off or did not start still takes the firewall part: refusing
+// the snapshot would leave it without its firewall policy.
+func applyTraceConfig(cfg *wafebpf.TraceConfigAPI) error {
+	switch {
+	case cfg == nil:
+		return nil
+	case ebpfGRPCTraceMgr != nil:
+		return ebpfGRPCTraceMgr.UpdateConfig(*cfg)
+	case ebpfGRPCEBPFMgr == nil:
+		return fmt.Errorf("runtime tracing unavailable")
+	}
+	log.Printf("[ebpf-grpc] trace settings skipped: runtime tracing is not running")
+	return nil
+}
+
 // applyEBPFState applies a full desired-state snapshot to the running eBPF
 // manager. Failure is reported to the control plane; multi-map replacement
 // is not atomic and a failed acknowledgement may represent partial application.
@@ -238,13 +254,8 @@ func applyEBPFState(s *ebpfDesiredState) error {
 		resolver = enricher
 	}
 	geo := planGeo(s, env, resolver)
-	if s.TraceConfig != nil {
-		if ebpfGRPCTraceMgr == nil {
-			return fmt.Errorf("runtime tracing unavailable")
-		}
-		if err := ebpfGRPCTraceMgr.UpdateConfig(*s.TraceConfig); err != nil {
-			return err
-		}
+	if err := applyTraceConfig(s.TraceConfig); err != nil {
+		return err
 	}
 
 	mgr := ebpfGRPCEBPFMgr

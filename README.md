@@ -51,8 +51,8 @@ scripts/build-ebpf.sh                    # build/ebpf/wafio_{xdp,tc,trace}.o
 CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o build/wafio-host-agent ./cmd/wafio-host-agent
 ```
 
-`scripts/build-ebpf.sh` uses `clang` when it is installed and falls back to an
-`ubuntu:24.04` container. It pins `-mcpu=v1`: newer clang versions default to
+`scripts/build-ebpf.sh` uses `clang` when it is installed and falls back to a
+pinned `ubuntu:24.04` container. It pins `-mcpu=v1`: newer clang versions default to
 CPU v3, whose atomics kernels before 5.12 reject. The objects are CO-RE, so one
 set loads on any kernel from 5.10 with BTF.
 
@@ -65,9 +65,11 @@ scripts/ci-local.sh
 `scripts/ci-local.sh` runs on Linux and covers: secret scan (gitleaks), a check
 that no agent files, tracker IDs or planning-doc references are tracked,
 `golangci-lint`, `go build`, `go vet`, `go test`, `go test -race`, `govulncheck`,
-the BPF object build, and as root the kernel verifier tests. The kernel
-scenarios that change a machine's firewall run only in VMs: see `docs/lab.md`
-and `.github/workflows/ebpf-vm.yml` (manual dispatch).
+the BPF object build, and as root the kernel verifier tests. With Docker the
+objects are built in the container a release uses; without it with this
+machine's `clang`, which the summary says. The kernel scenarios that change a
+machine's firewall run only in VMs: see `docs/lab.md` and
+`.github/workflows/ebpf-vm.yml` (manual dispatch).
 
 ## Run
 
@@ -89,6 +91,8 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
 
 - Local API: `127.0.0.1:18089` (`--listen`). Every route except `/healthz` needs
   the per-start token written to `/run/wafio/host-agent.token` (`0600`).
+  `host-agent-jail.token` beside it opens only the IP-jail push, for the group
+  of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of `WAFIO_LOCAL_API_TOKEN_GROUP`).
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`
