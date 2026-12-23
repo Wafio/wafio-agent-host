@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -227,12 +226,7 @@ func TestSymlinkInWritableDirectoryProtectsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	child := exec.Command(real, "30")
-	child.Env = []string{"PATH=" + os.Getenv("PATH")} // no loader variable of the test environment
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	child := startChild(t, real)
 	proc := selfProc(t)
 	pid := child.Process.Pid
 	if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
@@ -276,12 +270,7 @@ func TestConfiguredPathBehindWritableAncestorProtectsNothing(t *testing.T) {
 	mkdirExact(t, svc, 0o777)
 	configured := writeFile(t, filepath.Join(svc, "bin", "app"), sleepBinary(t), 0o755)
 
-	child := exec.Command(configured, "30")
-	child.Env = []string{"PATH=" + os.Getenv("PATH")} // no loader variable of the test environment
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	child := startChild(t, configured)
 	proc := selfProc(t)
 	pid := child.Process.Pid
 	if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {

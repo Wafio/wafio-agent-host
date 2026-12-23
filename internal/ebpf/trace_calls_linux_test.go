@@ -61,6 +61,7 @@ func TestKernelTraceCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
+	t.Chdir(other) // and back at the end
 	file := filepath.Join(dir, "f")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -109,7 +110,7 @@ func TestKernelTraceCalls(t *testing.T) {
 		hdr unix.Msghdr
 		len uint64
 	}{{hdr: unix.Msghdr{Iov: &iov, Iovlen: 1}}, {hdr: unix.Msghdr{Iov: &iov, Iovlen: 1, Name: (*byte)(unsafe.Pointer(&sa)), Namelen: unix.SizeofSockaddrInet4}}}
-	child := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	child := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
 	child.Env = append(os.Environ(), execHelperEnv+"=wait")
 	if _, err := child.StdinPipe(); err != nil { // the child waits for its end
 		t.Fatal(err)
@@ -522,7 +523,7 @@ func TestKernelTraceUserNamespace(t *testing.T) {
 	if err := os.Chown(dir, root, root); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
 	cmd.Env = append(os.Environ(), execHelperEnv+"=userns "+filepath.Join(dir, "f"))
 	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: root, Size: 1000}}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -594,7 +595,7 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 	// accepts counts the events of accept() that a process with one accept() and then
 	// one accept4() leaves.
 	accepts := func() int {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+		cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
 		cmd.Env = append(os.Environ(), execHelperEnv+"=accept")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("helper: %v %s", err, out)
@@ -724,7 +725,7 @@ func TestKernelRulesKeepTheirScope(t *testing.T) {
 		do   string
 		dies bool
 	}{{"link", false}, {"rename", true}} {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+		cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
 		cmd.Env = append(os.Environ(), execHelperEnv+"="+tc.do+" "+filepath.Join(dir, "b"))
 		if err := cmd.Run(); (err != nil) != tc.dies {
 			t.Errorf("a process that calls %s under a Kill rule: %v", tc.do, err)
@@ -746,7 +747,7 @@ func TestKernelTraceExecOnUntouchedPages(t *testing.T) {
 	if err := os.Symlink(program, filepath.Join(dir, "true")); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+	cmd := exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1")
 	cmd.Env = append(os.Environ(), execHelperEnv+"="+dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("helper: %v %s", err, out)

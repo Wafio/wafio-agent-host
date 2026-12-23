@@ -349,6 +349,47 @@ func TestProtectedPIDReasonGuards(t *testing.T) {
 	}
 }
 
+// A process that runs another program while it is read is judged by the new one,
+// not by a mix of both, and one that never stops doing so ends the reads.
+func TestIdentityOfAProcessThatRunsAnotherProgramMeanwhile(t *testing.T) {
+	const from, to, foreign = "/opt/svc/launcher", "/opt/svc/daemon", "/opt/svc/tool"
+	s := NewProtectedProcessSet(nil, []string{from, to})
+	for _, tc := range []struct {
+		name  string
+		execs []string // what it runs after each check
+		want  string
+		reads int
+	}{
+		{"none", nil, "protected executable " + from, 1},
+		{"a protected one", []string{to}, "protected executable " + to, 2},
+		{"a foreign one", []string{foreign}, "", 1},
+		{"one after the other", []string{to, from, to, from, to}, "", identityReads},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeProc(t, map[uint32]fakeProcEntry{
+				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
+				300: hostDaemon(from, "launcher", 500),
+			})
+			reads, execs := 0, tc.execs
+			hostExeCheck = func(_, dir, link string, _ *exeWalk) (tri, string, os.FileInfo) {
+				reads++
+				exe := filepath.Join(dir, "exe")
+				if len(execs) > 0 {
+					if err := errors.Join(os.Remove(exe), os.Symlink(execs[0], exe)); err != nil {
+						t.Fatal(err)
+					}
+					execs = execs[1:]
+				}
+				now, err := os.Readlink(exe)
+				return triOf(err == nil && now == link), "", nil
+			}
+			if got := s.protectedPIDReason(root, 300, 1, ""); got != tc.want || reads != tc.reads {
+				t.Errorf("%q after %d reads, want %q after %d", got, reads, tc.want, tc.reads)
+			}
+		})
+	}
+}
+
 func TestScanProtectedTGIDs(t *testing.T) {
 	const self = 300
 	root := fakeProc(t, map[uint32]fakeProcEntry{

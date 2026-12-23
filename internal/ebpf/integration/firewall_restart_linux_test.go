@@ -64,6 +64,9 @@ func labTranslate(t *testing.T, family string, n *labNet, container netip.Addr) 
 	}
 }
 `, family, n.upperIf, container, labPublishedPort, netip.AddrPortFrom(container, labWebPort))); err != nil {
+		if strings.Contains(err.Error(), "Operation not supported") {
+			t.Skipf("no address translation on this kernel; scripts/kernel-lab/run.sh has it: %v", err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

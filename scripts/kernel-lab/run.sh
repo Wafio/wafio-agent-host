@@ -22,16 +22,18 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|WhileRunning|FollowsPush)|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestKernelInbound(UDPKeepsHostFlows|TableOnlyWhenShared)|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestKernelInbound(UDPKeepsHostFlows|TableOnlyWhenShared)|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents)$'}
 scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|ControlPlaneForAgents)$'}
-image=wafio-kernel-lab:2
+image=wafio-kernel-lab:3
+mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy can_raw loop ext4'
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
 # fetch <name>: the newest generic kernel image of a release, from its own
 # archive, with the modules the scenarios need (veth, TC before 6.6, address
 # translation, bridge, bond), can_raw for a second raw_sendmsg beside the kernel's,
-# and order.txt, which names them dependencies first.
+# loop and ext4 for a file system with inode generations, and order.txt, which names
+# them dependencies first.
 fetch() {
   local name=$1 base
   case $name in
@@ -43,10 +45,10 @@ fetch() {
     ubuntu2604) base=ubuntu:26.04 ;;
     *) echo "unknown kernel $name (debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)" >&2; return 2 ;;
   esac
-  [ -s "$cache/$name/vmlinuz" ] && grep -qs can-raw "$cache/$name/modules/order.txt" && return 0
+  [ -s "$cache/$name/vmlinuz" ] && [ "$(cat "$cache/$name/modules.txt" 2>/dev/null)" = "$mods" ] && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
-  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
+  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e MODS="$mods" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     # Debian 11 left the main mirrors at the end of its LTS.
@@ -71,7 +73,7 @@ fetch() {
     release=$(ls /tmp/x/lib/modules)
     depmod -b /tmp/x "$release"
     mkdir -p /out/modules
-    for m in veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding dummy can_raw; do
+    for m in $MODS; do
       modprobe -d /tmp/x -S "$release" --show-depends "$m"
     done > /tmp/depends
     awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
@@ -84,6 +86,7 @@ fetch() {
       echo "$m"
     done > /tmp/order
     cp /tmp/order /out/modules/order.txt
+    printf %s "$MODS" > /out/modules.txt
     chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
 }
 
@@ -114,8 +117,9 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
   for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk; do ln -s busybox $r/bin/$a; done
-  cp /usr/sbin/nft $r/bin/
-  cp -L --parents $(ldd /usr/sbin/nft | grep -o "/[^ ]*") $r/
+  cp /usr/sbin/nft /bin/sleep $r/bin/
+  cp -L --parents $(ldd /usr/sbin/nft /bin/sleep | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
+  mkdir $r/images; truncate -s 16M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal $r/images.ext4
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -133,7 +137,7 @@ for k in "${kernels[@]}"; do
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
   grep -E '^(LAB-BEGIN|LAB-NO-RESULT|--- )' "$log" || true
-  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT)' "$log"; then
+  if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT|--- SKIP: TestVMScenario)' "$log"; then
     echo "   FAILED (see $log)"
     failed=$((failed + 1))
   fi

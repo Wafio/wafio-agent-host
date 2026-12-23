@@ -263,11 +263,7 @@ func TestKernelProtectedEntryDroppedWithRoot(t *testing.T) {
 // helper is a copy of the test binary in a file of its own, so the file
 // identity is the test's to set.
 func TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(self)
+	data, err := os.ReadFile(testBinary(t))
 	if err != nil {
 		t.Fatal(err)
 	}

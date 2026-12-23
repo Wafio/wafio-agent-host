@@ -99,6 +99,17 @@ func imageTestDir(t *testing.T) string {
 	return dir
 }
 
+// testBinary is the file of this test binary. os.Args[0] can be relative to a
+// working directory that a test has left.
+func testBinary(t *testing.T) string {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // writeFile writes a file with exactly this mode, whatever the umask.
 func writeFile(t *testing.T, path, content string, mode os.FileMode) string {
 	t.Helper()
@@ -475,6 +486,30 @@ func sleepBinary(t *testing.T) string {
 	return ""
 }
 
+// startChild runs the copy of sleep at path until the test ends. Start can return
+// while /proc/<pid>/exe still names the old program: it waits for the descriptors
+// to close, which the kernel can do before it changes the program.
+func startChild(t *testing.T, path string) *exec.Cmd {
+	t.Helper()
+	child := exec.Command(path, "30")
+	child.Env = []string{"PATH=" + os.Getenv("PATH")} // no loader variable of the test environment
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, func() bool {
+		now, err := os.Stat(filepath.Join("/proc", strconv.Itoa(child.Process.Pid), "exe"))
+		return err == nil && os.SameFile(now, want)
+	}) {
+		t.Fatalf("%s does not run", path)
+	}
+	return child
+}
+
 // startTicksOfPID reads the start time of a live process.
 func startTicksOfPID(t *testing.T, pid int) uint64 {
 	t.Helper()
@@ -555,17 +590,13 @@ func TestKernelImagesMergesSources(t *testing.T) {
 
 	// Two children with an image of their own: copies of sleep that the test user
 	// owns (a test binary is built group-writable under some umasks).
-	startChild := func(name string) (pid int, ticks uint64) {
+	start := func(name string) (pid int, ticks uint64) {
 		t.Helper()
-		child := exec.Command(writeFile(t, filepath.Join(dir, name), sleepBinary(t), 0o755), "30")
-		if err := child.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+		child := startChild(t, writeFile(t, filepath.Join(dir, name), sleepBinary(t), 0o755))
 		return child.Process.Pid, startTicksOfPID(t, child.Process.Pid)
 	}
-	childPID, ticks := startChild("child")
-	otherPID, otherTicks := startChild("other-child")
+	childPID, ticks := start("child")
+	otherPID, otherTicks := start("other-child")
 	childProc := func(name string, pid int) { // procRoot/<name> is the process pid
 		t.Helper()
 		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, name)); err != nil {
@@ -648,11 +679,7 @@ func TestKernelImagesMergesSources(t *testing.T) {
 func TestKernelImagesChecksProcessStartTime(t *testing.T) {
 	asTrustedOwner(t)
 	dir := imageTestDir(t)
-	child := exec.Command(writeFile(t, filepath.Join(dir, "child"), sleepBinary(t), 0o755), "30")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	child := startChild(t, writeFile(t, filepath.Join(dir, "child"), sleepBinary(t), 0o755))
 	ticks := startTicksOfPID(t, child.Process.Pid)
 
 	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{filepath.Join(dir, "no-such-file")}, ReplaceDefaults: true})
@@ -716,12 +743,7 @@ func TestKernelImagesIgnoresAProcessThatExecutedSinceTheScan(t *testing.T) {
 	dir := imageTestDir(t)
 	start := func(name string) *exec.Cmd {
 		t.Helper()
-		child := exec.Command(writeFile(t, filepath.Join(dir, name), sleepBinary(t), 0o755), "30")
-		if err := child.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
-		return child
+		return startChild(t, writeFile(t, filepath.Join(dir, name), sleepBinary(t), 0o755))
 	}
 	scanned, executed := start("scanned"), start("executed")
 	ticks := startTicksOfPID(t, scanned.Process.Pid)
