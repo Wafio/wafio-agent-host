@@ -129,7 +129,10 @@ fn bring_up(
         Ok(events) => background
             .read_events(events, Arc::clone(store))
             .map_err(StartError::Reader)?,
-        Err(error) => tracing::warn!("no firewall events: {error}"),
+        Err(error) => {
+            tracing::warn!("no firewall events: {error}");
+            store.end(error);
+        }
     }
     Ok((maps, background))
 }
@@ -426,6 +429,7 @@ impl Firewall {
             features: inner.features,
             counters: inner.events.counters(),
             queue_depth: inner.events.pending(),
+            events_ended: inner.events.ended(),
         };
         let mut dataplane = lock(&inner.dataplane);
         let usage = lock(&inner.usage);
@@ -440,6 +444,18 @@ impl Firewall {
         let mut reading = metrics::read(&lock(&self.inner.dataplane).maps)?;
         reading.timestamp = Now::read().wall;
         Ok(reading)
+    }
+
+    /// The last reading of the job, `None` before the first. It never looks at the maps, so it does not wait for a
+    /// change that is under way.
+    pub fn last_metrics(&self) -> Option<FirewallMetrics> {
+        lock(&self.inner.readings).latest()
+    }
+
+    /// One tick of the metrics job, for tests that run none.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn poll_counters(&self) {
+        self.read_counters(1);
     }
 
     /// At most `limit` open flows (0 is 100).

@@ -8,7 +8,8 @@ use wafio_host_bpf::{
 use wafio_host_model::firewall::IpEntry;
 
 use super::*;
-use crate::ranges::tests::database;
+use crate::{background::report_end, ranges::tests::database};
+use wafio_host_bpf::ReadError;
 
 fn settings() -> Settings {
     Settings {
@@ -44,6 +45,31 @@ fn block(address: &str) -> ListChange {
 fn blocked(firewall: &Firewall) -> Vec<String> {
     let entries = firewall.blocklist(0).unwrap();
     entries.into_iter().map(|entry| entry.ip).collect()
+}
+
+#[test]
+fn a_reader_that_ended_shows_in_the_status() {
+    let firewall = firewall();
+    let before = firewall.status().coverage_warnings;
+    report_end(Ok(()), &firewall.inner.events);
+    assert_eq!(firewall.status().coverage_warnings, before);
+
+    let failed = ReadError::Poll(std::io::Error::other("boom"));
+    report_end(Err(failed), &firewall.inner.events);
+    assert_eq!(
+        firewall.status().coverage_warnings.last().unwrap(),
+        "no firewall events until the agent is restarted: poll: boom"
+    );
+}
+
+#[test]
+fn the_last_reading_never_looks_at_the_maps() {
+    let firewall = firewall();
+    assert!(firewall.last_metrics().is_none());
+    firewall.poll_counters();
+    // With the dataplane held, as during a long apply.
+    let _held = lock(&firewall.inner.dataplane);
+    assert_eq!(firewall.last_metrics().unwrap().rx_packets, 0);
 }
 
 #[test]

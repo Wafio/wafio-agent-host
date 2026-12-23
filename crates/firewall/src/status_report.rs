@@ -41,6 +41,8 @@ pub(crate) struct Surroundings<'a> {
     pub features: FeatureSet,
     pub counters: Counters,
     pub queue_depth: usize,
+    /// Why no event arrives any more.
+    pub events_ended: Option<String>,
 }
 
 pub(crate) fn report(
@@ -85,6 +87,7 @@ pub(crate) fn report(
         .attached
         .map_or(&[][..], |attached| &attached.unfiltered);
     status.coverage_warnings = coverage_warnings(&status, lists_missing, unfiltered);
+    status.coverage_warnings.extend(around.events_ended.clone());
     if !running {
         return status;
     }

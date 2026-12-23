@@ -3,6 +3,7 @@
 use std::{
     borrow::Cow,
     collections::VecDeque,
+    fmt::Display,
     net::{IpAddr, Ipv6Addr},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -40,6 +41,8 @@ struct Held {
     counters: Counters,
     unlogged_lost: u64,
     lost_logged_at: Option<Instant>,
+    /// Why no record arrives any more.
+    ended: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,6 +140,7 @@ impl EventStore {
             counters: Counters::default(),
             unlogged_lost: 0,
             lost_logged_at: None,
+            ended: None,
         }))
     }
 
@@ -196,6 +200,16 @@ impl EventStore {
 
     pub fn counters(&self) -> Counters {
         self.held().counters
+    }
+
+    /// No record arrives any more, for this reason; the status says so.
+    pub fn end(&self, reason: impl Display) {
+        let text = format!("no firewall events until the agent is restarted: {reason}");
+        self.held().ended = Some(text);
+    }
+
+    pub fn ended(&self) -> Option<String> {
+        self.held().ended.clone()
     }
 }
 

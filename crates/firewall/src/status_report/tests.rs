@@ -48,6 +48,7 @@ fn around<'a>(
             dropped: 3,
         },
         queue_depth: 4,
+        events_ended: None,
     }
 }
 

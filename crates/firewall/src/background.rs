@@ -10,7 +10,7 @@ use std::{
 
 use tokio::{runtime::Handle, time::MissedTickBehavior};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use wafio_host_bpf::{PerfReader, Stop};
+use wafio_host_bpf::{PerfReader, ReadError, Stop};
 
 use crate::{StopError, clock::Now, events::EventStore};
 
@@ -57,9 +57,7 @@ impl Background {
                 store.record(bytes, Now::read());
             };
             let mut lost = |samples| store.lost(samples);
-            if let Err(error) = events.run(&stop, &linger, &mut record, &mut lost) {
-                tracing::warn!("perf reader: {error}");
-            }
+            report_end(events.run(&stop, &linger, &mut record, &mut lost), &store);
         };
         let thread = thread::Builder::new().name("fw-events".to_owned());
         self.reader = Some(thread.spawn(reader)?);
@@ -96,6 +94,14 @@ impl Background {
         self.jobs.close();
         Handle::current().block_on(self.jobs.wait());
         reader.map_err(|_| StopError::Reader)
+    }
+}
+
+/// The firewall filters on without its reader, so the status has to say that no event will come.
+pub(crate) fn report_end(ended: Result<(), ReadError>, store: &EventStore) {
+    if let Err(error) = ended {
+        tracing::warn!("perf reader: {error}");
+        store.end(error);
     }
 }
 
