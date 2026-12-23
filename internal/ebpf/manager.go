@@ -47,6 +47,7 @@ const (
 	mapEgressSubnetV4   = "wafio_egress_subnet_v4"
 	mapEgressSubnetV6   = "wafio_egress_subnet_v6"
 	mapCPEndpoints      = "wafio_cp_endpoints"
+	mapAgentUIDs        = "wafio_agent_uids"
 	mapDHCPPending      = "wafio_dhcp_pending"
 	mapDHCPServers      = "wafio_dhcp_servers"
 )
@@ -103,6 +104,7 @@ type Manager struct {
 	egressSubnetV4Map  *ebpf.Map
 	egressSubnetV6Map  *ebpf.Map
 	cpEndpointsMap     *ebpf.Map // nil on objects without the exemptions
+	agentUIDsMap       *ebpf.Map // nil on objects that let every process reach the control plane
 	stateFullMap       *ebpf.Map // refused inserts of the per-source state maps; nil on older objects
 
 	// lockoutExemptions: both objects carry the reply and control-plane
@@ -171,6 +173,12 @@ type Manager struct {
 	// jailSweptAt is when a full jail was last swept (Unix ns, claimJailSweep).
 	jailFull    atomic.Uint64
 	jailSweptAt atomic.Int64
+
+	// agentUIDs are the users last seen in the WAF agent's service, and
+	// agentUIDsLost says that they could not be read since. Start and the poller
+	// use both, never at once.
+	agentUIDs     []uint32
+	agentUIDsLost bool
 
 	// background goroutines
 	cancel context.CancelFunc
@@ -254,6 +262,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.cleanup()
 		return fmt.Errorf("load TC: %w", objectError{err})
 	}
+
+	// Before the attach: a pinned policy may be for the agents only.
+	m.refreshAgentUIDs("/proc")
 
 	if err := m.attachXDP(); err != nil {
 		m.cleanup()
@@ -508,6 +519,7 @@ func (m *Manager) loadTC() error {
 	m.anomalyConfigMap = coll.Maps[mapAnomalyConfig]
 	m.egressSubnetV4Map = coll.Maps[mapEgressSubnetV4]
 	m.egressSubnetV6Map = coll.Maps[mapEgressSubnetV6]
+	m.agentUIDsMap = coll.Maps[mapAgentUIDs]
 	m.lockoutExemptions = m.cpEndpointsMap != nil && replacements[mapCPEndpoints] != nil
 
 	return nil
@@ -736,6 +748,7 @@ func (m *Manager) cleanup() {
 	m.egressSubnetV4Map = nil
 	m.egressSubnetV6Map = nil
 	m.cpEndpointsMap = nil
+	m.agentUIDsMap = nil
 	m.stateFullMap = nil
 	m.lockoutExemptions = false
 	m.cpPort = 0

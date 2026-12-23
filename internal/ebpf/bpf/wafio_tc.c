@@ -34,6 +34,14 @@ struct {
     __type(value, __u32);
 } wafio_other_proto SEC(".maps");
 
+/* The users of the agents, for CP_EGRESS_AGENTS. Root needs no entry. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 16);
+    __type(key, __u32);
+    __type(value, __u32);
+} wafio_agent_uids SEC(".maps");
+
 /* Global configuration: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -519,6 +527,18 @@ tc_control_plane(struct ip_key *dst, __be16 dport, __u8 proto) {
     k.port = dport;
     k.proto = proto;
     return bpf_map_lookup_elem(&wafio_cp_endpoints, &k) != NULL;
+}
+
+/* tc_cp_opener: the sender may open a connection to the control plane. A
+ * forwarded packet has no socket here, so its process cannot be told. */
+static __always_inline int
+tc_cp_opener(struct __sk_buff *skb) {
+    __u32 key = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &key);
+    if (!pcfg || ((pcfg->other_proto >> 16) & 0xff) != CP_EGRESS_AGENTS || !skb->sk)
+        return 1;
+    key = bpf_get_socket_uid(skb);
+    return key == 0 || bpf_map_lookup_elem(&wafio_agent_uids, &key) != NULL;
 }
 
 #define INBOUND_ABSENT  0 /* no entry in either direction */
@@ -1301,7 +1321,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
         return verdict;
     }
     /* ── 2. Exemptions ────────────────────────────────────────────────── */
-    /* cp_peer: the agent's control plane, never cut by egress policy.
+    /* cp_peer: the agent's control plane, never cut by egress policy but for
+     * the SYN of a process that tc_cp_opener refuses.
      * host_flow: a flow this host opened (CONN_OUTBOUND); egress policy
      * applies to it in full, even when XDP holds an entry for its replies.
      * inbound: the reply side of an inbound connection XDP accepted (SSH
@@ -1310,7 +1331,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
      * counts only once verified (tc_verify_inbound, one check per entry; a
      * bare reset, tc_bare_rst, passes without it). Specific egress IP/subnet
      * blocks still apply to every exemption except cp_peer. */
-    int cp_peer = tc_control_plane(&ck.dst, dport, headers.proto);
+    int cp_peer = tc_control_plane(&ck.dst, dport, headers.proto) &&
+                  ((tcp_flags & 0x12) != 0x02 || tc_cp_opener(skb));
     int track = (cfg->enable_conntrack || cp_peer) && sport != 0 && dport != 0;
     struct conn_val *cv = NULL;
     int host_flow = 0;

@@ -28,6 +28,9 @@ func (m *Manager) metricsPollerLoop(ctx context.Context) {
 			if ticks++; ticks%mapSampleEveryTicks == 0 {
 				m.sampleMaps(time.Now())
 			}
+			if ticks%agentUIDsEveryTicks == 0 {
+				m.refreshAgentUIDs("/proc")
+			}
 			snap, err := m.readRawMetrics()
 			if err != nil {
 				continue

@@ -417,8 +417,13 @@ struct port_policy_config {
     __u32 enabled;           /* master enable for port policies */
     __u32 default_ingress;   /* 0=allow-all, 1=deny-all (allowlist mode) */
     __u32 default_egress;    /* 0=allow-all, 1=deny-all (allowlist mode) */
-    __u32 other_proto;       /* OTHER_PROTO_*: bits 0-7 ingress, 8-15 egress */
+    __u32 other_proto;       /* OTHER_PROTO_*: bits 0-7 ingress, 8-15 egress;
+                              * CP_EGRESS_AGENTS in bits 16-23 */
 };
+
+/* Only root and the users in wafio_agent_uids open connections to the control
+ * plane past the egress policy. Any other value lets every process. */
+#define CP_EGRESS_AGENTS      1
 
 /* What a default deny does with a protocol other than TCP and UDP that no
  * rule names. A protocol rule is a port rule with port 0 and the protocol

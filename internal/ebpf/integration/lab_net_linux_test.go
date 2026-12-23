@@ -314,6 +314,12 @@ func (p *labPeer) run(t *testing.T) {
 			go p.tail(f[1])
 		case "dial":
 			p.say("dial %s", dialResult(f[1]))
+		case "dialas":
+			c, result := dialAs(atoi(f[1]), f[2])
+			if c != nil {
+				_ = c.Close()
+			}
+			p.say("dialas %s", result)
 		case "halfclose":
 			p.say("halfclose %s", halfClose(f[1]))
 		case "hold":

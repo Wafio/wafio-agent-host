@@ -196,6 +196,12 @@ addresses as a container runtime does and Deny All in both directions:
   container sends all the while, over IPv4 and IPv6, with refused ones under egress
   allow.
 
+`TestVMScenarioControlPlaneForAgents` (`firewall_agents_linux_test.go`) limits the
+control plane to the agents under egress Deny All. Root and the user of a service it
+starts in the cgroup of `wafio-waf-agent.service` connect, also right after a restart
+of the service, and another user needs a rule. A routed container connects as any user,
+one on the bridge of the interface as root only.
+
 ### Running them in QEMU
 
 `scripts/kernel-lab/run.sh` does this for the connection and restart scenarios
