@@ -155,9 +155,9 @@ func EnableEBPFGRPCStream(serverAddr, serverName, certPath, keyPath, caPath, age
 }
 
 // StartEBPFGRPCStreamIfConfigured launches the reconnect loop if
-// EnableEBPFGRPCStream was called. Returns immediately; the stream lives in
-// a background goroutine that reconnects with exponential backoff on
-// disconnect.
+// EnableEBPFGRPCStream was called. Returns with the saved policy and the
+// forwarded connections back; the stream lives in a background goroutine that
+// reconnects with exponential backoff on disconnect.
 func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
 	ebpfGRPCMu.Lock()
 	cfg := ebpfGRPCCfg
