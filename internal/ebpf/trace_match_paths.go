@@ -1,17 +1,18 @@
 package ebpf
 
 import (
-	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Matches that are not certain enough to kill on. match_filename reads
-// Filename as the agent cleaned or resolved it, and these are tried besides:
-// a rename destination, a procfs alias, a path whose directory is not known,
-// and a path or address the kernel could not read. A policy that matches only
-// here records an alert; a Kill policy does not kill on it.
+// Filename as the event carries it, and these are tried besides: a rename
+// destination, a procfs alias, a relative exec path joined to its directory, a
+// path whose directory is not known or that steps back with "..", and a path or
+// address the kernel could not read. A policy that matches only here records an
+// alert; a Kill policy does not kill on it.
 
 // matchUncertain reports whether p may match evt in one of those ways.
 func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent) bool {
@@ -20,20 +21,64 @@ func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent) boo
 
 // matchOtherPath tries the other paths a file or exec event may name.
 func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent) bool {
-	if !isFileEventType(evt.EventType) && !isExecEventType(evt.EventType) {
+	exec := isExecEventType(evt.EventType)
+	if !exec && !isFileEventType(evt.EventType) {
 		return false
 	}
+	// Only an open changes more than its path: its severity follows the path.
+	if p.MatchFilename == "" && evt.EventType != TraceOpen {
+		return false
+	}
+	// Description holds the paths as the process wrote them, and after an exec
+	// path its arguments. A ".." in a path may step back over a symlink, so
+	// the cleaned path may name another file than the kernel acted on.
+	written := evt.Description
+	if exec && evt.Args != "" {
+		written, _, _ = strings.Cut(written, " "+evt.Args)
+	}
+	climbed := strings.Contains(written, "/../")
+	relativeExec := exec && evt.Filename != "" && !filepath.IsAbs(evt.Filename)
 	// Most events name one certain path: nothing to build for them.
-	if evt.EventType != TraceRename && !evt.PathUnresolved && !strings.HasPrefix(evt.Filename, "/proc/") {
+	if evt.EventType != TraceRename && !evt.PathUnresolved && !climbed && !relativeExec && !strings.HasPrefix(evt.Filename, "/proc/") {
 		return false
 	}
-	for _, other := range otherPaths(&evt, matchTerms(p.MatchFilename)) {
+	matches := func(other string) bool {
+		if other == "" {
+			return false
+		}
 		e := evt
 		e.Filename = other
 		if e.EventType == TraceOpen {
 			e.Severity = max(e.Severity, sensitiveOpenSeverity(other, e.Flags))
 		}
-		if pe.matchPolicy(p, e) {
+		return pe.matchPolicy(p, e)
+	}
+	if relativeExec && evt.Cwd != "" && matches(filepath.Join(evt.Cwd, evt.Filename)) {
+		return true
+	}
+	names := [2]string{evt.Filename}
+	if evt.EventType == TraceRename {
+		if names[1] = evt.Args; matches(evt.Args) {
+			return true
+		}
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		alias, tail := procAlias(name, evt.PID)
+		if matches(alias) {
+			return true
+		}
+		if tail == "" && (evt.PathUnresolved || climbed && filepath.IsAbs(name) || relativeExec && evt.Cwd == "") {
+			tail = uncertainTail(name)
+		}
+		if tail == "" {
+			continue
+		}
+		// Most names are in no term: do not split the terms for those.
+		tail = strings.ToLower(tail)
+		if strings.Contains(strings.ToLower(p.MatchFilename), tail) && slices.ContainsFunc(underSomeDir(tail, matchTerms(p.MatchFilename)), matches) {
 			return true
 		}
 	}
@@ -70,29 +115,6 @@ func (pe *PolicyEngine) matchUnread(p *EnforcementPolicy, evt TraceEvent) bool {
 
 func isExecEventType(t uint32) bool { return t == TraceExecve || t == TraceExecveat }
 
-// otherPaths lists the paths besides evt.Filename that the event may name.
-// terms are the lower-cased match_filename terms of the policy asking.
-func otherPaths(evt *TraceEvent, terms []string) []string {
-	names := []string{evt.Filename}
-	var out []string
-	if evt.EventType == TraceRename && evt.Args != "" {
-		names, out = append(names, evt.Args), append(out, evt.Args)
-	}
-	for _, name := range names {
-		alias, tail := procAlias(name, evt.PID)
-		if alias != "" {
-			out = append(out, alias)
-		}
-		if tail == "" && evt.PathUnresolved {
-			tail = uncertainTail(name)
-		}
-		if tail != "" {
-			out = append(out, underSomeDir(strings.ToLower(tail), terms)...)
-		}
-	}
-	return out
-}
-
 // procAlias reads a path through the process's own procfs links: whole is the
 // same file named without them (through root), tail the part below a directory
 // only the process knows (its cwd or one of its descriptors).
@@ -102,7 +124,8 @@ func procAlias(name string, pid uint32) (whole, tail string) {
 		return "", ""
 	}
 	who, rest, _ := strings.Cut(rest, "/")
-	if who != "self" && who != "thread-self" && who != strconv.FormatUint(uint64(pid), 10) {
+	var own [10]byte // on the stack: this runs for every /proc path
+	if who != "self" && who != "thread-self" && who != string(strconv.AppendUint(own[:0], uint64(pid), 10)) {
 		return "", ""
 	}
 	link, rest, _ := strings.Cut(rest, "/")
@@ -154,34 +177,4 @@ func underSomeDir(tail string, terms []string) []string {
 		}
 	}
 	return out
-}
-
-// dotDotThroughLink reports whether a ".." in the absolute path p steps back
-// from a component that is a symlink, or that cannot be looked at: cleaning p
-// as text may then name another file than the kernel opened.
-func dotDotThroughLink(pid uint32, p string) bool {
-	if !strings.Contains(p, "..") {
-		return false
-	}
-	root := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/root"
-	if _, err := os.Stat(root); err != nil {
-		root = "/" // the process is gone: its root was most likely the host's
-	}
-	cur := "/"
-	for _, c := range strings.Split(p, "/") {
-		switch c {
-		case "", ".":
-		case "..":
-			if cur == "/" {
-				continue
-			}
-			if fi, err := os.Lstat(root + cur); err != nil || fi.Mode()&os.ModeSymlink != 0 {
-				return true
-			}
-			cur = filepath.Dir(cur)
-		default:
-			cur = filepath.Join(cur, c)
-		}
-	}
-	return false
 }

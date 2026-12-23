@@ -29,7 +29,7 @@ import (
 //                outcomes, which ingest always stores.
 //
 // Within significant, two groups drop after the rest: urgent events (HIGH, or
-// with an enforced action), and last of all kills, kill outcomes and CRITICAL.
+// with an enforced action), and last of all kills and kill outcomes.
 //
 // A full queue drops the oldest event of the most droppable group it holds,
 // or the new event when that is more droppable than everything queued. So a
@@ -61,13 +61,13 @@ const tracePushShrinkAbove = 1024
 // The queue keeps one ring per class, and two more that split the urgent
 // events off the significant class.
 const (
-	pushRingUrgent   = int(traceClassCount) + iota // HIGH, or an enforced action
-	pushRingCritical                               // kills, kill outcomes, CRITICAL
+	pushRingUrgent = int(traceClassCount) + iota // HIGH, or an enforced action
+	pushRingKill                                 // kills and kill outcomes
 	pushRingCount
 )
 
 // pushDropOrder lists the rings from the first dropped to the last.
-var pushDropOrder = [pushRingCount]int{int(TraceClassNoise), int(TraceClassWatched), int(TraceClassSignificant), pushRingUrgent, pushRingCritical}
+var pushDropOrder = [pushRingCount]int{int(TraceClassNoise), int(TraceClassWatched), int(TraceClassSignificant), pushRingUrgent, pushRingKill}
 
 // pushRing is the ring of an event of class. An urgent event is never noise or
 // watched, so only the significant class splits.
@@ -75,8 +75,8 @@ func pushRing(class TraceClass, evt *TraceEvent) int {
 	switch {
 	case class != TraceClassSignificant || !traceEventUrgent(evt):
 		return int(class)
-	case evt.Action == ActionKill || evt.OutcomeUpdate || evt.Severity >= SevCritical:
-		return pushRingCritical
+	case evt.Action == ActionKill || evt.OutcomeUpdate:
+		return pushRingKill
 	}
 	return pushRingUrgent
 }
@@ -281,7 +281,7 @@ func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 func (q *tracePushQueue) hasUrgent() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.rings[pushRingUrgent].n > 0 || q.rings[pushRingCritical].n > 0
+	return q.rings[pushRingUrgent].n > 0 || q.rings[pushRingKill].n > 0
 }
 
 // len returns the current queue depth, without taking the queue's lock.

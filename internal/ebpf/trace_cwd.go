@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -19,6 +17,11 @@ var procCWDFn = func(pid uint32) (string, error) {
 // directory of a dirfd). Replaced in tests.
 var procFDFn = func(pid, fd uint32) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+}
+
+// procExeFn reads the image a PID runs. Replaced in tests.
+var procExeFn = func(pid uint32) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 }
 
 // atFDCWDDetail is AT_FDCWD (-100) as the trace hooks store a dirfd: the
@@ -59,16 +62,17 @@ func renameDirfds(r *RawTraceEvent) (oldDirfd, newDirfd uint32, known bool) {
 
 // normalizeEventPaths makes the path fields of an event match what the
 // kernel acted on, before policy matching, rule evaluation and persistence:
-// absolute paths are cleaned lexically, relative paths are resolved
-// against the process CWD (AT_FDCWD) or the dirfd's directory (an exec path
-// only when the result is certain), and the
-// kernel's exact-path severity for openat is re-derived on the result. The
-// raw path stays in Description.
+// absolute paths are cleaned lexically, relative paths of file events are
+// resolved against the process CWD (AT_FDCWD) or the dirfd's directory, and
+// the kernel's exact-path severity for openat is re-derived on the result. The
+// raw path stays in Description. It runs in the ring reader, so it reads only
+// /proc links: the kernel answers those without waiting for the process or for
+// a file system.
 func normalizeEventPaths(r *RawTraceEvent, te *TraceEvent) {
 	cleanAbsolutePaths(r.EventType, te)
 	raw := te.Filename
 	resolveRelativeFileEvent(r, te)
-	resolveRelativeExec(r, te)
+	noteExecDirectory(r, te)
 	if r.EventType == TraceOpen {
 		sev := sensitiveOpenSeverity(te.Filename, te.Flags)
 		if raw != "" && !filepath.IsAbs(raw) {
@@ -111,9 +115,6 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 	clean := func(p string) string {
 		if !filepath.IsAbs(p) {
 			return p
-		}
-		if isFileEventType(eventType) && dotDotThroughLink(te.PID, p) {
-			te.PathUnresolved = true
 		}
 		return filepath.Clean(p)
 	}
@@ -186,11 +187,11 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	te.Cwd = cwd
 }
 
-// resolveRelativeExec names a relative exec path in full when that is certain:
-// the file there is the image the process runs, or the script its interpreter
-// was given. The directory is read after the fact, so anything else keeps the
-// path as the process wrote it, flagged PathUnresolved.
-func resolveRelativeExec(r *RawTraceEvent, te *TraceEvent) {
+// noteExecDirectory records, for a relative exec path, the directory in which
+// the file is the image the process runs. Filename stays as the process wrote
+// it: the directory is read after the fact, so a policy that matches only the
+// joined path records an alert (matchOtherPath). A script stays as written.
+func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
 	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
 		return
 	}
@@ -201,32 +202,12 @@ func resolveRelativeExec(r *RawTraceEvent, te *TraceEvent) {
 	} else if cwd, err := procCWDFn(r.PID); err == nil {
 		dir, ok = cwd, true
 	}
-	full := filepath.Join(dir, te.Filename)
-	if !ok || !ranFile(r.PID, full, te.Filename) {
-		te.PathUnresolved = true
+	if !ok {
 		return
 	}
-	te.Filename, te.Cwd = full, dir
-}
-
-// ranFile reports whether the process runs the file at full: as its image, or
-// as the script, passed as arg, that its interpreter reads.
-func ranFile(pid uint32, full, arg string) bool {
-	proc := "/proc/" + strconv.FormatUint(uint64(pid), 10)
-	file, err := os.Stat(proc + "/root" + full)
-	if err != nil || !file.Mode().IsRegular() {
-		return false
+	if image, err := procExeFn(r.PID); err == nil && image == filepath.Join(dir, te.Filename) {
+		te.Cwd = dir
 	}
-	if image, err := os.Stat(proc + "/exe"); err == nil && os.SameFile(image, file) {
-		return true
-	}
-	line, err := os.ReadFile(proc + "/cmdline")
-	if err != nil {
-		return false
-	}
-	// A script's path is the second argument, or the third after an option.
-	args := strings.Split(string(line), "\x00")
-	return len(args) > 1 && slices.Contains(args[1:min(len(args), 3)], arg)
 }
 
 // dirfdPath is the directory a dirfd names, read from /proc when the event is

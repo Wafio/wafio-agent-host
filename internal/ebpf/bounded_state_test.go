@@ -70,14 +70,43 @@ func TestFullEnforcementLogKeepsKills(t *testing.T) {
 func TestTracePushQueueKeepsKillsUnderUrgentFlood(t *testing.T) {
 	q := newTracePushQueue(4)
 	q.push(TraceEvent{TID: 1, Category: "process", Action: ActionKill})
-	q.push(TraceEvent{TID: 2, Category: "process", Severity: SevCritical})
-	q.push(TraceEvent{TID: 3, Category: "process", OutcomeUpdate: true})
+	q.push(TraceEvent{TID: 2, Category: "process", OutcomeUpdate: true})
+	// setuid to 0 is CRITICAL, and any user can ask for it.
 	for i := range uint32(20) {
-		q.push(TraceEvent{TID: 100 + i, Category: "process", Severity: SevHigh})
+		q.push(TraceEvent{TID: 100 + i, Category: "security", Severity: SevCritical})
 		q.push(TraceEvent{TID: 200 + i, Category: "process"})
 	}
-	if got := tids(q.drain(0)); !equalTIDs(got, 1, 2, 3, 119) {
-		t.Fatalf("drained %v, want the kill, the critical, the outcome and the newest HIGH", got)
+	if got := tids(q.drain(0)); !equalTIDs(got, 1, 2, 118, 119) {
+		t.Fatalf("drained %v, want the kill, the outcome and the newest two CRITICAL", got)
+	}
+}
+
+// After a clear, what is new is shown even when the log is full of kills that
+// were cleared and not yet sent.
+func TestFullEnforcementLogGivesUpClearedEntriesFirst(t *testing.T) {
+	pe := NewPolicyEngine()
+	pe.maxLogEntries = 3
+	add := func(tid, severity uint32, action string) {
+		pe.appendLogLocked(EnforcementLogEntry{Action: action, Event: TraceEvent{TID: tid, Severity: severity}})
+	}
+	for i := range uint32(3) {
+		add(i, SevInfo, "kill")
+	}
+	pe.ClearEnforcementLog()
+	add(10, SevHigh, "alert")
+	add(11, SevInfo, "alert")
+	if got := pe.GetEnforcementLog(0); len(got) != 2 {
+		t.Fatalf("%d entries shown after the clear, want 2", len(got))
+	}
+	// A CRITICAL event does not push out a kill.
+	add(12, SevInfo, "kill")
+	add(13, SevInfo, "kill")
+	add(14, SevInfo, "kill")
+	add(15, SevCritical, "alert")
+	for _, e := range pe.GetEnforcementLog(0) {
+		if e.Action != "kill" {
+			t.Fatalf("a full log of kills took %d", e.Event.TID)
+		}
 	}
 }
 

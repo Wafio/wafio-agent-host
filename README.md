@@ -210,14 +210,18 @@ only one of the following, the agent records an alert and does not kill:
 
 - the new name of a rename;
 - a path whose directory is not known: a relative path of a process that has
-  exited, a chown by relative name, a `..` that steps back over a symlink, or a
-  path below `/proc/self/cwd` or `/proc/self/fd`;
+  exited, a chown by relative name, or a path below `/proc/self/cwd` or
+  `/proc/self/fd`;
+- the file name of a path written with `..`, which may step back over a symlink
+  (the path cleaned as text is matched as any other);
 - a path below `/proc/self/root`, read without that prefix;
+- a relative exec path joined to the directory of the process, when the file
+  there is the program that runs;
 - a path or address the kernel could not read from the process.
 
-An Alert policy treats these as matches. A relative exec path is matched by its
-full path when the file there is the program or script that runs; otherwise it
-stays as the process wrote it.
+An Alert policy treats these as matches. A relative exec path stays as the
+process wrote it in the event, and it is what a Kill policy and a correlation
+chain see. A script started by a relative path is not joined to a directory.
 
 ### Correlation chains that kill
 
@@ -298,6 +302,13 @@ file is one that only root can write and sits on the filesystem of the directory
 its path names; for a path that is not bound to a unit the process must also be
 in the host mount namespace. `systemd-executor` is the helper
 systemd 255 and later run between PID 1 and each service.
+
+The checks of a process whose executable names a protected binary read its
+files, which can wait on the process or on a file system. They do not hold up the
+event reader: when they take longer than 50 ms, the event says the kill is
+`requested` and the outcome follows in the enforcement log. While two checks of
+one process, or 64 in all, are waiting, a further kill of theirs is not sent and
+is logged as failed.
 
 A protected process also gets `exe_verified` on its own trace events, so the
 control plane can tell the WAF agent reading its TLS key, or the nginx master
@@ -478,7 +489,7 @@ Trace events the agent sends wait in a send queue of 32,768 events. When the
 control plane takes events more slowly than the host produces them, a full queue
 drops the oldest event of the most droppable class first: noise, then watched,
 then significant. Within significant, HIGH and alerted events go after the
-others, and kills, kill outcomes and CRITICAL events last. The trace status
+others, and kills and kill outcomes last. The trace status
 counts the drops by class (`queue_dropped_*`).
 
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
@@ -555,8 +566,9 @@ slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
 
 The enforcement log is bounded too: when it is full it gives up its oldest least
-severe entry, so kills and critical events stay longest. Clearing it through the
-local API empties what the API shows; entries not yet sent are still sent.
+severe entry, so kills stay longest, then HIGH and CRITICAL events. Clearing it
+through the local API empties what the API shows. Entries not yet sent are still
+sent, unless the log fills up: it gives up cleared entries first.
 
 ### Memory use and map sizes
 

@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/netip"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,7 +346,9 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 				pAction, held = ActionAlert, true
 			}
 		}
-		if pri := ActionPriority(pAction); pri > bestPri || (pri == bestPri && bestPolicyID != 0 && p.ID < bestPolicyID) {
+		// On a tie, the match that was not held back wins, then the lower ID.
+		pri := ActionPriority(pAction)
+		if pri > bestPri || pri == bestPri && bestPolicyID != 0 && (bestHeld && !held || bestHeld == held && p.ID < bestPolicyID) {
 			bestAction = pAction
 			bestPolicyID = p.ID
 			bestPri = pri
@@ -392,7 +393,7 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			entry.awaitingSince = time.Now()
 		}
 		if bestHeld {
-			entry.FailureReason = "alert only, no kill: the match is on a rename target, or a path or argument that is not certain"
+			entry.FailureReason = "alert only, no kill: the match is on a rename target, a relative program path, or a path or argument that is not certain"
 		}
 
 		pe.appendLogLocked(entry)
@@ -507,15 +508,8 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 	// Supports comma-separated list of terms (OR logic): "/tmp/, /dev/shm/"
 	if p.MatchFilename != "" {
 		filenameLower := strings.ToLower(evt.Filename)
-		// A term written on the relative spelling of an exec ("./x") keeps
-		// matching the path once it is resolved.
-		if evt.Cwd != "" && isExecEventType(evt.EventType) {
-			if rel, err := filepath.Rel(evt.Cwd, evt.Filename); err == nil {
-				filenameLower += "\n./" + strings.ToLower(rel)
-			}
-		}
 		anyFilenameMatch := false
-		for _, term := range strings.Split(p.MatchFilename, ",") {
+		for term := range strings.SplitSeq(p.MatchFilename, ",") {
 			t := strings.TrimSpace(strings.ToLower(term))
 			if t == "" {
 				continue
@@ -705,11 +699,13 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 
 // appendLogLocked adds e. A full log gives up the oldest entry of its lowest
 // rank (logRank), e included, so a flood of cheap entries pushes out its own
-// kind before a kill or a critical event.
+// kind before a kill, and what was cleared goes before anything shown.
 func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
 	pe.enforcementLog = append(pe.enforcementLog, e)
 	for len(pe.enforcementLog) > pe.maxLogEntries {
 		victim, rank := 0, pe.enforcementLog[0].logRank()
+		// Cleared entries are the oldest ones: when there is one it is the
+		// first, so a rank of 0 or below ends the search.
 		for i := 1; i < len(pe.enforcementLog) && rank > 0; i++ {
 			if r := pe.enforcementLog[i].logRank(); r < rank {
 				victim, rank = i, r
@@ -727,11 +723,17 @@ func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
 	}
 }
 
-// logRank orders entries for eviction: kills and critical events last, then
-// HIGH events.
+// rankCleared is the logRank of an entry cleared from the local view.
+const rankCleared = -1
+
+// logRank orders entries for eviction: cleared ones first, kills last, and
+// HIGH and CRITICAL events before those. Any user can raise a CRITICAL event
+// (setuid to 0), so it ranks below a kill.
 func (e *EnforcementLogEntry) logRank() int {
 	switch {
-	case e.Action == "kill" || e.Event.Severity >= SevCritical:
+	case e.cleared:
+		return rankCleared
+	case e.Action == "kill":
 		return 2
 	case e.Event.Severity >= SevHigh:
 		return 1

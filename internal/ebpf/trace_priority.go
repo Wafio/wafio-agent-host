@@ -111,18 +111,19 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]s
 	return names
 }
 
-// raisedOpenNames lists what sensitiveOpenSeverity and relativeSensitiveSeverity
-// can raise to minSev or above. "etc" stands for the passwd and sudoers writes:
-// the kernel routes a listed directory only for a write, while listing the file
-// names would route every read of /etc/passwd.
+// raisedOpenNames lists the files that sensitiveOpenSeverity and
+// relativeSensitiveSeverity can raise to minSev or above and that are worth
+// routing by name. Directory names (etc, proc, sys) are left out: the kernel
+// routes every write below a listed component, and a routed open loses its
+// result. passwd and sudoers are left out too, for every read of them.
 func raisedOpenNames(minSev uint32) []string {
 	switch {
 	case minSev > SevHigh:
 		return nil
 	case minSev > SevMedium:
-		return []string{"shadow", "etc"}
+		return []string{"shadow"}
 	}
-	return []string{"shadow", "etc", "gshadow", "master.passwd", "proc", "sys"}
+	return []string{"shadow", "gshadow", "master.passwd"}
 }
 
 // finalPathComponent returns the lowercased last component of a filename

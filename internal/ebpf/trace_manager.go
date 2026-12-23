@@ -95,6 +95,8 @@ type TraceManager struct {
 	procRoot string
 	// pidfdOK: pidfd_open + pidfd_send_signal usable → immediate verified kill.
 	pidfdOK bool
+	// checks runs what the ring readers must not wait for.
+	checks boundedChecks
 
 	links         []link.Link
 	linkNames     []string
