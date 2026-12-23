@@ -119,3 +119,42 @@ func TestGuardJudgesAChangeAgainstThePolicyInForce(t *testing.T) {
 		t.Errorf("monitor only: reported %v", got)
 	}
 }
+
+// detectedFirewallState takes the SSH ports from the listeners, as Manager does.
+type detectedFirewallState struct{ fakeFirewallState }
+
+func (detectedFirewallState) HostFirewallEnv() HostFirewallEnv {
+	return HostFirewallEnv{Exemptions: true, SSHPorts: DetectSSHDPorts(), NamedSSHPorts: NamedSSHPorts()}
+}
+
+// A change is judged on where SSH listens now, not on the cached ports. A block
+// of one address asks nothing of the port and does not look again.
+func TestChangeIsJudgedOnTheListenersOfNow(t *testing.T) {
+	was := lookUpSSHPorts
+	defer func() { lookUpSSHPorts = was; ForgetSSHPorts() }()
+	listen := func(port uint16) {
+		lookUpSSHPorts = func() detectedSSHPorts { return detectedSSHPorts{guard: []uint16{port}, named: []uint16{port}} }
+	}
+	listen(22)
+	ForgetSSHPorts()
+	DetectSSHDPorts()
+	listen(2222)
+	rule := func(port uint16) PortPolicyAPI {
+		return PortPolicyAPI{Port: port, Proto: "tcp", Direction: "ingress", Action: "allow"}
+	}
+	state := detectedFirewallState{fakeFirewallState{
+		cfg:    &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, EnableConntrack: true}},
+		policy: &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"},
+		rules:  []PortPolicyAPI{rule(22), rule(2222)},
+	}}
+	if _, err := validateLocalFirewallChange(state, localFirewallChange{blockAdd: []IPEntry{{IP: "198.51.100.9"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectSSHDPorts(); !slices.Equal(got, []uint16{22}) {
+		t.Errorf("a block of one address looked again: %v", got)
+	}
+	closing := rule(2222)
+	if _, err := validateLocalFirewallChange(state, localFirewallChange{remove: &closing}); err == nil {
+		t.Error("the rule of the port sshd moved to was removed")
+	}
+}

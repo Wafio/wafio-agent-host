@@ -35,6 +35,33 @@ func TestRefusedChangeKeepsSSHAccess(t *testing.T) {
 	}
 	scoped := []AllowlistEntry{{IP: admin.IP, Ports: []PortScope{{Proto: "tcp", From: 2222}}}}
 	everyone := []BlocklistEntry{{IP: "0.0.0.0/0"}}
+	geoCfg := &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, EnableConntrack: true, EnableGeoblock: true}}
+	// SSH comes in on 2222 through a rule that ends, so no port is open for good.
+	ending := []PortPolicyAPI{temporary, allow(80)}
+	dropOn2222 := func(until time.Time) PortPolicyAPI {
+		r := drop
+		if !until.IsZero() {
+			r.ExpiresAt = until.Format(time.RFC3339)
+		}
+		return r
+	}
+	anyProto := temporary
+	anyProto.Proto = "any"
+	dropped := func(until time.Time) []PortPolicyAPI { return []PortPolicyAPI{anyProto, dropOn2222(until)} }
+	// root's sshd on 22, a user's on 2222, and a policy that opens 2222.
+	user := fakeFirewallState{cfg: geoCfg, policy: denyAll, rules: []PortPolicyAPI{allow(2222)}, allow: []AllowlistEntry{admin}, env: second}
+	userWith := func(edit func(*fakeFirewallState)) fakeFirewallState {
+		s := user
+		edit(&s)
+		return s
+	}
+	blocked := func(ip string) fakeFirewallState {
+		return fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, block: []BlocklistEntry{{IP: ip}}}
+	}
+	leaving := func(ip string) fakeFirewallState {
+		return fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, egress: []EgressBlocklistEntry{{IP: ip}}}
+	}
+	plain := fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, env: on2222}
 	for _, tc := range []struct {
 		name      string
 		was, next fakeFirewallState
@@ -81,9 +108,51 @@ func TestRefusedChangeKeepsSSHAccess(t *testing.T) {
 		{"an address is blocked",
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, env: on2222},
 			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: []PortPolicyAPI{allow(80)}, block: []BlocklistEntry{{IP: "198.51.100.9"}}}, true},
+		{"another SSH port stays open: an allowlist entry is removed",
+			user, userWith(func(s *fakeFirewallState) { s.allow = nil }), true},
+		{"another SSH port stays open: the closed one gets a drop rule",
+			user, userWith(func(s *fakeFirewallState) {
+				s.rules = []PortPolicyAPI{allow(2222), {Port: 22, Proto: "tcp", Direction: "ingress", Action: "drop"}}
+			}), true},
+		{"another SSH port stays open: geo allow mode is turned on",
+			user, userWith(func(s *fakeFirewallState) { s.geoMode, s.geo = "allow", []string{"ID"} }), true},
+		{"a half block gets its way past for the second SSH port",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, block: []BlocklistEntry{{IP: "128.0.0.0/1"}}, env: second},
+			fakeFirewallState{cfg: conntrack, policy: &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "allow"},
+				block: []BlocklistEntry{{IP: "128.0.0.0/1"}}, allow: scoped}, true},
+		{"the other SSH port is closed",
+			user, userWith(func(s *fakeFirewallState) { s.rules = []PortPolicyAPI{allow(80)} }), false},
+		{"root's open port is closed while a user's stays",
+			userWith(func(s *fakeFirewallState) { s.rules = []PortPolicyAPI{allow(22), allow(2222)} }), user, false},
+		{"all public IPv6 is blocked beside an open port",
+			user, userWith(func(s *fakeFirewallState) { s.block = []BlocklistEntry{{IP: "2000::/3"}} }), false},
+		{"all public IPv6 is blocked", plain, blocked("2000::/3"), false},
+		{"an eighth of IPv4 is blocked", plain, blocked("192.0.0.0/3"), false},
+		{"a range that holds a wide block", plain, blocked("1.0.0.0-99.255.255.255"), false},
+		{"an IPv4 /8 is blocked", plain, blocked("9.0.0.0/8"), true},
+		{"an IPv6 /16 is blocked", plain, blocked("2600::/16"), true},
+		{"a wide block that was there stays", blocked("2000::/3").with(on2222), blocked("2000::/3"), true},
+		{"replies to all public IPv6 are blocked", plain, leaving("2000::/3"), false},
+		{"everything outbound is blocked, which spares replies", plain, leaving("0.0.0.0/0"), true},
+		{"geo allow mode is turned on",
+			fakeFirewallState{cfg: geoCfg, policy: denyAll, rules: ending, env: on2222},
+			fakeFirewallState{cfg: geoCfg, policy: denyAll, rules: ending, geoMode: "allow", geo: []string{"ID"}}, false},
+		{"a country leaves geo allow mode",
+			fakeFirewallState{cfg: geoCfg, policy: denyAll, rules: ending, geoMode: "allow", geo: []string{"ID", "SG"}, env: on2222},
+			fakeFirewallState{cfg: geoCfg, policy: denyAll, rules: ending, geoMode: "allow", geo: []string{"ID"}}, false},
+		{"a lapsed drop rule is written again",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: dropped(time.Now().Add(-time.Hour)), env: on2222},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: dropped(later)}, false},
+		{"a drop rule lasts longer",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: dropped(soon), env: on2222},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: dropped(time.Time{})}, false},
+		{"a drop rule stays as it is",
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: dropped(soon), env: on2222},
+			fakeFirewallState{cfg: conntrack, policy: denyAll, rules: append(dropped(soon), allow(443))}, true},
 	} {
 		in := FirewallSafetyInput{Config: tc.next.cfg, PortPolicyConfig: tc.next.policy, PortPolicies: tc.next.rules,
-			Allowlist: tc.next.allow, Blocklist: tc.next.block, SSHPorts: tc.was.env.SSHPorts}
+			Allowlist: tc.next.allow, Blocklist: tc.next.block, EgressBlocklist: tc.next.egress, SSHPorts: tc.was.env.SSHPorts,
+			GeoMode: tc.next.geoMode, GeoAllowed: tc.next.geo, GeoAllowAcknowledged: true}
 		_, refusal := ValidateHostFirewall(in, true)
 		if refusal == nil {
 			t.Fatalf("%s: the strict check passes", tc.name)
@@ -92,14 +161,12 @@ func TestRefusedChangeKeepsSSHAccess(t *testing.T) {
 			t.Errorf("%s: %v, want accept = %v", tc.name, err, tc.accept)
 		}
 	}
-	geo := FirewallSafetyInput{Config: &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, EnableGeoblock: true}}}
-	allowMode := geo
-	allowMode.GeoMode, allowMode.GeoAllowed = "allow", []string{"ID", "SG"}
-	fewer := allowMode
-	fewer.GeoAllowed = []string{"sg"}
-	if !tightensGeoAllow(geo, allowMode) || !tightensGeoAllow(allowMode, fewer) || tightensGeoAllow(fewer, allowMode) || tightensGeoAllow(allowMode, geo) {
-		t.Error("geo allow mode: only turning it on or dropping a country tightens it")
-	}
+}
+
+// with is f on a host with env.
+func (f fakeFirewallState) with(env HostFirewallEnv) fakeFirewallState {
+	f.env = env
+	return f
 }
 
 // admits says whether a new connection from src to port passes state, as the
@@ -156,13 +223,15 @@ func admits(s fakeFirewallState, src netip.Addr, port uint16, now time.Time) boo
 	return s.policy.DefaultIngress != "deny"
 }
 
-// Generated changes: whoever had SSH keeps it after a change that was taken in
-// spite of the guard, except an address that the change itself blocks.
+// Generated changes that were taken in spite of the guard, where v2.3.0, which
+// guarded every port of a process named sshd, refused them: whoever had SSH keeps
+// it, except an address that the change itself blocks. No taken change blocks an
+// address with a new block wider than an operator's choice.
 func TestNoGeneratedChangeTakesSSHAway(t *testing.T) {
 	r := rand.New(rand.NewPCG(8, 1))
 	pick := func(n int) bool { return r.IntN(n) == 0 }
 	now := time.Now()
-	soon, later := now.Add(10*time.Minute), now.Add(time.Hour)
+	soon, later, past := now.Add(10*time.Minute), now.Add(time.Hour), now.Add(-time.Hour)
 	configs := []*FullConfigAPI{}
 	for range 4 {
 		configs = append(configs, &FullConfigAPI{Global: GlobalConfigAPI{Enabled: true, EnableConntrack: true}})
@@ -181,8 +250,8 @@ func TestNoGeneratedChangeTakesSSHAway(t *testing.T) {
 			}
 			rule := PortPolicyAPI{Port: port, Proto: []string{"tcp", "tcp", "any"}[r.IntN(3)],
 				Direction: []string{"ingress", "ingress", "both"}[r.IntN(3)], Action: []string{"allow", "allow", "allow", "drop", "log"}[r.IntN(5)]}
-			if pick(6) {
-				rule.ExpiresAt = []time.Time{soon, later}[r.IntN(2)].Format(time.RFC3339)
+			if pick(4) {
+				rule.ExpiresAt = []time.Time{soon, later, past}[r.IntN(3)].Format(time.RFC3339)
 			}
 			s.rules = append(s.rules, rule)
 		}
@@ -197,7 +266,8 @@ func TestNoGeneratedChangeTakesSSHAway(t *testing.T) {
 			s.allow = append(s.allow, e)
 		}
 		if pick(4) {
-			s.block = append(s.block, BlocklistEntry{IP: []string{"0.0.0.0/0", "::/0", "0.0.0.0/1", "128.0.0.0/1", "198.51.100.0/24"}[r.IntN(5)]})
+			s.block = append(s.block, BlocklistEntry{IP: []string{"0.0.0.0/0", "::/0", "0.0.0.0/1", "128.0.0.0/1", "198.51.100.0/24",
+				"192.0.0.0/3", "2000::/3", "2001::/16", "203.0.0.0/8"}[r.IntN(9)]})
 		}
 		return s
 	}
@@ -241,6 +311,9 @@ func TestNoGeneratedChangeTakesSSHAway(t *testing.T) {
 			continue
 		}
 		taken++
+		old := in
+		old.SSHPorts = h.named
+		_, oldRefusal := ValidateHostFirewall(old, true)
 		for _, client := range clients {
 			for _, port := range h.listens {
 				if !admits(was, client, port, now) || admits(next, client, port, now) {
@@ -248,7 +321,11 @@ func TestNoGeneratedChangeTakesSSHAway(t *testing.T) {
 				}
 				own := next
 				own.cfg, own.policy, own.rules, own.allow = was.cfg, was.policy, was.rules, was.allow
-				if admits(own, client, port, now) {
+				wide := slices.ContainsFunc(next.block, func(b BlocklistEntry) bool {
+					p := netip.MustParsePrefix(b.IP)
+					return p.Contains(client) && !slices.Contains(was.block, b) && (p.Addr().Is4() && p.Bits() < 8 || p.Addr().Is6() && p.Bits() < 16)
+				})
+				if wide || oldRefusal != nil && admits(own, client, port, now) {
 					t.Fatalf("change %d takes %s on %d away:\nwas %+v %+v rules %+v allow %+v block %+v\nnext %+v %+v rules %+v allow %+v block %+v", n, client, port,
 						was.cfg.Global, was.policy, was.rules, was.allow, was.block, next.cfg.Global, next.policy, next.rules, next.allow, next.block)
 				}

@@ -442,7 +442,9 @@ func TestLocalAPIAnswersPastTheConnectionLimit(t *testing.T) {
 	if !closed(idle[0]) || closed(idle[len(idle)-1]) || n < len(idle)-localAPIMaxConnections {
 		t.Fatalf("%d of %d idle connections closed, want the oldest ones", n, len(idle))
 	}
-	if strings.Contains(logs.String(), "error when serving") {
+	// Only this server's lines: the log is global, and an earlier test's server
+	// may still be writing to it.
+	if strings.Contains(logs.String(), `error when serving connection "`+addr+`"`) {
 		t.Fatalf("closed connections are logged:\n%.400s", logs.String())
 	}
 }

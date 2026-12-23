@@ -144,14 +144,26 @@ allows a port that an `sshd` or `dropbear` process listens on (22 when none
 does), it is restored all the same and the log says which port to allow.
 
 A change to a running firewall that fails this check is refused, with one
-exception. It is applied, and the log names the port, when the policy in force
-does not open that port either and the change certainly takes no SSH access
-away: an SSH listener was found, the policy in force is enforced and drops by
-default, every rule that lets an SSH port in and every allowlist entry stays, no
-rule that drops an SSH port is new, no block of half an address family or more
-is added, and geo allow mode gets no tighter. In that state the agent also
-reports the open SSH ports to the control plane, so that the policy can still be
-edited there.
+exception. It is applied, and the log names the port, when an SSH listener was
+found, the policy in force is enforced and drops by default, that policy does
+not open the port either, and the change either
+
+- keeps open another SSH port that is open now, such as a user's `sshd` beside
+  root's, or
+- without such a port, keeps every rule that lets an SSH port in and every
+  allowlist entry, starts or lengthens no rule that drops an SSH port, and makes
+  geo allow mode no tighter.
+
+In both cases the change must add no block wider than an IPv4 /8 or an IPv6 /16,
+except an egress block of a whole family, which lets SSH replies through, and it
+must not grow the blocks to half an address family. The check compares rules. It
+does not know which address you administer from, so read a new block or drop
+rule as you would with no check at all. In this state the agent also reports the
+open SSH ports to the control plane, so that the policy can still be edited
+there.
+
+The listeners are read again for each change, except a block of single
+addresses, which uses a reading at most a minute old.
 
 ### Kill with BPF-LSM
 

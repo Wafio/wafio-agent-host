@@ -40,11 +40,22 @@ var sshdPortsCache struct {
 	found detectedSSHPorts
 }
 
+// lookUpSSHPorts reads the listeners; replaced in tests.
+var lookUpSSHPorts = func() detectedSSHPorts { return readSSHDPorts("/proc") }
+
+// ForgetSSHPorts drops the cached listeners, so that the check of a change
+// reads them as they are now.
+func ForgetSSHPorts() {
+	sshdPortsCache.mu.Lock()
+	defer sshdPortsCache.mu.Unlock()
+	sshdPortsCache.at = time.Time{}
+}
+
 func sshPorts() detectedSSHPorts {
 	sshdPortsCache.mu.Lock()
 	defer sshdPortsCache.mu.Unlock()
 	if sshdPortsCache.at.IsZero() || time.Since(sshdPortsCache.at) >= sshdPortsTTL {
-		sshdPortsCache.found = readSSHDPorts("/proc")
+		sshdPortsCache.found = lookUpSSHPorts()
 		sshdPortsCache.at = time.Now()
 	}
 	found := sshdPortsCache.found

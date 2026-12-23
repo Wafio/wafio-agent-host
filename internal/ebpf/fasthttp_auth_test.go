@@ -134,6 +134,13 @@ type fakeFirewallState struct {
 	egress []EgressBlocklistEntry
 	env    HostFirewallEnv
 	err    error
+	// The live geo mode and its countries; "" is block mode.
+	geoMode string
+	geo     []string
+}
+
+func (f fakeFirewallState) GeoState() GeoRangeState {
+	return GeoRangeState{Mode: f.geoMode, Countries: f.geo}
 }
 
 func (f fakeFirewallState) GetFullConfig() (*FullConfigAPI, error) { return f.cfg, f.err }

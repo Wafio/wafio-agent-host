@@ -57,6 +57,7 @@ type firewallEnv struct {
 var (
 	detectSSHPorts = wafebpf.DetectSSHDPorts
 	namedSSHPorts  = wafebpf.NamedSSHPorts
+	forgetSSHPorts = wafebpf.ForgetSSHPorts
 )
 
 func currentFirewallEnv() firewallEnv {
@@ -64,6 +65,7 @@ func currentFirewallEnv() firewallEnv {
 	cfg := ebpfGRPCCfg
 	mgr := ebpfGRPCEBPFMgr
 	ebpfGRPCMu.Unlock()
+	forgetSSHPorts()
 	env := firewallEnv{sshPorts: detectSSHPorts()}
 	if cfg != nil {
 		if _, port, err := agentcore.SplitControlPlaneAddr(cfg.serverAddr); err == nil {
