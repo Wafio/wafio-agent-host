@@ -136,7 +136,7 @@ func TestGoldenSecDataStatus(t *testing.T) {
 	} {
 		cases = append(cases, golden.Case{Name: c.name, Input: c.in, Expected: secDataStatus(t, c.in)})
 	}
-	golden.Check(t, "control", "secdata_status", cases)
+	golden.Check(t, "host-agent", "secdata_status", cases)
 }
 
 func TestGoldenHostInfoMessage(t *testing.T) {

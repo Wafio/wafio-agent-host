@@ -29,6 +29,7 @@ impl Bundles {
         };
         // The resolver's answer has proved nothing yet, so it never takes the place of the saved endpoints.
         let known = record.endpoints();
+        state.verified.clone_from(&known);
         let mut wanted = known.clone();
         wanted.extend(control_plane.iter().filter(|found| !known.contains(found)));
         wanted.truncate(MAX_ENDPOINTS);

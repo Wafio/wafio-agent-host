@@ -28,6 +28,7 @@ wafio-host-trace.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 wafio-host-bpf = { workspace = true, features = ["fake"] }
 wafio-host-enrich.workspace = true
 wafio-host-firewall = { workspace = true, features = ["fake"] }

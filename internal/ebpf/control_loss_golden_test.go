@@ -40,7 +40,7 @@ func TestGoldenAgentLossAlerts(t *testing.T) {
 		d := traceLossTotals{Kernel: c.in.Kernel, Queue: c.in.Queue, Delivery: c.in.Delivery}
 		cases = append(cases, golden.Case{Name: c.name, Input: c.in, Expected: lossAlert(traceAgentLossAlert(d, lossGoldenTime))})
 	}
-	golden.Check(t, "control", "loss_alerts_agent", cases)
+	golden.Check(t, "trace", "loss_alerts_agent", cases)
 }
 
 func TestGoldenKernelLossAlerts(t *testing.T) {
@@ -70,7 +70,7 @@ func TestGoldenKernelLossAlerts(t *testing.T) {
 		alert := lossAlert(traceLossAlert(counted(c.in.Previous), counted(c.in.Current), lossGoldenTime))
 		cases = append(cases, golden.Case{Name: c.name, Input: c.in, Expected: alert})
 	}
-	golden.Check(t, "control", "loss_alerts_kernel", cases)
+	golden.Check(t, "trace", "loss_alerts_kernel", cases)
 }
 
 func TestGoldenShedAlerts(t *testing.T) {
@@ -95,5 +95,5 @@ func TestGoldenShedAlerts(t *testing.T) {
 		alert := lossAlert(traceShedAlert(c.in.Previous, c.in.Current, c.in.Streak, lossGoldenTime))
 		cases = append(cases, golden.Case{Name: c.name, Input: c.in, Expected: alert})
 	}
-	golden.Check(t, "control", "loss_alerts_shed", cases)
+	golden.Check(t, "trace", "loss_alerts_shed", cases)
 }

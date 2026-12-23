@@ -96,12 +96,12 @@ impl LastGood {
         warn!("[ebpf-grpc] last good firewall policy not saved: {errors}");
     }
 
-    /// Rewrites the saved record when the pinned endpoints differ from its own.
-    pub(crate) fn update_endpoints(&self, pinned: &[SocketAddr]) {
+    /// Rewrites the saved record when `verified` differs from its endpoints.
+    pub(crate) fn update_endpoints(&self, verified: &[SocketAddr]) {
         let Ok(Some((mut record, path))) = self.load() else {
             return;
         };
-        if record.set_endpoints(pinned) {
+        if record.set_endpoints(verified) {
             self.save(&record, Some(&path));
         }
     }

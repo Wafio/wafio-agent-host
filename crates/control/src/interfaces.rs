@@ -12,6 +12,7 @@ pub trait TelemetrySource: Send + Sync {
     /// The stream decides when: every second, every 30 seconds while nobody watches, never in the last batch.
     fn fill_fast(&self, batch: &mut FastBatch, limit: usize, metrics: bool);
     /// `snapshots` adds the connections, the bandwidth and the trace counters, which only a watched dashboard needs.
+    /// Every list must be capped: the slow part is never split.
     fn fill_slow(&self, batch: &mut SlowBatch, snapshots: bool);
     /// Something waits that should not wait for the next tick.
     fn urgent(&self) -> bool;
@@ -34,23 +35,25 @@ pub trait BundleSink: Send + Sync {
     /// Returns the endpoints pinned; the stream dials only these. Empty input returns those pinned before; an empty result
     /// means no pass-through, and the stream dials what the name resolves to.
     fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr>;
-    /// The endpoints pinned last completed a handshake as the control plane: they may be saved.
-    fn control_plane_verified(&self);
+    /// Saves the endpoints that completed a handshake, for the next start. Returns those saved; empty input returns those
+    /// saved before.
+    fn save_control_plane(&self, verified: &[SocketAddr]) -> Vec<SocketAddr>;
 }
 
-/// Makes a call of the sink off the stream's tasks; `None` if it panicked.
-pub(crate) async fn off_task<T: Send + 'static>(
-    sink: &Arc<dyn BundleSink>,
-    call: impl FnOnce(&dyn BundleSink) -> T + Send + 'static,
+/// Makes a blocking call off the stream's tasks; `None` if it panicked.
+pub(crate) async fn off_task<P: Send + Sync + ?Sized + 'static, T: Send + 'static>(
+    part: &Arc<P>,
+    call: impl FnOnce(&P) -> T + Send + 'static,
 ) -> Option<T> {
-    let sink = sink.clone();
-    let done = tokio::task::spawn_blocking(move || call(sink.as_ref()));
+    let part = part.clone();
+    let done = tokio::task::spawn_blocking(move || call(part.as_ref()));
     done.await.ok()
 }
 
-/// JSON the control plane shows about the host.
+/// JSON the control plane shows about the host. The calls block: the stream makes them off its own tasks.
 pub trait HostReport: Send + Sync {
     fn host_info(&self) -> Vec<u8>;
-    /// The data files installed, such as the country database.
+    /// The data files, such as the country database: a map from component to `path`, `exists`, `size_bytes` and
+    /// `modified_at`.
     fn security_data(&self) -> Vec<u8>;
 }

@@ -5,7 +5,11 @@ use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc,
+    time::{Instant, timeout},
+};
 use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 use tokio_util::sync::CancellationToken;
 use tonic::{
@@ -22,7 +26,12 @@ use super::{
     downstream::{command, welcome},
     fakes::{Report, Sink, body, lock, parts, settings},
 };
-use crate::{Link, SetupError, StreamSettings, TlsFiles, dial::Dialer, run, stream::Dial};
+use crate::{
+    Link, SetupError, StreamSettings, TlsFiles,
+    dial::Dialer,
+    run,
+    stream::{Connection, Dial},
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -171,8 +180,9 @@ async fn the_stream_runs_over_mutual_tls() {
         }
     }
     assert!(link.connected());
-    // What passed the handshake is what stays pinned.
+    // What passed the handshake is what stays pinned and saved.
     assert_eq!(lock(&sink.pins).last(), Some(&vec![address]));
+    assert_eq!(*lock(&sink.verified), [address]);
 
     stop.cancel();
     // Keeps confirming what the stop flushes.
@@ -201,16 +211,15 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
     let (impostor, mut peers) = control_plane(&other, &ours.ca);
     let gone: SocketAddr = "127.0.0.1:1".parse().expect("address");
     let sink = Arc::new(Sink::default());
-    *lock(&sink.pinned) = vec![gone];
+    // As a restore leaves them: the saved endpoint, and an answer that proved nothing.
+    *lock(&sink.verified) = vec![gone];
+    *lock(&sink.pinned) = vec![gone, impostor];
     let mut dialer = Dialer::new(&settings_for(&ours, impostor), sink.clone()).expect("settings");
     let refused = dialer.dial().await.err().expect("no connection");
     assert!(refused.contains("unreachable"), "{refused}");
-    assert_eq!(
-        *lock(&sink.pins),
-        [vec![], vec![gone, impostor], vec![gone]]
-    );
+    assert_eq!(*lock(&sink.pins), [vec![gone, impostor], vec![gone]]);
     assert_eq!(*lock(&sink.pinned), [gone]);
-    assert!(lock(&sink.verified).is_empty(), "nothing passed");
+    assert_eq!(*lock(&sink.verified), [gone]);
     assert!(
         peers.try_recv().is_err(),
         "nothing was sent to the impostor"
@@ -221,20 +230,20 @@ async fn dns_answers_stay_provisional_until_the_handshake_passes() {
     let mut dialer = Dialer::new(&settings_for(&ours, address), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
     assert_eq!(*lock(&sink.pinned), [address]);
-    assert_eq!(*lock(&sink.verified), [vec![address]]);
+    assert_eq!(*lock(&sink.verified), [address]);
 }
 
 #[tokio::test]
 async fn an_answer_that_does_not_name_the_address_that_passed_is_not_kept_with_it() {
     let ours = pki();
     let (address, _peers) = control_plane(&ours, &ours.ca);
-    let unproven: SocketAddr = "127.0.0.1:1".parse().expect("address");
+    let other: SocketAddr = "127.0.0.1:1".parse().expect("address");
     let sink = Arc::new(Sink::default());
-    // What a start leaves pinned: the saved address and what the resolver said since.
-    *lock(&sink.pinned) = vec![address, unproven];
-    let mut dialer = Dialer::new(&settings_for(&ours, unproven), sink.clone()).expect("settings");
+    *lock(&sink.verified) = vec![address, other];
+    *lock(&sink.pinned) = vec![address, other];
+    let mut dialer = Dialer::new(&settings_for(&ours, other), sink.clone()).expect("settings");
     dialer.dial().await.expect("connected");
-    assert_eq!(*lock(&sink.verified), [vec![address]]);
+    assert_eq!(*lock(&sink.verified), [address]);
 }
 
 #[tokio::test]
@@ -256,33 +265,142 @@ async fn a_client_the_control_plane_does_not_know_gets_no_stream() {
     assert!(peers.try_recv().is_err());
 }
 
-fn refused(settings: &StreamSettings) -> SetupError {
-    let sink = Arc::new(Sink::default());
-    Dialer::new(settings, sink).err().expect("refused")
+#[test]
+fn an_address_without_a_port_is_refused_at_the_start() {
+    let settings = StreamSettings {
+        server: "127.0.0.1".into(),
+        ..settings()
+    };
+    let refused = Dialer::new(&settings, Arc::new(Sink::default())).err();
+    assert!(matches!(refused, Some(SetupError::Server(_))));
 }
 
-#[test]
-fn settings_no_retry_can_repair_are_refused_at_the_start() {
+#[tokio::test]
+async fn files_no_dial_can_use_fail_the_dial() {
     let pki = pki();
     let good = settings_for(&pki, "127.0.0.1:9090".parse().expect("address"));
-    let mut settings = good.clone();
-    settings.server = "127.0.0.1".into();
-    assert!(matches!(refused(&settings), SetupError::Server(_)));
-
+    let failed = |settings: StreamSettings| async move {
+        let sink = Arc::new(Sink::default());
+        let mut dialer = Dialer::new(&settings, sink).expect("the address is good");
+        dialer.dial().await.err().expect("refused")
+    };
     let mut settings = good.clone();
     settings.tls.cert = pki.dir.path().join("missing");
-    assert!(matches!(refused(&settings), SetupError::Tls { .. }));
+    let error = failed(settings).await;
+    assert!(
+        error.starts_with("read ") && error.contains("missing"),
+        "{error}"
+    );
 
     let mut settings = good.clone();
     settings.tls.ca = pki.files.key.clone();
-    assert!(matches!(refused(&settings), SetupError::Identity(_)));
+    let error = failed(settings).await;
+    assert!(error.starts_with("invalid TLS identity"), "{error}");
 
     let other = self::pki();
     let mut settings = good;
     settings.tls.key = other.files.key.clone();
-    let error = refused(&settings);
-    assert!(matches!(error, SetupError::Identity(_)), "{error}");
-    assert!(!error.to_string().contains("PRIVATE"));
+    let error = failed(settings).await;
+    assert!(error.starts_with("invalid TLS identity"), "{error}");
+    assert!(!error.contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn renewed_files_are_used_at_the_next_dial() {
+    let ours = pki();
+    let other = pki();
+    let (address, mut peers) = control_plane(&ours, &ours.ca);
+    let files = &ours.files;
+    let read = |path| fs::read(path).expect("read");
+    let good = (read(&files.cert), read(&files.key));
+    fs::remove_file(&files.cert).expect("remove");
+    let sink = Arc::new(Sink::default());
+    let mut dialer = Dialer::new(&settings_for(&ours, address), sink).expect("settings");
+    assert!(dialer.dial().await.is_err());
+
+    // A certificate the control plane does not know, as an old one.
+    fs::copy(&other.files.cert, &files.cert).expect("copy");
+    fs::copy(&other.files.key, &files.key).expect("copy");
+    if let Ok(connection) = dialer.dial().await {
+        let opened = timeout(PATIENCE, connection.inbound).await;
+        assert!(opened.expect("in time").is_err());
+    }
+
+    fs::write(&files.cert, good.0).expect("write");
+    fs::write(&files.key, good.1).expect("write");
+    let Connection {
+        outbound: _outbound,
+        inbound,
+    } = dialer.dial().await.expect("connected");
+    let opened = timeout(PATIENCE, inbound).await;
+    assert!(opened.expect("in time").is_ok());
+    assert!(peers.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn a_failed_lookup_keeps_the_other_proven_endpoints() {
+    let pki = pki();
+    let (address, _peers) = control_plane(&pki, &pki.ca);
+    let second: SocketAddr = "127.0.0.1:1".parse().expect("address");
+    let sink = Arc::new(Sink::default());
+    *lock(&sink.verified) = vec![address, second];
+    *lock(&sink.pinned) = vec![address, second];
+    let mut settings = settings_for(&pki, address);
+    // A name reserved to never resolve, as when DNS is blocked.
+    settings.server = format!("control-plane.invalid:{}", address.port());
+    settings.server_name = Some("127.0.0.1".into());
+    let mut dialer = Dialer::new(&settings, sink.clone()).expect("settings");
+    dialer.dial().await.expect("connected");
+    assert_eq!(*lock(&sink.verified), [address, second]);
+    assert_eq!(*lock(&sink.pinned), [address, second]);
+}
+
+#[tokio::test]
+async fn the_endpoint_that_passed_last_is_dialled_before_what_the_name_says() {
+    let pki = pki();
+    let (named, _named_peers) = control_plane(&pki, &pki.ca);
+    let (last, _last_peers) = control_plane(&pki, &pki.ca);
+    let sink = Arc::new(Sink::default());
+    *lock(&sink.verified) = vec![last];
+    let mut dialer = Dialer::new(&settings_for(&pki, named), sink.clone()).expect("settings");
+    dialer.dial().await.expect("connected");
+    assert_eq!(*lock(&sink.verified), [last]);
+}
+
+#[tokio::test]
+async fn a_full_saved_list_leaves_room_for_what_dns_says_now() {
+    let pki = pki();
+    let (address, _peers) = control_plane(&pki, &pki.ca);
+    let sink = Arc::new(Sink::default());
+    // All gone, as after a move of the control plane.
+    *lock(&sink.verified) = (2..18)
+        .map(|last| SocketAddr::from(([127, 0, 0, last], 1)))
+        .collect();
+    let mut dialer = Dialer::new(&settings_for(&pki, address), sink.clone()).expect("settings");
+    dialer.dial().await.expect("connected");
+    assert_eq!(lock(&sink.verified).first(), Some(&address));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_says_nothing_ends_the_dial() {
+    let pki = pki();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let sink = Arc::new(Sink::default());
+    let mut dialer = Dialer::new(&settings_for(&pki, address), sink).expect("settings");
+    let started = Instant::now();
+    assert!(dialer.dial().await.is_err());
+    assert!(
+        started.elapsed() <= Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::{
 
 use tokio::{
     sync::{Notify, mpsc},
-    time::{Instant, sleep},
+    time::{Instant, sleep, timeout},
 };
 use tokio_stream::Stream;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,8 @@ use crate::{
     demand::Demand,
     dial::Dialer,
     interfaces::off_task,
+    retention::Retention,
+    send::FILTER_OFF,
 };
 
 /// What the agent announces in its hello.
@@ -71,12 +73,25 @@ impl Agent {
         })
         .await;
     }
+
+    /// Runs `f` on the retention, then reports what it lost outside the lock.
+    pub(crate) fn retention<T>(&self, f: impl FnOnce(&mut Retention, Instant) -> T) -> T {
+        let (out, lost) = {
+            let mut state = self.link.state();
+            let out = f(&mut state.retention, Instant::now());
+            (out, state.retention.take_lost())
+        };
+        if let Some(lost) = lost {
+            self.source.note_lost(&lost);
+        }
+        out
+    }
 }
 
 /// The state of one stream; retention and counters live in the [`Link`].
 pub(crate) struct Session<'a> {
     pub agent: &'a Agent,
-    outbound: mpsc::Sender<AgentMessage>,
+    pub outbound: mpsc::Sender<AgentMessage>,
     demand: Mutex<Demand>,
     /// Sends the slow part at once.
     pub kick: Notify,
@@ -178,8 +193,12 @@ async fn session(
     agent.link.state().compression = Compression::None;
     let session = Session::new(agent, connection.outbound);
     let ended = session.run(connection.inbound, stop).await;
-    // The stream's filter ends with it.
-    agent.set_filter(StreamFilter::Off).await;
+    // The stream's filter ends with it. A stop does not wait long for a busy sink.
+    if stop.is_cancelled() {
+        let _ = timeout(FILTER_OFF, agent.set_filter(StreamFilter::Off)).await;
+    } else {
+        agent.set_filter(StreamFilter::Off).await;
+    }
     let mut state = agent.link.state();
     state.connected = false;
     state.compression = Compression::None;
@@ -202,6 +221,8 @@ pub(crate) async fn serve<D: Dial>(mut dialer: D, agent: Agent, stop: Cancellati
         if stop.is_cancelled() {
             return;
         }
+        // The loops of a stream expire batches; between streams nothing else does.
+        agent.retention(Retention::expire);
         let wait = backoff.wait(started.elapsed());
         let reason = ended
             .err()

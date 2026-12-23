@@ -24,8 +24,6 @@ pub struct FastBatch {
     pub enforcement: Vec<EnforcementEntry>,
     pub metrics: Option<FirewallMetrics>,
     pub forward: Option<ForwardReport>,
-    /// Trace events the forwarding filter kept back while this batch was drained. They count toward a full drain.
-    pub trace_filtered: usize,
 }
 
 /// Status and snapshots, every few seconds at most. Each part is JSON; `None` leaves it out.
@@ -63,7 +61,7 @@ impl FastBatch {
     /// A kind reached `limit`, so more is probably waiting.
     pub(crate) fn is_full(&self, limit: usize) -> bool {
         self.firewall_events.len() >= limit
-            || self.trace_events.len() + self.trace_filtered >= limit
+            || self.trace_events.len() >= limit
             || self.enforcement.len() >= limit
     }
 
@@ -89,6 +87,18 @@ impl FastBatch {
             forward,
             ..Self::default()
         })
+    }
+
+    /// The bytes of the long texts, which decide how long the batch is as JSON.
+    pub(crate) fn text_bytes(&self) -> usize {
+        let traced = self.trace_events.iter().map(|record| &*record.event);
+        let enforced = self.enforcement.iter().map(|entry| &entry.event);
+        traced
+            .chain(enforced)
+            .map(|event| {
+                event.filename.len() + event.args.len() + event.cwd.len() + event.description.len()
+            })
+            .sum()
     }
 
     pub fn counts(&self) -> BatchCounts {

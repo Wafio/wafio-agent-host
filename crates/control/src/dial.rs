@@ -8,7 +8,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Uri};
 use wafio_host_proto::AgentControlClient;
 
 use crate::{
-    BundleSink, SetupError, StreamSettings,
+    BundleSink, SetupError, StreamSettings, TlsFiles,
     endpoint::{MAX_ENDPOINTS, Server},
     interfaces::off_task,
     stream::{Connection, Dial, Inbound},
@@ -19,15 +19,17 @@ pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const KEEPALIVE: Duration = Duration::from_secs(30);
 pub(crate) const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Messages waiting for the transport; a full queue holds the sender back.
-const QUEUE: usize = 4;
+pub(crate) const QUEUE: usize = 4;
 
 pub(crate) struct Dialer {
     server: Server,
-    tls: ClientTlsConfig,
+    files: TlsFiles,
+    /// What the server certificate must be issued for.
+    name: String,
     sink: Arc<dyn BundleSink>,
-    /// Endpoints that proved to be the control plane, the last one first.
+    /// Endpoints that completed a handshake, the last one first.
     verified: Vec<SocketAddr>,
-    /// Whether what an earlier run left pinned has been read into `verified`.
+    /// Whether what an earlier run saved has been read into `verified`.
     seeded: bool,
 }
 
@@ -42,10 +44,10 @@ impl Dialer {
             .server_name
             .clone()
             .unwrap_or_else(|| server.name().into());
-        let tls = client_config(&settings.tls, &name)?;
         Ok(Self {
             server,
-            tls,
+            files: settings.tls.clone(),
+            name,
             sink,
             verified: Vec::new(),
             seeded: false,
@@ -58,12 +60,17 @@ impl Dialer {
     }
 
     async fn channel(&mut self) -> Result<Channel, String> {
+        // Read at each dial: a renewed file is used, and a missing one is waited for.
+        let tls = client_config(&self.files, &self.name).map_err(|error| error.to_string())?;
         let origin: Uri = format!("https://{}", self.server.authority())
             .parse()
             .map_err(|error| format!("control plane address: {error}"))?;
         if !self.seeded {
-            // What an earlier run left pinned is where a bad DNS answer is rolled back to.
-            self.verified = self.pin(Vec::new()).await;
+            // What is pinned may hold DNS answers that proved nothing; only the saved endpoints did.
+            let saved = off_task(&self.sink, |sink| sink.save_control_plane(&[])).await;
+            self.verified = saved.unwrap_or_default();
+            // Leaves room for the answers of a control plane that moved.
+            self.verified.truncate(MAX_ENDPOINTS / 2);
             self.seeded = true;
         }
         // The dataplane must pass the control plane before the stream exists,
@@ -76,13 +83,13 @@ impl Dialer {
         });
         let targets = self.pin(self.provisional(&resolved)).await;
         if targets.is_empty() {
-            return connect(Endpoint::from(origin.clone()), origin, self.tls.clone()).await;
+            return connect(Endpoint::from(origin.clone()), origin, tls).await;
         }
         let mut failure = String::new();
         for target in targets {
             let endpoint = Endpoint::from_shared(format!("https://{target}"))
                 .map_err(|error| chain(&error))?;
-            match connect(endpoint, origin.clone(), self.tls.clone()).await {
+            match connect(endpoint, origin.clone(), tls.clone()).await {
                 Ok(channel) => {
                     self.keep(target, &resolved).await;
                     return Ok(channel);
@@ -118,15 +125,19 @@ impl Dialer {
     /// an answer without `target` may not be the control plane's.
     async fn keep(&mut self, target: SocketAddr, resolved: &[SocketAddr]) {
         let named = resolved.contains(&target);
-        self.verified
-            .retain(|known| named && *known != target && resolved.contains(known));
+        // A failed lookup says nothing about the others.
+        self.verified.retain(|known| {
+            *known != target && (resolved.is_empty() || (named && resolved.contains(known)))
+        });
         self.verified.insert(0, target);
         // Leaves room for the answers of a control plane that moved.
         self.verified.truncate(MAX_ENDPOINTS / 2);
-        // A failed pin leaves the set of before, which may hold addresses that proved nothing.
-        if self.pin(self.verified.clone()).await == self.verified {
-            off_task(&self.sink, |sink| sink.control_plane_verified()).await;
-        }
+        let verified = self.verified.clone();
+        off_task(&self.sink, move |sink| {
+            sink.save_control_plane(&verified);
+            sink.pin_control_plane(&verified);
+        })
+        .await;
     }
 }
 

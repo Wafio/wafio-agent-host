@@ -8,6 +8,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    thread::{self, ThreadId},
 };
 
 use serde_json::{Value, value::RawValue};
@@ -21,7 +22,7 @@ use wafio_host_trace_rules::{FilterState, ForwardReport, StreamFilter, Verdict};
 
 use crate::{
     BatchCounts, BundleSink, FastBatch, HostReport, Link, SlowBatch, StreamSettings,
-    TelemetrySource, TlsFiles, TraceRecord, stream::Agent,
+    TelemetrySource, TlsFiles, TraceRecord, dial::QUEUE, stream::Agent,
 };
 
 pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,6 +63,8 @@ pub(super) struct Source {
     pub full: AtomicBool,
     /// The `metrics` argument of every fast fill.
     pub fills: Mutex<Vec<bool>>,
+    /// The filter in force at every fast fill.
+    pub filled_under: Mutex<Vec<FilterState>>,
     /// The `snapshots` argument of every slow fill.
     pub slow_fills: Mutex<Vec<bool>>,
 }
@@ -112,6 +115,8 @@ fn raw(value: Option<&Value>) -> Option<Box<RawValue>> {
 impl TelemetrySource for Source {
     fn fill_fast(&self, batch: &mut FastBatch, limit: usize, metrics: bool) {
         lock(&self.fills).push(metrics);
+        let filter = lock(&self.filter).state();
+        lock(&self.filled_under).push(filter);
         if let Some(queued) = lock(&self.queued).pop_front() {
             assert!(queued.trace_events.len() <= limit);
             *batch = queued;
@@ -166,8 +171,7 @@ pub(super) struct Sink {
     pub policy: Mutex<Vec<u8>>,
     pub pins: Mutex<Vec<Vec<SocketAddr>>>,
     pub pinned: Mutex<Vec<SocketAddr>>,
-    /// What was pinned at each call of `control_plane_verified`.
-    pub verified: Mutex<Vec<Vec<SocketAddr>>>,
+    pub verified: Mutex<Vec<SocketAddr>>,
     /// The next filter is held inside the sink until this yields.
     pub held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -207,23 +211,30 @@ impl BundleSink for Sink {
         pinned.clone()
     }
 
-    fn control_plane_verified(&self) {
-        let pinned = lock(&self.pinned).clone();
-        lock(&self.verified).push(pinned);
+    fn save_control_plane(&self, verified: &[SocketAddr]) -> Vec<SocketAddr> {
+        let mut saved = lock(&self.verified);
+        if !verified.is_empty() {
+            *saved = verified.to_vec();
+        }
+        saved.clone()
     }
 }
 
 #[derive(Default)]
 pub(super) struct Report {
     pub security_data: Vec<u8>,
+    /// The thread of every call.
+    pub threads: Arc<Mutex<Vec<ThreadId>>>,
 }
 
 impl HostReport for Report {
     fn host_info(&self) -> Vec<u8> {
+        lock(&self.threads).push(thread::current().id());
         br#"{"hostname":"edge-1"}"#.to_vec()
     }
 
     fn security_data(&self) -> Vec<u8> {
+        lock(&self.threads).push(thread::current().id());
         self.security_data.clone()
     }
 }
@@ -266,7 +277,7 @@ pub(super) fn agent(source: &Arc<Source>, sink: &Arc<Sink>, report: Report) -> A
 }
 
 pub(super) fn channel() -> (mpsc::Sender<AgentMessage>, mpsc::Receiver<AgentMessage>) {
-    mpsc::channel(64)
+    mpsc::channel(QUEUE)
 }
 
 pub(super) fn ack(message: AgentMessage) -> CommandAck {
