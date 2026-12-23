@@ -38,6 +38,8 @@ pub(crate) fn api<F, T>(
 ) -> Api<F, T> {
     Api {
         token: LocalToken::fixed(TOKEN),
+        jail_token: None,
+        refusals: Default::default(),
         firewall,
         trace,
         enforcer,
@@ -121,6 +123,10 @@ impl Reply {
         let mut headers = self.headers.clone();
         for varying in ["date", "content-length", "transfer-encoding"] {
             headers.remove(varying);
+        }
+        // Added to every refusal after the golden files were recorded.
+        if self.status == 401 {
+            assert_eq!(headers.remove("connection").as_deref(), Some("close"));
         }
         let json = headers.get("content-type").map(String::as_str) == Some("application/json");
         let body = json

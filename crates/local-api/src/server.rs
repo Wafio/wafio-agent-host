@@ -1,11 +1,11 @@
-//! Accepts connections, with a cap on their number and on the time a request may take.
+//! Accepts connections and answers their requests, with a cap on the time a request may take.
 
 use std::{convert::Infallible, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
-    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, SERVER, WWW_AUTHENTICATE},
+    header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderValue, SERVER, WWW_AUTHENTICATE},
     server::conn::http1,
     service::service_fn,
 };
@@ -13,16 +13,20 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use rustix::io::Errno;
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
 use wafio_host_enforce::Enforcer;
 use wafio_host_firewall::Firewall;
+use wafio_host_model::firewall::IpEntry;
 use wafio_host_trace::TraceRuntime;
 
 use crate::{
     LocalToken, ServeError,
-    request::{self, Query},
+    connections::{Connections, MAX_CONNECTIONS, Trust},
+    firewall_changes, jail_push,
+    refusals::Refusals,
+    request::{self, MAX_BODY, Query},
     response::{Answer, Body},
     router::{self, Api, Call, MAX_STREAMS},
     sources::{HostFirewall, Tracer},
@@ -30,8 +34,6 @@ use crate::{
     write_deadline::WriteDeadline,
 };
 
-/// Open connections, the event streams among them.
-pub(crate) const MAX_CONNECTIONS: usize = 64;
 /// For the headers of a request, and for an idle connection between two.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// For a client that takes no bytes of its answer.
@@ -43,6 +45,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 /// Of a path in a log line.
 const LOGGED_PATH: usize = 200;
+/// The one path the jail token opens.
+const BLOCKLIST: &str = "/api/ebpf/blocklist";
 
 /// The parts that run. The routes of a missing one answer 503.
 #[derive(Clone, Default)]
@@ -50,6 +54,8 @@ pub struct Services {
     pub firewall: Option<Firewall>,
     pub trace: Option<TraceRuntime>,
     pub enforcer: Option<Enforcer>,
+    /// Opens the jail push and nothing else.
+    pub jail_token: Option<LocalToken>,
 }
 
 /// Runs until `stop`, which also ends the open event streams.
@@ -61,6 +67,8 @@ pub async fn serve(
 ) -> Result<(), ServeError> {
     let api = Api {
         token,
+        jail_token: services.jail_token,
+        refusals: Refusals::default(),
         firewall: services.firewall,
         trace: services.trace,
         enforcer: services.enforcer,
@@ -74,27 +82,21 @@ pub(crate) async fn run<F: HostFirewall, T: Tracer>(
     listener: TcpListener,
     api: Arc<Api<F, T>>,
 ) -> Result<(), ServeError> {
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut connections = Connections::new(MAX_CONNECTIONS);
     let stop = api.stop.clone();
-    while let Some(accepted) = stop.run_until_cancelled(accept(&listener, &slots)).await {
-        let (socket, peer, slot) = accepted?;
-        tokio::spawn(connection(Arc::clone(&api), socket, peer, slot));
+    while let Some(accepted) = stop.run_until_cancelled(accept(&listener)).await {
+        let (socket, peer) = accepted?;
+        let api = Arc::clone(&api);
+        connections.open(move |trust| connection(api, socket, peer, trust));
     }
-    let all = u32::try_from(MAX_CONNECTIONS).unwrap_or(u32::MAX);
-    let _ = tokio::time::timeout(DRAIN_TIMEOUT, slots.acquire_many(all)).await;
+    connections.drain(DRAIN_TIMEOUT).await;
     Ok(())
 }
 
-/// Waits for a free slot, then for a connection. Past the cap, clients wait in the backlog of the listener.
-async fn accept(
-    listener: &TcpListener,
-    slots: &Arc<Semaphore>,
-) -> io::Result<(TcpStream, SocketAddr, OwnedSemaphorePermit)> {
-    let slot = Arc::clone(slots).acquire_owned().await;
-    let slot = slot.map_err(io::Error::other)?;
+async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
     loop {
         match listener.accept().await {
-            Ok((socket, peer)) => return Ok((socket, peer, slot)),
+            Ok(accepted) => return Ok(accepted),
             Err(error) if passes(&error) => {
                 tracing::warn!("local API: accept: {error}");
                 tokio::time::sleep(ACCEPT_PAUSE).await;
@@ -120,12 +122,12 @@ async fn connection<F: HostFirewall, T: Tracer>(
     api: Arc<Api<F, T>>,
     socket: TcpStream,
     peer: SocketAddr,
-    _slot: OwnedSemaphorePermit,
+    trust: Trust,
 ) {
     let stop = api.stop.clone();
     let service = service_fn(move |request| {
-        let api = Arc::clone(&api);
-        async move { Ok::<_, Infallible>(handle(api, peer, request).await) }
+        let (api, trust) = (Arc::clone(&api), trust.clone());
+        async move { Ok::<_, Infallible>(handle(api, peer, &trust, request).await) }
     });
     let socket = TokioIo::new(WriteDeadline::new(socket, WRITE_TIMEOUT));
     let connection = http1::Builder::new()
@@ -151,6 +153,7 @@ async fn connection<F: HostFirewall, T: Tracer>(
 async fn handle<F: HostFirewall, T: Tracer>(
     api: Arc<Api<F, T>>,
     peer: SocketAddr,
+    trust: &Trust,
     request: Request<Incoming>,
 ) -> Response<Body> {
     let (head, body) = request.into_parts();
@@ -161,23 +164,31 @@ async fn handle<F: HostFirewall, T: Tracer>(
     let changes = path.starts_with("/api/")
         && !matches!(head.method, Method::GET | Method::HEAD | Method::OPTIONS);
     let authorization = head.headers.get(AUTHORIZATION);
-    if !api
-        .token
-        .authorizes(authorization.map(HeaderValue::as_bytes))
-    {
-        if changes {
-            let (method, path) = (&head.method, logged(path));
-            tracing::warn!(
-                "local API: refused {method} {path:?} from {peer}: missing or invalid token"
-            );
+    let authorization = authorization.map(HeaderValue::as_bytes);
+    let response = if api.token.authorizes(authorization) {
+        trust.grant();
+        if path == "/api/ebpf/stream" {
+            let query = Query(head.uri.query().unwrap_or_default());
+            sse::respond(api, &head.method, query)
+        } else {
+            routed(api, head.method.clone(), head.uri.clone(), body).await
         }
-        return unauthorized();
-    }
-    let response = if path == "/api/ebpf/stream" {
-        let query = Query(head.uri.query().unwrap_or_default());
-        sse::respond(api, &head.method, query)
     } else {
-        routed(api, head.method.clone(), head.uri.clone(), body).await
+        let pushes = head.method == Method::POST
+            && path == BLOCKLIST
+            && (api.jail_token.as_ref()).is_some_and(|token| token.authorizes(authorization));
+        let entry = if pushes {
+            jail_push::entry(body).await
+        } else {
+            None
+        };
+        let Some(entry) = entry else {
+            if changes {
+                api.refusals.note(&head.method, logged(path), peer);
+            }
+            return unauthorized();
+        };
+        jailed(api, entry).await
     };
     if changes {
         let (method, path, status) = (&head.method, logged(path), response.status().as_u16());
@@ -197,12 +208,11 @@ async fn routed<F: HostFirewall, T: Tracer>(
     target: hyper::Uri,
     body: Incoming,
 ) -> Response<Body> {
-    let body = match request::body(body).await {
+    let body = match request::body(body, MAX_BODY).await {
         Ok(body) => body,
         Err(refused) => return refused.into_response(),
     };
-    // The handlers take the dataplane lock and walk maps.
-    let answer = tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let call = Call {
             method: &method,
             path: target.path(),
@@ -210,8 +220,22 @@ async fn routed<F: HostFirewall, T: Tracer>(
             body: &body,
         };
         router::route(&api, &call)
-    });
-    let answer = answer.await.unwrap_or_else(|error| {
+    })
+    .await
+}
+
+async fn jailed<F: HostFirewall, T: Tracer>(api: Arc<Api<F, T>>, entry: IpEntry) -> Response<Body> {
+    blocking(move || {
+        let answer = firewall_changes::block(api.firewall.as_ref(), vec![entry], true);
+        answer.unwrap_or_else(|refused| refused)
+    })
+    .await
+}
+
+/// The handlers take the dataplane lock and walk maps.
+async fn blocking(handler: impl FnOnce() -> Answer + Send + 'static) -> Response<Body> {
+    let answer = tokio::task::spawn_blocking(handler).await;
+    let answer = answer.unwrap_or_else(|error| {
         tracing::error!("local API: a handler failed: {error}");
         Answer::error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     });
@@ -230,6 +254,9 @@ fn health() -> Response<Body> {
 fn unauthorized() -> Response<Body> {
     let mut response = Answer::error(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     let challenge = HeaderValue::from_static(r#"Bearer realm="wafio-host-agent""#);
-    response.headers_mut().insert(WWW_AUTHENTICATE, challenge);
+    let headers = response.headers_mut();
+    headers.insert(WWW_AUTHENTICATE, challenge);
+    // A client without the token does not keep a connection.
+    headers.insert(CONNECTION, HeaderValue::from_static("close"));
     response
 }

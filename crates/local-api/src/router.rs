@@ -1,4 +1,4 @@
-//! Checks the token, then finds the handler of a method and path.
+//! Finds the handler of a method and path, for a request whose token was checked.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use wafio_host_enforce::Enforcer;
 
 use crate::{
     LocalToken, firewall_changes as changes, firewall_reads as reads,
+    refusals::Refusals,
     request::Query,
     response::Answer,
     sources::{HostFirewall, Tracer},
@@ -21,6 +22,8 @@ pub(crate) const MAX_STREAMS: usize = 16;
 /// What the handlers of one server share.
 pub(crate) struct Api<F, T> {
     pub token: LocalToken,
+    pub jail_token: Option<LocalToken>,
+    pub refusals: Refusals,
     pub firewall: Option<F>,
     pub trace: Option<T>,
     pub enforcer: Option<Enforcer>,

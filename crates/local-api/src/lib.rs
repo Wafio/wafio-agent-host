@@ -5,9 +5,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod connections;
 mod error;
 mod firewall_changes;
 mod firewall_reads;
+mod jail_push;
+mod refusals;
 mod request;
 mod response;
 mod router;

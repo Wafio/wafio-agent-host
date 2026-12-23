@@ -26,8 +26,8 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_secs(1);
-/// Frames that wait for a slow client before the stream stops reading for it.
-const BACKLOG: usize = 4;
+/// Batches that wait for a slow client. One is enough: the cursor and its skipped count cover what arrives meanwhile.
+const BACKLOG: usize = 1;
 const FIREWALL_EVENTS: usize = 200;
 const TRACE_EVENTS: usize = 500;
 const TABLE_ROWS: usize = 200;

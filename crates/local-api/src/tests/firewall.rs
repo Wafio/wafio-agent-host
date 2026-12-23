@@ -286,6 +286,7 @@ async fn serve_answers_for_the_parts_it_is_given() {
         firewall: Some(Firewall::from_maps(firewall_maps(), settings(), None)),
         trace: Some(trace),
         enforcer: Some(enforcer),
+        jail_token: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let addr = listener.local_addr().expect("an address");

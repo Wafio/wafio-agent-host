@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rustix::{
     fs::{FsWord, statfs},
     io::Errno,
-    process::{Resource, Rlimit, setrlimit},
+    process::{Resource, Rlimit, getrlimit, setrlimit},
 };
 
 const DEFAULT_PIN_PATH: &str = "/sys/fs/bpf/wafio";
@@ -23,6 +23,22 @@ fn raise_memlock_limit() {
     };
     if let Err(error) = setrlimit(Resource::Memlock, unlimited) {
         tracing::warn!("remove memlock rlimit: {error} (relying on LimitMEMLOCK)");
+    }
+}
+
+/// The local API keeps idle clients up to its cap, and the unit file sets no `LimitNOFILE`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the start of a run does not call it yet")
+)]
+fn raise_file_limit() {
+    let maximum = getrlimit(Resource::Nofile).maximum;
+    let raised = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    if let Err(error) = setrlimit(Resource::Nofile, raised) {
+        tracing::warn!("raise the limit of open files: {error}");
     }
 }
 

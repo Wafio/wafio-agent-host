@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The origin of the entries the WAF agent jails; they go to a map no policy push clears.
-const JAIL: &str = "jail";
+pub(crate) const JAIL: &str = "jail";
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -131,20 +131,27 @@ fn without_entry(error: &str) -> String {
     message.to_owned()
 }
 
-/// Refuses an entry for this host before it asks whether the dataplane runs.
 pub(crate) fn add_blocked<F: HostFirewall>(
     firewall: Option<&F>,
     body: &[u8],
 ) -> Result<Answer, Answer> {
     let request = entries(body)?;
-    let list = request.entries.unwrap_or_default();
+    let jail = request.origin.as_deref() == Some(JAIL);
+    block(firewall, request.entries.unwrap_or_default(), jail)
+}
+
+/// Refuses an entry for this host before it asks whether the dataplane runs.
+pub(crate) fn block<F: HostFirewall>(
+    firewall: Option<&F>,
+    list: Vec<IpEntry>,
+    jail: bool,
+) -> Result<Answer, Answer> {
     if list.iter().any(|entry| reaches_this_host(&entry.ip)) {
         return Err(local_address(
             "loopback and unspecified addresses cannot be blocked",
         ));
     }
     let firewall = running(firewall)?;
-    let jail = request.origin.as_deref() == Some(JAIL);
     let (wanted, full) = if jail {
         // The WAF agent tells a full jail by the status.
         (ListChange::Jail(list), StatusCode::CONFLICT)

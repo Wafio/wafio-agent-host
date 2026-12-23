@@ -14,8 +14,8 @@ use crate::response::Answer;
 pub(crate) const MAX_BODY: usize = 4 << 20;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) async fn body(incoming: Incoming) -> Result<Bytes, Answer> {
-    let collected = Limited::new(incoming, MAX_BODY).collect();
+pub(crate) async fn body(incoming: Incoming, cap: usize) -> Result<Bytes, Answer> {
+    let collected = Limited::new(incoming, cap).collect();
     match tokio::time::timeout(BODY_TIMEOUT, collected).await {
         Ok(Ok(body)) => Ok(body.to_bytes()),
         Ok(Err(error)) if error.is::<LengthLimitError>() => Err(Answer::error(

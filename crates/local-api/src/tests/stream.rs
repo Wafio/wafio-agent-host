@@ -1,7 +1,9 @@
 //! What one stream is sent, tick by tick.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+use http_body_util::Either;
+use hyper::Method;
 use serde_json::{Value, json};
 use wafio_host_protect::Background;
 
@@ -10,8 +12,10 @@ use super::{
     support::{Log, Server, api, parse_frame},
 };
 use crate::{
+    request::Query,
+    response::Frames,
     router::Api,
-    sse::{Channel, Cursor, Stream, parse_channels},
+    sse::{self, Channel, Cursor, Stream, parse_channels},
 };
 
 type Host = Arc<Api<FakeFirewall, FakeTrace>>;
@@ -200,4 +204,19 @@ async fn a_policy_id_is_never_wrapped() {
         let reply = server.get(&format!("/api/ebpf/trace/policies/{id}")).await;
         assert_eq!(reply.status, status, "{id:?}: {}", reply.text());
     }
+}
+
+/// A client that does not read costs one waiting batch, whatever arrives meanwhile.
+#[tokio::test(start_paused = true)]
+async fn one_batch_waits_for_a_client_that_does_not_read() {
+    let host = host(100);
+    let response = sse::respond(host.clone(), &Method::GET, Query("channels=trace"));
+    let Either::Right(Frames(waiting)) = response.into_body() else {
+        panic!("a stream");
+    };
+    for _ in 0..8 {
+        fill(&host, 1);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+    assert_eq!(waiting.len(), 1);
 }

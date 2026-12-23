@@ -1,20 +1,25 @@
 //! What a local process cannot make the API hold or wait for.
 
-use std::{io, time::Duration};
+use std::{future::pending, io, net::SocketAddr, time::Duration};
 
+use hyper::Method;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpSocket, TcpStream},
+    sync::oneshot::{self, Receiver, error::TryRecvError},
 };
 
 use super::{
-    fakes::{FakeFirewall, FakeTrace},
-    support::{BEARER, Events, Server, api, call, exchange, request},
+    fakes::{FakeFirewall, FakeTrace, openat},
+    support::{BEARER, Events, Log, Server, api, call, exchange, request},
 };
 use crate::{
+    LocalToken,
+    connections::Connections,
+    refusals::Refusals,
     request::{MAX_BODY, Query},
     router::MAX_STREAMS,
-    server::MAX_CONNECTIONS,
     write_deadline::WriteDeadline,
 };
 
@@ -105,26 +110,124 @@ async fn a_refused_request_is_answered_before_its_body() {
     );
 }
 
-#[tokio::test]
-async fn connections_past_the_cap_wait() {
-    let server = bare_host().await;
-    let mut held = Vec::new();
-    for _ in 0..MAX_CONNECTIONS {
-        held.push(TcpStream::connect(server.addr).await.expect("a connection"));
-    }
-    let mut waiting = TcpStream::connect(server.addr).await.expect("a connection");
-    let asked = request("GET", "/healthz", None, None);
-    waiting
-        .write_all(asked.as_bytes())
-        .await
-        .expect("a request");
-    let mut byte = [0];
-    let early = tokio::time::timeout(Duration::from_millis(300), waiting.read(&mut byte));
-    assert!(early.await.is_err(), "answered past the cap");
+/// The test holds both ends of every connection.
+fn raise_file_limit() {
+    let maximum = getrlimit(Resource::Nofile).maximum;
+    let raised = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    setrlimit(Resource::Nofile, raised).expect("more open files");
+}
 
-    held.pop();
-    let late = tokio::time::timeout(Duration::from_secs(10), waiting.read(&mut byte));
-    assert_eq!(late.await.expect("an answer").expect("a byte"), 1);
+/// Whether the server has closed the connection.
+async fn evicted(socket: &mut TcpStream) -> bool {
+    let mut byte = [0];
+    let read = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut byte));
+    matches!(read.await, Ok(Ok(0) | Err(_)))
+}
+
+#[tokio::test]
+async fn idle_clients_cannot_keep_the_holder_of_the_token_out() {
+    raise_file_limit();
+    let mut host = api(None::<FakeFirewall>, None::<FakeTrace>, None);
+    host.jail_token = Some(LocalToken::fixed("jail-token"));
+    let server = Server::start(host).await;
+    let status = request("GET", "/api/ebpf/status", Some(BEARER), None);
+    let push = r#"{"entries":[{"ip":"192.0.2.9","ttl_ms":1}],"origin":"jail"}"#;
+    let jail = request(
+        "POST",
+        "/api/ebpf/blocklist",
+        Some("Bearer jail-token"),
+        Some(push),
+    );
+    let mut trusted = TcpStream::connect(server.addr).await.expect("a connection");
+    let mut jailer = TcpStream::connect(server.addr).await.expect("a connection");
+    let reply = exchange(&mut trusted, status.as_bytes()).await;
+    assert_eq!(reply.expect("an answer").status, 200);
+    let reply = exchange(&mut jailer, jail.as_bytes()).await;
+    assert_eq!(reply.expect("an answer").status, 503);
+
+    let mut idle = Vec::new();
+    for _ in 0..1100 {
+        idle.push(TcpStream::connect(server.addr).await.expect("a connection"));
+    }
+    assert_eq!(server.get("/api/ebpf/status").await.status, 200);
+    // The oldest ones made room: the jail token alone does not keep a place.
+    assert!(evicted(&mut jailer).await);
+    assert!(evicted(&mut idle[0]).await);
+    let reply = exchange(&mut trusted, status.as_bytes()).await;
+    assert_eq!(reply.expect("still open").status, 200);
+}
+
+/// A connection that stays open until the server ends it, which `ended` then learns.
+fn hold(connections: &mut Connections, trusted: bool) -> Receiver<()> {
+    let (alive, ended) = oneshot::channel::<()>();
+    connections.open(move |trust| {
+        if trusted {
+            trust.grant();
+        }
+        async move {
+            let _alive = alive;
+            pending::<()>().await;
+        }
+    });
+    ended
+}
+
+#[tokio::test]
+async fn a_newcomer_is_turned_away_when_every_connection_has_shown_the_token() {
+    let mut connections = Connections::new(2);
+    let mut first = hold(&mut connections, true);
+    let plain = hold(&mut connections, false);
+    let mut second = hold(&mut connections, true);
+    assert!(plain.await.is_err(), "the plain one makes room");
+    assert!(hold(&mut connections, false).await.is_err(), "turned away");
+    for held in [&mut first, &mut second] {
+        assert_eq!(held.try_recv(), Err(TryRecvError::Empty));
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_ends_the_connection() {
+    let server = bare_host().await;
+    let mut socket = TcpStream::connect(server.addr).await.expect("a connection");
+    let asked = request("GET", "/api/ebpf/status", None, None);
+    let reply = exchange(&mut socket, asked.as_bytes()).await;
+    assert_eq!(reply.expect("an answer").headers["connection"], "close");
+    assert!(evicted(&mut socket).await);
+}
+
+#[tokio::test]
+async fn a_flood_of_refused_changes_is_one_line_in_the_log() {
+    let server = bare_host().await;
+    let log = Log::capture();
+    for _ in 0..20 {
+        server.call("POST", "/api/ebpf/blocklist", None, None).await;
+    }
+    let lines = log.lines("local API: refused");
+    assert!((1..=3).contains(&lines.len()), "{lines:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_line_carries_the_number_of_refusals() {
+    let refusals = Refusals::default();
+    let log = Log::capture();
+    let peer: SocketAddr = "127.0.0.1:9".parse().expect("an address");
+    let note = || refusals.note(&Method::POST, "/api/x", peer);
+    for _ in 0..5000 {
+        note();
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    note();
+    note();
+    let lines = log.lines("local API: refused");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].ends_with(": missing or invalid token"), "{lines:?}");
+    assert!(
+        lines[1].ends_with("token (5000 refusals since the last line)"),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test]
@@ -203,6 +306,30 @@ async fn a_stream_outlives_the_request_limits() {
 
 #[tokio::test(start_paused = true)]
 async fn a_client_that_takes_nothing_is_dropped() {
+    // Far more than the sockets of both ends buffer.
+    let trace = FakeTrace::with_ring(512);
+    let mut large = openat();
+    large.args = "x".repeat(32 << 10).into();
+    for _ in 0..512 {
+        trace.push(large.clone());
+    }
+    let server = Server::start(api(None::<FakeFirewall>, Some(trace), None)).await;
+    let socket = TcpSocket::new_v4().expect("a socket");
+    socket.set_recv_buffer_size(4096).expect("a small buffer");
+    let mut stuck = socket.connect(server.addr).await.expect("a connection");
+    let path = "/api/ebpf/trace/events?limit=512";
+    let asked = request("GET", path, Some(BEARER), None);
+    stuck
+        .write_all(asked.as_bytes())
+        .await
+        .expect("a request");
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    let taken = closed(&mut stuck).await.len();
+    assert!(taken < 16 << 20, "the whole answer of {taken} bytes was kept");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_client_is_not_a_stuck_one() {
     let limit = Duration::from_secs(30);
     let (near, _far) = tokio::io::duplex(8);
     let mut stuck = WriteDeadline::new(near, limit);

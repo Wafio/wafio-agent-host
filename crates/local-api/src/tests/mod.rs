@@ -2,6 +2,7 @@ mod access;
 mod fakes;
 mod firewall;
 mod goldens;
+mod jail;
 mod limits;
 mod stream;
 mod support;
