@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -39,6 +40,7 @@ type ContainerInfo struct {
 // lookups by cgroup_id (the key available in every eBPF event): the init
 // process's cgroups plus every cgroup below the container's runtime cgroup
 // (see container_cgroup.go); an unknown ID triggers a rate-limited rescan.
+// Past the walk budget an event's own process decides (EnrichProcess).
 //
 // If the Docker socket is not available (non-containerized host), the enricher
 // degrades gracefully: all Enrich calls return nil.
@@ -62,6 +64,11 @@ type ContainerEnricher struct {
 	lastRescan        time.Time
 	minRescanInterval time.Duration
 	walkHook          func()
+
+	// truncated: a walk hit cgroupWalkBudget, so the maps do not hold every
+	// cgroup of the containers. readCgroup is readInitCgroup, replaced in tests.
+	truncated  bool
+	readCgroup func(pid int) (string, uint64)
 }
 
 const (
@@ -97,6 +104,7 @@ func NewContainerEnricher() *ContainerEnricher {
 		cgroupFS:          cgroup2FS(),
 		minRescanInterval: defaultMinRescanInterval,
 		refreshInterval:   containerReconcileTTL,
+		readCgroup:        readInitCgroup,
 	}
 	e.setSocket(containerSocketCandidates()[0])
 	return e
@@ -297,6 +305,7 @@ func (e *ContainerEnricher) enrichContainerNow(containerID string) {
 // container already known keeps the cgroups below its own root.
 func (e *ContainerEnricher) upsertContainer(info *ContainerInfo) {
 	var below map[uint64]*ContainerInfo
+	truncated := false
 	if info.CgroupRoot != "" {
 		e.mu.RLock()
 		roots := make(map[string]*ContainerInfo, len(e.byRoot)+1)
@@ -306,7 +315,8 @@ func (e *ContainerEnricher) upsertContainer(info *ContainerInfo) {
 		e.mu.RUnlock()
 		roots[info.CgroupRoot] = info
 		below = make(map[uint64]*ContainerInfo)
-		found, _ := walkCgroupSubtree(e.cgroupFS, info.CgroupRoot, cgroupWalkBudget)
+		var found map[uint64]string
+		found, truncated = walkCgroupSubtree(e.cgroupFS, info.CgroupRoot, cgroupWalkBudget)
 		for id, rel := range found {
 			if containerForCgroupPath(rel, roots) == info {
 				below[id] = info
@@ -317,6 +327,7 @@ func (e *ContainerEnricher) upsertContainer(info *ContainerInfo) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.available = true
+	e.setTruncatedLocked(e.truncated || truncated)
 	if len(info.ContainerID) >= 12 {
 		e.byShortID[info.ContainerID[:12]] = info
 	}
@@ -371,6 +382,46 @@ func (e *ContainerEnricher) Enrich(cgroupID uint64) *ContainerInfo {
 	}
 	// Possibly a sub-cgroup created since the last walk.
 	return e.rescanFor(cgroupID)
+}
+
+// EnrichProcess is Enrich for an event of process pid. After a truncated walk
+// the process's own cgroup answers for an ID the maps do not hold.
+func (e *ContainerEnricher) EnrichProcess(cgroupID uint64, pid uint32) *ContainerInfo {
+	if info, known := e.EnrichCached(cgroupID); known {
+		return info
+	}
+	e.mu.RLock()
+	truncated := e.truncated
+	e.mu.RUnlock()
+	if truncated && pid != 0 {
+		// The ID must match: the process may have moved, or the PID be reused.
+		if dir, id := e.readCgroup(int(pid)); id == cgroupID {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			info := containerForCgroupPath(dir, e.byRoot)
+			if info != nil {
+				e.byCgroupID[cgroupID] = info
+			} else {
+				e.markUnmatchedLocked(cgroupID)
+			}
+			return info
+		}
+	}
+	return e.Enrich(cgroupID)
+}
+
+func (e *ContainerEnricher) markUnmatchedLocked(cgroupID uint64) {
+	if len(e.unmatched) >= maxUnmatchedCgroups {
+		clear(e.unmatched)
+	}
+	e.unmatched[cgroupID] = time.Now()
+}
+
+func (e *ContainerEnricher) setTruncatedLocked(truncated bool) {
+	if truncated && !e.truncated {
+		log.Printf("[container] a container has more than %d cgroups: events of the others are attributed through their process, and may show as host after it exits", cgroupWalkBudget)
+	}
+	e.truncated = truncated
 }
 
 // EnrichCached is Enrich from the lookup maps alone: it never walks the
@@ -441,7 +492,8 @@ func (e *ContainerEnricher) applySnapshot(containers []*ContainerInfo) {
 			newByRoot[info.CgroupRoot] = info
 		}
 	}
-	for id, owner := range e.walkRoots(newByRoot) {
+	found, truncated := e.walkRoots(newByRoot)
+	for id, owner := range found {
 		if _, exists := newByCgroup[id]; !exists {
 			newByCgroup[id] = owner
 		}
@@ -453,6 +505,7 @@ func (e *ContainerEnricher) applySnapshot(containers []*ContainerInfo) {
 	e.byRoot = newByRoot
 	e.unmatched = make(map[uint64]time.Time)
 	e.available = true
+	e.setTruncatedLocked(truncated)
 	e.mu.Unlock()
 }
 

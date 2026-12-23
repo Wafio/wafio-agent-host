@@ -600,7 +600,7 @@ func (pc *PushClient) enrichTraceEvent(e *wafebpf.TraceEvent) {
 	if pc.containerEnricher == nil || e.CgroupID == 0 {
 		return
 	}
-	pc.addContainerInfo(e, pc.containerEnricher.Enrich(e.CgroupID))
+	pc.addContainerInfo(e, pc.containerEnricher.EnrichProcess(e.CgroupID, e.PID))
 }
 
 // enrichTraceCached is enrichTraceEvent from the enricher's maps alone, with
