@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use rustix::time::{ClockId, clock_gettime};
+use wafio_host_bpf::PerCpu;
 use wafio_host_bpf::abi::{
     DeferredSignal, LsmArm, LsmCtl, LsmNameKey, LsmPathKey, LsmSlot, TraceEnforceRule,
     TracePriorityCtl, TracePriorityRule,
@@ -26,6 +27,7 @@ pub struct FakeSignals {
     pub outcome: Mutex<KillOutcome>,
     pub supported: bool,
     pub killed: Mutex<Vec<(u32, u64)>>,
+    on_signal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl FakeSignals {
@@ -34,6 +36,14 @@ impl FakeSignals {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Runs `check` during the next signal, while the row of that kill has no result.
+    pub fn during_the_next_signal(&self, check: impl FnOnce() + Send + 'static) {
+        *self
+            .on_signal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(check));
     }
 
     pub fn answer(&self, outcome: KillOutcome) {
@@ -47,6 +57,14 @@ impl Signals for FakeSignals {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((process.pid, process.start_ns));
+        let check = self
+            .on_signal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(check) = check {
+            check();
+        }
         self.outcome
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -90,6 +108,7 @@ pub struct LsmFakes {
     pub slots: FakeMap<u32, LsmSlot>,
     pub names: FakeMap<LsmNameKey, u64>,
     pub paths: FakeMap<LsmPathKey, u64>,
+    pub stats: FakeMap<u32, PerCpu<u64>>,
     pub arm_task: FakeMap<u32, LsmArm>,
     pub arm_cgroup: FakeMap<u64, LsmArm>,
     pub arm_until: FakeMap<u32, u64>,
@@ -127,6 +146,7 @@ impl Setup {
             slots: FakeMap::array(64),
             names: FakeMap::new(1024),
             paths: FakeMap::new(1024),
+            stats: FakeMap::array(3),
             arm_task: FakeMap::new(self.task_arms),
             arm_cgroup: FakeMap::new(1024),
             arm_until: FakeMap::array(1),
@@ -146,6 +166,7 @@ impl Setup {
             maps.slots = lsm.slots.boxed();
             maps.names = lsm.names.boxed();
             maps.paths = lsm.paths.boxed();
+            maps.stats = lsm.stats.boxed();
             maps.arm_task = lsm.arm_task.boxed();
             maps.arm_cgroup = lsm.arm_cgroup.boxed();
             maps.arm_until = lsm.arm_until.boxed();
@@ -162,6 +183,7 @@ impl Setup {
             outcome: Mutex::new(self.outcome),
             supported: self.supported,
             killed: Mutex::default(),
+            on_signal: Mutex::default(),
         });
         let settings = EnforceSettings {
             agent_pid,

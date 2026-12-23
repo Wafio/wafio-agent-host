@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::thread;
 use std::time::Duration;
 
 use support::{Host, PID, START_NS, Setup, event, host, now_ns, policy};
@@ -32,11 +33,21 @@ fn key(chain: &str, entity: Entity) -> EntityKey {
 }
 
 fn arm(chain: &str, entity: Entity, names: &[&str], public_only: bool) -> ChainStep {
+    arm_for(Duration::from_secs(60), chain, entity, names, public_only)
+}
+
+fn arm_for(
+    within: Duration,
+    chain: &str,
+    entity: Entity,
+    names: &[&str],
+    public_only: bool,
+) -> ChainStep {
     ChainStep::Arm(ArmRequest {
         key: key(chain, entity),
         event_names: names.iter().map(|name| (*name).to_owned()).collect(),
         public_only,
-        within: Duration::from_secs(60),
+        within,
     })
 }
 
@@ -148,22 +159,117 @@ async fn nothing_is_armed_that_would_deny_more_than_the_chain_says() {
 }
 
 #[tokio::test]
-async fn a_full_map_refuses_a_new_arm_and_drops_none() {
+async fn a_full_map_drops_no_arm_and_takes_a_new_one_once_one_ended() {
     let host = armable(Setup {
         task_arms: 2,
         ..Setup::default()
     })
     .await;
-    for pid in [PID, PID + 1, PID + 2] {
-        let entity = Entity::Process {
-            pid,
-            start_ns: START_NS,
-        };
-        step(&host, &[arm("k", entity, &["execve"], false)]);
+    // The cgroups have a map of their own, so they take no room from the processes.
+    for id in [42, 43] {
+        step(&host, &[arm("k", Entity::Cgroup(id), &["execve"], false)]);
     }
-    let held: Vec<u32> = host.lsm.arm_task.entries().iter().map(|e| e.0).collect();
-    assert_eq!(held, [PID, PID + 1]);
-    assert_eq!(host.enforcer.status().chain_arms, 2);
+    let process = |pid| Entity::Process {
+        pid,
+        start_ns: START_NS,
+    };
+    let soon = Duration::from_millis(500);
+    step(
+        &host,
+        &[
+            arm_for(soon, "k", process(PID), &["execve"], false),
+            arm("k", process(PID + 1), &["execve"], false),
+            arm("k", process(PID + 2), &["execve"], false),
+        ],
+    );
+    let held = || -> Vec<u32> { host.lsm.arm_task.entries().iter().map(|e| e.0).collect() };
+    assert_eq!(held(), [PID, PID + 1]);
+    assert_eq!(host.enforcer.status().chain_arms, 4);
+
+    thread::sleep(soon);
+    step(&host, &[arm("k", process(PID + 2), &["execve"], false)]);
+    assert_eq!(held(), [PID + 1, PID + 2]);
+}
+
+#[tokio::test]
+async fn an_arm_that_ended_stops_denying_while_a_longer_one_of_its_entry_goes_on() {
+    let host = armable(Setup::default()).await;
+    let container = Entity::Cgroup(42);
+    let soon = Duration::from_millis(200);
+    step(
+        &host,
+        &[
+            arm("a", container, &["execve"], false),
+            arm("b", container, &["connect"], false),
+            arm("c", PROCESS, &["connect"], true),
+            arm_for(soon, "d", PROCESS, &["connect"], false),
+        ],
+    );
+    // A completed chain denies for a second more.
+    let completed = ChainStep::Complete(Completion {
+        key: key("a", container),
+        label: "drop and run".into(),
+    });
+    step(&host, &[completed]);
+    let cgroup = || host.lsm.arm_cgroup.entries()[0].1;
+    assert_eq!(cgroup().hooks, EXEC | CONNECT);
+    assert_eq!(armed(&host).unwrap().flags, 0);
+
+    thread::sleep(Duration::from_millis(1100));
+    host.enforcer.take_outcomes(&mut Vec::new());
+    assert_eq!(cgroup().hooks, CONNECT);
+    assert_eq!(armed(&host).unwrap().flags, LSM_ARM_PUBLIC);
+}
+
+#[tokio::test]
+async fn a_later_process_with_the_id_starts_clean_and_the_earlier_one_cannot_touch_its_arms() {
+    let host = armable(Setup::default()).await;
+    let later = Entity::Process {
+        pid: PID,
+        start_ns: START_NS + 1_000_000_000,
+    };
+    step(&host, &[arm("a", PROCESS, &["execve"], false)]);
+    step(&host, &[arm("b", later, &["connect"], false)]);
+    let entry = armed(&host).unwrap();
+    assert_eq!(
+        (entry.start_ticks, entry.hooks),
+        (START_TICKS + 100, CONNECT)
+    );
+
+    // The other ring thread reads these late.
+    step(&host, &[arm("a", PROCESS, &["execve"], false)]);
+    step(&host, &[ChainStep::Disarm(key("b", PROCESS))]);
+    assert_eq!(armed(&host), Some(entry));
+}
+
+#[tokio::test]
+async fn a_shorter_arm_of_another_process_leaves_the_deadline_of_the_longer_one() {
+    let host = armable(Setup::default()).await;
+    step(&host, &[arm("k", PROCESS, &["execve"], false)]);
+    let longest = host.lsm.arm_until.entries()[0].1;
+    let other = Entity::Process {
+        pid: PID + 1,
+        start_ns: START_NS,
+    };
+    let shorter = Duration::from_secs(5);
+    step(&host, &[arm_for(shorter, "k", other, &["execve"], false)]);
+    assert_eq!(host.lsm.arm_until.entries()[0].1, longest);
+}
+
+#[tokio::test]
+async fn clearing_goes_on_past_an_arm_that_cannot_be_removed() {
+    let host = armable(Setup::default()).await;
+    step(
+        &host,
+        &[
+            arm("k", PROCESS, &["execve"], false),
+            arm("k", Entity::Cgroup(42), &["execve"], false),
+        ],
+    );
+    host.lsm.arm_task.fail_after(0);
+    host.enforcer.clear_arms();
+    assert!(host.lsm.arm_cgroup.entries().is_empty());
+    assert_eq!(host.lsm.arm_until.entries()[0].1, 0);
 }
 
 #[tokio::test]
