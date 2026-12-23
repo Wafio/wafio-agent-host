@@ -598,7 +598,8 @@ func TestProtectedRefreshLoopLimitsChangeRefreshes(t *testing.T) {
 		}
 	}
 
-	before, start := images.iterated(), time.Now()
+	start := time.Now() // before the count, so the time covers every refresh counted
+	before := images.iterated()
 	for i := range renames {
 		replace(fmt.Sprintf("%s.%d", agent, i))
 		time.Sleep(10 * time.Millisecond)
