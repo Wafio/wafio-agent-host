@@ -32,6 +32,9 @@ type detectedSSHPorts struct {
 	// socketOnly: root's ports are those of a systemd socket that no SSH
 	// daemon holds, and guard has 22 besides them.
 	socketOnly bool
+	// userOnly: root owns no SSH listener, and guard has 22 besides the ports
+	// of the other users' daemons.
+	userOnly bool
 }
 
 var sshdPortsCache struct {
@@ -65,7 +68,8 @@ func sshPorts() detectedSSHPorts {
 
 // DetectSSHDPorts returns the TCP ports the SSH daemon listens on (sorted,
 // unique), cached for a minute: those of sockets root owns or, when it owns
-// none, those of other users, and 22 besides a systemd socket no daemon holds.
+// none, those of other users and 22, and 22 besides a systemd socket no daemon
+// holds.
 // Nil when none was found or the platform cannot tell; the guard then falls
 // back to 22.
 func DetectSSHDPorts() []uint16 { return sshPorts().guard }
@@ -76,34 +80,47 @@ func DetectSSHDPorts() []uint16 { return sshPorts().guard }
 func NamedSSHPorts() []uint16 { return sshPorts().named }
 
 // ValidateHostFirewall is the lockout guard of the control plane and the local
-// API, with a warning when a state passes only by the 22 that DetectSSHDPorts
-// adds beside a systemd socket.
+// API, with a warning when a state passes by only one side of a list to which
+// DetectSSHDPorts added 22.
 func ValidateHostFirewall(in FirewallSafetyInput, exemptions bool) ([]FirewallWarning, error) {
 	warnings, err := hostpolicy.ValidateHostFirewall(in, exemptions)
 	if err != nil {
 		return warnings, err
 	}
 	found := sshPorts()
-	if !found.socketOnly || !slices.Equal(in.SSHPorts, found.guard) {
+	if !(found.socketOnly || found.userOnly) || !slices.Equal(in.SSHPorts, found.guard) {
 		return warnings, nil
 	}
-	return append(warnings, assumedBesideSocket(in, exemptions)...), nil
+	return append(warnings, assumedPort(in, exemptions, found.socketOnly)...), nil
 }
 
-// assumedBesideSocket is the warning for a state that passes the guard with 22
-// and not with the socket's ports alone.
-func assumedBesideSocket(in FirewallSafetyInput, exemptions bool) []FirewallWarning {
-	in.SSHPorts = slices.DeleteFunc(slices.Clone(in.SSHPorts), func(p uint16) bool { return p == hostpolicy.DefaultSSHPort })
-	if len(in.SSHPorts) == 0 {
+// assumedPort is the warning for a state that passes the guard with 22 and not
+// with the ports found alone, or, when only other users' daemons listen, with
+// those and not with 22 alone.
+func assumedPort(in FirewallSafetyInput, exemptions, socketOnly bool) []FirewallWarning {
+	listed := slices.DeleteFunc(slices.Clone(in.SSHPorts), func(p uint16) bool { return p == hostpolicy.DefaultSSHPort })
+	if len(listed) == 0 {
 		return nil
 	}
-	if _, err := hostpolicy.ValidateHostFirewall(in, exemptions); err == nil {
-		return nil
+	passes := func(ports []uint16) bool {
+		in.SSHPorts = ports
+		_, err := hostpolicy.ValidateHostFirewall(in, exemptions)
+		return err == nil
+	}
+	found := "A systemd socket listens for SSH and no SSH daemon runs"
+	if socketOnly {
+		if passes(listed) {
+			return nil
+		}
+	} else {
+		found = "No SSH daemon of root listens, only one of another user"
+		if passes(listed) && passes([]uint16{hostpolicy.DefaultSSHPort}) {
+			return nil
+		}
 	}
 	return []FirewallWarning{{
-		Code: hostpolicy.WarnSSHPortAssumed,
-		Message: "A systemd socket listens for SSH and no SSH daemon runs, so the lockout check also takes 22/tcp. " +
-			"Make sure the port you administer the host on is allowed.",
+		Code:    hostpolicy.WarnSSHPortAssumed,
+		Message: found + ", so the lockout check also takes 22/tcp. Make sure the port you administer the host on is allowed.",
 	}}
 }
 

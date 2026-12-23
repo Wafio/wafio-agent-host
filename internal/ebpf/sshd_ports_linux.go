@@ -16,8 +16,8 @@ import (
 // daemon process holds (comm and executable base name), or that PID 1 holds for
 // socket activation on a port of socketUnitPorts. The ports of the sockets root
 // owns count. When it owns none, those of other users do, beyond loopback when
-// there is one (a session's forwarded port listens there). procRoot is where
-// /proc is mounted.
+// there is one (a session's forwarded port listens there), and 22 with them.
+// procRoot is where /proc is mounted.
 func readSSHDPorts(procRoot string) detectedSSHPorts {
 	var found detectedSSHPorts
 	procs, err := os.ReadDir(procRoot)
@@ -82,10 +82,12 @@ func readSSHDPorts(procRoot string) detectedSSHPorts {
 		found.guard = sortedUniquePorts(append(rootPorts, hostpolicy.DefaultSSHPort))
 	case len(rootPorts) > 0:
 		found.guard = sortedUniquePorts(rootPorts)
-	case len(outside) > 0:
-		found.guard = sortedUniquePorts(outside)
-	default:
-		found.guard = sortedUniquePorts(loopback)
+	case len(outside)+len(loopback) > 0:
+		if len(outside) == 0 {
+			outside = loopback
+		}
+		found.userOnly = true
+		found.guard = sortedUniquePorts(append(outside, hostpolicy.DefaultSSHPort))
 	}
 	return found
 }

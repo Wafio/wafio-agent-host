@@ -133,8 +133,9 @@ permanent ALLOW rule for SSH, and one SSH port must be allowed. A listener is an
 SSH one when an `sshd` or `dropbear` process holds it, or when systemd holds it
 for socket activation, on 22 or on a port that an `ssh*.socket` unit names. The
 ports of sockets that root owns count. When root owns none, those of other users
-count, beyond loopback when there is one. With no SSH listener at all, the port
-is 22. While only a systemd socket listens and no SSH daemon of root holds a
+count, beyond loopback when there is one, and 22 counts with them, with the
+warning `SSH_PORT_ASSUMED` when a state does not open both. With no SSH listener
+at all, the port is 22. While only a systemd socket listens and no SSH daemon of root holds a
 port, 22 counts as well, with the warning `SSH_PORT_ASSUMED`.
 
 At start the agent restores the saved policy. It looks the control plane up

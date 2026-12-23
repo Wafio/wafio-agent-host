@@ -78,16 +78,16 @@ func TestReadSSHDPorts(t *testing.T) {
 		accepts []uint16
 	}{
 		"root only":                  {procs: []sshProc{root}, ports: []uint16{22}, accepts: []uint16{22}},
-		"other user only":            {procs: []sshProc{user}, ports: []uint16{2222}, accepts: []uint16{2222}},
+		"other user only":            {procs: []sshProc{user}, ports: []uint16{22, 2222}, accepts: []uint16{22, 2222}},
 		"both":                       {procs: []sshProc{root, user}, ports: []uint16{22}, accepts: []uint16{22}},
 		"socket activated on 22":     {procs: []sshProc{{name: "systemd", listen: []string{any4(22), any4(111)}}, user}, ports: []uint16{22}, accepts: []uint16{22}},
 		"socket activated elsewhere": {procs: []sshProc{{name: "systemd", listen: []string{any4(2200), any4(111)}}, user}, unit: "[Socket]\nListenStream=\nListenStream = [::]:2200\nListenStream=/run/ssh.sock\n", ports: []uint16{22, 2200}, accepts: []uint16{22, 2200}},
 		"socket a root daemon holds": {procs: []sshProc{{name: "systemd", listen: []string{any4(2200)}}, {uid: 0, listen: []string{any4(2200)}}}, unit: "[Socket]\nListenStream=2200\n", ports: []uint16{2200}, accepts: []uint16{2200}},
 		"nothing found":              {accepts: []uint16{22}},
-		"22 held by another service": {procs: []sshProc{{name: "docker-proxy", listen: []string{any4(22)}}, user}, ports: []uint16{2222}, accepts: []uint16{2222}},
-		"session forward":            {procs: []sshProc{user, {uid: 1000, listen: []string{loop4(6010)}}}, ports: []uint16{2222}, accepts: []uint16{2222}},
-		"other user on loopback":     {procs: []sshProc{{uid: 1000, listen: []string{loop4(2222)}}}, ports: []uint16{2222}, accepts: []uint16{2222}},
-		"many ports":                 {procs: []sshProc{flood, {uid: 1000, listen: []string{any4(2222)}}}, ports: []uint16{1100, 1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 2222}, accepts: []uint16{2222}},
+		"22 held by another service": {procs: []sshProc{{name: "docker-proxy", listen: []string{any4(22)}}, user}, ports: []uint16{22, 2222}, accepts: []uint16{22, 2222}},
+		"session forward":            {procs: []sshProc{user, {uid: 1000, listen: []string{loop4(6010)}}}, ports: []uint16{22, 2222}, accepts: []uint16{22, 2222}},
+		"other user on loopback":     {procs: []sshProc{{uid: 1000, listen: []string{loop4(2222)}}}, ports: []uint16{22, 2222}, accepts: []uint16{22, 2222}},
+		"many ports":                 {procs: []sshProc{flood, {uid: 1000, listen: []string{any4(2222)}}}, ports: []uint16{22, 1100, 1101, 1102, 1103, 1104, 1105, 1106, 1107, 1108, 1109, 2222}, accepts: []uint16{22, 2222}},
 		"many ports beside root":     {procs: []sshProc{flood, root}, ports: []uint16{22}, accepts: []uint16{22}},
 	} {
 		proc := fakeSSHProc(t, tc.procs...)
@@ -120,27 +120,43 @@ func TestReadSSHDPorts(t *testing.T) {
 	}
 }
 
-// The 22 taken beside a systemd socket is named in a warning where the state
-// passes by it alone.
-func TestPortBesideSocketWarns(t *testing.T) {
-	sshdPortsCache.mu.Lock()
-	sshdPortsCache.found = detectedSSHPorts{guard: []uint16{22, 2222}, socketOnly: true}
-	sshdPortsCache.at = time.Now()
-	sshdPortsCache.mu.Unlock()
+// The 22 the guard takes besides what listens is named in a warning where the
+// state passes by one side of the two alone.
+func TestAssumedPortWarns(t *testing.T) {
 	t.Cleanup(func() {
 		sshdPortsCache.mu.Lock()
 		defer sshdPortsCache.mu.Unlock()
 		sshdPortsCache.found, sshdPortsCache.at = detectedSSHPorts{}, time.Time{}
 	})
-	for allowed, warns := range map[uint16]bool{22: true, 2222: false} {
+	both := []uint16{22, 2222}
+	for name, tc := range map[string]struct {
+		found   detectedSSHPorts
+		allowed []uint16
+		warns   bool
+	}{
+		"socket, 22":        {detectedSSHPorts{guard: both, socketOnly: true}, []uint16{22}, true},
+		"socket, its port":  {detectedSSHPorts{guard: both, socketOnly: true}, []uint16{2222}, false},
+		"user daemon, 22":   {detectedSSHPorts{guard: both, userOnly: true}, []uint16{22}, true},
+		"user daemon, its":  {detectedSSHPorts{guard: both, userOnly: true}, []uint16{2222}, true},
+		"user daemon, both": {detectedSSHPorts{guard: both, userOnly: true}, both, false},
+		"user daemon on 22": {detectedSSHPorts{guard: []uint16{22}, userOnly: true}, []uint16{22}, false},
+		"root daemon":       {detectedSSHPorts{guard: []uint16{2222}}, []uint16{2222}, false},
+	} {
+		sshdPortsCache.mu.Lock()
+		sshdPortsCache.found, sshdPortsCache.at = tc.found, time.Now()
+		sshdPortsCache.mu.Unlock()
+		var rules []PortPolicyAPI
+		for _, port := range tc.allowed {
+			rules = append(rules, PortPolicyAPI{Port: port, Proto: "tcp", Direction: "ingress", Action: "allow"})
+		}
 		warnings, err := ValidateHostFirewall(FirewallSafetyInput{
 			Config:           guardConfig(),
 			PortPolicyConfig: &PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"},
-			PortPolicies:     []PortPolicyAPI{{Port: allowed, Proto: "tcp", Direction: "ingress", Action: "allow"}},
+			PortPolicies:     rules,
 			SSHPorts:         DetectSSHDPorts(),
 		}, true)
-		if got := slices.ContainsFunc(warnings, func(w FirewallWarning) bool { return w.Code == "SSH_PORT_ASSUMED" }); err != nil || got != warns {
-			t.Errorf("only %d allowed: warns=%t err=%v, want warns=%t", allowed, got, err, warns)
+		if got := slices.ContainsFunc(warnings, func(w FirewallWarning) bool { return w.Code == "SSH_PORT_ASSUMED" }); err != nil || got != tc.warns {
+			t.Errorf("%s: warns=%t err=%v, want warns=%t", name, got, err, tc.warns)
 		}
 	}
 }
