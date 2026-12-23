@@ -188,6 +188,22 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
+### Matches that only alert
+
+A Kill policy kills on what the agent read for certain. When a policy matches
+only one of the following, the agent records an alert and does not kill:
+
+- the new name of a rename;
+- a path whose directory is not known: a relative path of a process that has
+  exited, a chown by relative name, a `..` that steps back over a symlink, or a
+  path below `/proc/self/cwd` or `/proc/self/fd`;
+- a path below `/proc/self/root`, read without that prefix;
+- a path or address the kernel could not read from the process.
+
+An Alert policy treats these as matches. A relative exec path is matched by its
+full path when the file there is the program or script that runs; otherwise it
+stays as the process wrote it.
+
 ### Correlation chains that kill
 
 A correlation chain of the project set to kill (dashboard: Correlation chains,

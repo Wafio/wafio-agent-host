@@ -37,8 +37,13 @@ func TestKillCandidateOpenNames(t *testing.T) {
 		{"alert, disabled, no filename", policySet(
 			EnforcementPolicy{Enabled: true, Action: "alert", MinSeverity: "high", MatchFilename: "/etc/shadow"},
 			EnforcementPolicy{Enabled: false, Action: "kill", MinSeverity: "high", MatchFilename: "/etc/shadow"},
-			EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchComm: "cat"},
 		), nameSet()},
+		{"no filename: the files raised to high", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchComm: "cat"}),
+			nameSet("shadow", "etc")},
+		{"no filename: the files raised to medium", policySet(EnforcementPolicy{Enabled: true, Action: "kill", EventTypes: []string{"openat"}, MinSeverity: "medium"}),
+			nameSet("shadow", "etc", "gshadow", "master.passwd", "proc", "sys")},
+		{"no filename: no open is raised to critical", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "critical"}),
+			nameSet()},
 		{"root, dot and empty terms name nothing", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchFilename: "/, ., .., ,/etc/.."}),
 			nameSet()},
 	}

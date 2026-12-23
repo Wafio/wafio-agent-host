@@ -81,17 +81,25 @@ type killRoutes struct {
 // type already) with a match_filename, the last component of each term is
 // listed. The kernel routes an openat whose final component is listed, or,
 // opened for writing, any of whose components is (a directory term:
-// /etc/sudoers.d/, /proc/, raised by the agent only for a write).
+// /etc/sudoers.d/, /proc/, raised by the agent only for a write). A policy
+// with no match_filename gets the names of the files the agent raises to its
+// severity (raisedOpenNames).
 func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]struct{} {
 	names := make(map[string]struct{})
 	for _, p := range policies {
-		if !p.Enabled || ParseActionName(p.Action) != ActionKill || p.MatchFilename == "" ||
+		if !p.Enabled || ParseActionName(p.Action) != ActionKill ||
 			strings.TrimSpace(p.MatchDestIP) != "" || ParseSeverityName(p.MinSeverity) == SevInfo {
 			continue
 		}
 		if len(p.EventTypes) > 0 && !slices.ContainsFunc(p.EventTypes, func(n string) bool {
 			return strings.EqualFold(strings.TrimSpace(n), TraceEventTypes[TraceOpen].Name)
 		}) {
+			continue
+		}
+		if p.MatchFilename == "" {
+			for _, name := range raisedOpenNames(ParseSeverityName(p.MinSeverity)) {
+				names[name] = struct{}{}
+			}
 			continue
 		}
 		for _, term := range strings.Split(p.MatchFilename, ",") {
@@ -101,6 +109,20 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]s
 		}
 	}
 	return names
+}
+
+// raisedOpenNames lists what sensitiveOpenSeverity and relativeSensitiveSeverity
+// can raise to minSev or above. "etc" stands for the passwd and sudoers writes:
+// the kernel routes a listed directory only for a write, while listing the file
+// names would route every read of /etc/passwd.
+func raisedOpenNames(minSev uint32) []string {
+	switch {
+	case minSev > SevHigh:
+		return nil
+	case minSev > SevMedium:
+		return []string{"shadow", "etc"}
+	}
+	return []string{"shadow", "etc", "gshadow", "master.passwd", "proc", "sys"}
 }
 
 // finalPathComponent returns the lowercased last component of a filename
@@ -300,11 +322,11 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 		}) {
 			continue
 		}
-		for _, term := range strings.Split(p.MatchFilename, ",") {
+		for _, term := range matchTerms(p.MatchFilename) {
 			// A term that does not narrow (e.g. "/usr/", "lib", "/tmp/")
 			// would exempt nearly every path from shedding and fill the
 			// push queue's watched class.
-			if !filenameTermNarrows(strings.TrimSpace(term)) {
+			if !filenameTermNarrows(term) {
 				continue
 			}
 			name := finalPathComponent(term)
@@ -312,7 +334,7 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 				continue
 			}
 			flag := traceKeepName
-			if strings.HasSuffix(strings.TrimSpace(term), "/") {
+			if strings.HasSuffix(term, "/") {
 				flag = traceKeepDir
 			}
 			names[name] |= flag

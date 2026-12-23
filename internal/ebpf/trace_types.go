@@ -58,8 +58,9 @@ const traceProcProtected uint32 = 1
 
 // proc_flags bits 8+ describe the event (zero from older
 // objects, which also leave Aux zero):
-//   - traceEvtArgsUnreadable (TRACE_EVT_ARGS_UNREADABLE): openat2's open_how
-//     could not be read at the tracepoint; the kernel recorded O_RDWR.
+//   - traceEvtArgsUnreadable (TRACE_EVT_ARGS_UNREADABLE): an argument could not
+//     be read at the tracepoint. On an open it is openat2's open_how, recorded
+//     as O_RDWR; on any other event a path or an address, left empty.
 //   - traceEvtDirfds (TRACE_EVT_DIRFDS): a rename event carries its old
 //     dirfd in Detail and its new dirfd in Aux.
 //   - traceEvtOpenResult (TRACE_EVT_OPEN_RESULT): an open event whose RetVal
@@ -316,9 +317,13 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	}
 	// Build richer description based on event type
 	te.Description = buildDescription(te)
-	if r.EventType == TraceOpen && r.ProcFlags&traceEvtArgsUnreadable != 0 {
+	if r.ProcFlags&traceEvtArgsUnreadable != 0 {
 		te.ArgsUnreadable = true
-		te.Description += " [open_how unreadable: treated as read-write]"
+		if r.EventType == TraceOpen {
+			te.Description += " [open_how unreadable: treated as read-write]"
+		} else {
+			te.Description += " [argument unreadable]"
+		}
 	}
 	if r.EventType == TraceOpen && r.ProcFlags&traceEvtPathLate != 0 {
 		if te.Filename == "" {

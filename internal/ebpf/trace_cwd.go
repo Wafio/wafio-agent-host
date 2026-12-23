@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -58,13 +60,15 @@ func renameDirfds(r *RawTraceEvent) (oldDirfd, newDirfd uint32, known bool) {
 // normalizeEventPaths makes the path fields of an event match what the
 // kernel acted on, before policy matching, rule evaluation and persistence:
 // absolute paths are cleaned lexically, relative paths are resolved
-// against the process CWD (AT_FDCWD) or the dirfd's directory, and the
+// against the process CWD (AT_FDCWD) or the dirfd's directory (an exec path
+// only when the result is certain), and the
 // kernel's exact-path severity for openat is re-derived on the result. The
 // raw path stays in Description.
 func normalizeEventPaths(r *RawTraceEvent, te *TraceEvent) {
 	cleanAbsolutePaths(r.EventType, te)
 	raw := te.Filename
 	resolveRelativeFileEvent(r, te)
+	resolveRelativeExec(r, te)
 	if r.EventType == TraceOpen {
 		sev := sensitiveOpenSeverity(te.Filename, te.Flags)
 		if raw != "" && !filepath.IsAbs(raw) {
@@ -104,11 +108,18 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 	if !isFileEventType(eventType) && eventType != TraceExecve && eventType != TraceExecveat {
 		return
 	}
-	if filepath.IsAbs(te.Filename) {
-		te.Filename = filepath.Clean(te.Filename)
+	clean := func(p string) string {
+		if !filepath.IsAbs(p) {
+			return p
+		}
+		if isFileEventType(eventType) && dotDotThroughLink(te.PID, p) {
+			te.PathUnresolved = true
+		}
+		return filepath.Clean(p)
 	}
-	if eventType == TraceRename && filepath.IsAbs(te.Args) {
-		te.Args = filepath.Clean(te.Args)
+	te.Filename = clean(te.Filename)
+	if eventType == TraceRename {
+		te.Args = clean(te.Args)
 	}
 }
 
@@ -118,7 +129,8 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 // rules like starts_with "/etc/" never matched; resolving here restores
 // absolute context before rule evaluation. When the process already exited
 // and /proc is gone, the relative path is preserved and flagged
-// PathUnresolved instead of dropped.
+// PathUnresolved instead of dropped. The directory read here is the one in
+// force when the event is processed, not at the syscall.
 //
 // A path relative to a directory fd other than AT_FDCWD
 // (openat(open("/etc"), "shadow")) is never joined with the CWD, which would
@@ -156,6 +168,10 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	if !relFn && !relArgs {
 		return
 	}
+	// The chown hook records no directory fd, so the join below is a guess.
+	if r.EventType == TraceChown {
+		te.PathUnresolved = true
+	}
 	cwd, err := procCWDFn(r.PID)
 	if err != nil {
 		te.PathUnresolved = true
@@ -168,6 +184,49 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 		te.Args = filepath.Clean(filepath.Join(cwd, te.Args))
 	}
 	te.Cwd = cwd
+}
+
+// resolveRelativeExec names a relative exec path in full when that is certain:
+// the file there is the image the process runs, or the script its interpreter
+// was given. The directory is read after the fact, so anything else keeps the
+// path as the process wrote it, flagged PathUnresolved.
+func resolveRelativeExec(r *RawTraceEvent, te *TraceEvent) {
+	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
+		return
+	}
+	var dir string
+	var ok bool
+	if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
+		dir, ok = dirfdPath(r.PID, r.Detail)
+	} else if cwd, err := procCWDFn(r.PID); err == nil {
+		dir, ok = cwd, true
+	}
+	full := filepath.Join(dir, te.Filename)
+	if !ok || !ranFile(r.PID, full, te.Filename) {
+		te.PathUnresolved = true
+		return
+	}
+	te.Filename, te.Cwd = full, dir
+}
+
+// ranFile reports whether the process runs the file at full: as its image, or
+// as the script, passed as arg, that its interpreter reads.
+func ranFile(pid uint32, full, arg string) bool {
+	proc := "/proc/" + strconv.FormatUint(uint64(pid), 10)
+	file, err := os.Stat(proc + "/root" + full)
+	if err != nil || !file.Mode().IsRegular() {
+		return false
+	}
+	if image, err := os.Stat(proc + "/exe"); err == nil && os.SameFile(image, file) {
+		return true
+	}
+	line, err := os.ReadFile(proc + "/cmdline")
+	if err != nil {
+		return false
+	}
+	// A script's path is the second argument, or the third after an option.
+	args := strings.Split(string(line), "\x00")
+	return len(args) > 1 && slices.Contains(args[1:min(len(args), 3)], arg)
 }
 
 // dirfdPath is the directory a dirfd names, read from /proc when the event is

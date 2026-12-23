@@ -3,8 +3,10 @@ package ebpf
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -310,20 +312,24 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 	defer pe.mu.RUnlock()
 
 	result := make([]EnforcementPolicy, 0, len(pe.policies))
-	for _, p := range pe.policies {
-		result = append(result, clonePolicy(*p))
+	for _, id := range slices.Sorted(maps.Keys(pe.policies)) {
+		result = append(result, clonePolicy(*pe.policies[id]))
 	}
 	return result
 }
 
 // Evaluate checks an event against all userspace policies and returns
 // the highest-priority action to take. Also logs enforcement actions.
+// Of the policies that match, the strongest action wins (kill, alert,
+// simulate) and among equal actions the lowest policy ID; an action the kernel
+// already applied stands unless a policy is stronger.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 
 	var bestAction uint32 = evt.Action
 	var bestPolicyID uint32
+	var bestHeld bool // the winner is a Kill policy that only alerts here
 	bestPri := ActionPriority(bestAction)
 
 	for _, p := range pe.policies {
@@ -331,14 +337,21 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 			continue
 		}
 
-		if !pe.matchPolicy(p, evt) {
-			continue
-		}
 		pAction := ParseActionName(p.Action)
-		if pri := ActionPriority(pAction); pri > bestPri || (pri == bestPri && pri > 0 && (bestPolicyID != 0 && p.ID < bestPolicyID)) {
+		held := false
+		if !pe.matchPolicy(p, evt) {
+			if !pe.matchUncertain(p, evt) {
+				continue
+			}
+			if pAction == ActionKill {
+				pAction, held = ActionAlert, true
+			}
+		}
+		if pri := ActionPriority(pAction); pri > bestPri || (pri == bestPri && bestPolicyID != 0 && p.ID < bestPolicyID) {
 			bestAction = pAction
 			bestPolicyID = p.ID
 			bestPri = pri
+			bestHeld = held
 		}
 
 		p.HitCount++
@@ -377,6 +390,9 @@ func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32
 		}
 		if bestAction == ActionKill {
 			entry.awaitingSince = time.Now()
+		}
+		if bestHeld {
+			entry.FailureReason = "alert only, no kill: the match is on a rename target, or a path or argument that is not certain"
 		}
 
 		pe.appendLogLocked(entry)
@@ -491,6 +507,13 @@ func (pe *PolicyEngine) matchPolicy(p *EnforcementPolicy, evt TraceEvent) bool {
 	// Supports comma-separated list of terms (OR logic): "/tmp/, /dev/shm/"
 	if p.MatchFilename != "" {
 		filenameLower := strings.ToLower(evt.Filename)
+		// A term written on the relative spelling of an exec ("./x") keeps
+		// matching the path once it is resolved.
+		if evt.Cwd != "" && isExecEventType(evt.EventType) {
+			if rel, err := filepath.Rel(evt.Cwd, evt.Filename); err == nil {
+				filenameLower += "\n./" + strings.ToLower(rel)
+			}
+		}
 		anyFilenameMatch := false
 		for _, term := range strings.Split(p.MatchFilename, ",") {
 			t := strings.TrimSpace(strings.ToLower(term))

@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+func TestPolicyOrderIsStable(t *testing.T) {
+	pe := NewPolicyEngine()
+	var first uint32
+	for i := range 20 {
+		p := addPolicy(t, pe, EnforcementPolicy{Name: "p", Enabled: true, Action: "alert", MatchComm: "nc"})
+		if i == 0 {
+			first = p.ID
+		}
+	}
+	for range 5 {
+		ids := []uint32{}
+		for _, p := range pe.ListPolicies() {
+			ids = append(ids, p.ID)
+		}
+		if !slices.IsSorted(ids) {
+			t.Fatalf("policies listed out of order: %v", ids)
+		}
+		if _, id := pe.Evaluate(TraceEvent{EventName: "execve", Comm: "nc"}); id != first {
+			t.Fatalf("policy %d won, want the lowest ID %d", id, first)
+		}
+	}
+}
+
 func TestFullEnforcementLogKeepsKills(t *testing.T) {
 	pe := NewPolicyEngine()
 	pe.maxLogEntries = 5
@@ -55,5 +78,12 @@ func TestTracePushQueueKeepsKillsUnderUrgentFlood(t *testing.T) {
 	}
 	if got := tids(q.drain(0)); !equalTIDs(got, 1, 2, 3, 119) {
 		t.Fatalf("drained %v, want the kill, the critical, the outcome and the newest HIGH", got)
+	}
+}
+
+func TestShedKeepNamesLowersTheCase(t *testing.T) {
+	names := shedKeepNames(policySet(EnforcementPolicy{Enabled: true, Action: "alert", MatchFilename: "/Usr/Local/"}))
+	if _, ok := names["local"]; ok {
+		t.Fatalf("a directory too wide to narrow was kept from shedding: %v", names)
 	}
 }
