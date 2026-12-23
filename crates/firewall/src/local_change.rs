@@ -37,9 +37,6 @@ pub(crate) fn change(
 ) -> Result<ListOutcome, LocalError> {
     check_input(change)?;
     let now = Now::read();
-    if let ListChange::SetConfig(config) = change {
-        config::check(config).map_err(LocalError::Invalid)?;
-    }
     if checks_lockout(change) {
         let state = current(dataplane, now).map_err(LocalError::Map)?;
         let facts = host.facts(dataplane, now.wall);
@@ -53,6 +50,8 @@ pub(crate) fn change(
     let maps = &mut dataplane.maps;
     match change {
         ListChange::SetConfig(config) => {
+            // After the lockout check: a request that fails both is answered as a lockout.
+            config::check(config).map_err(LocalError::Invalid)?;
             config::write(maps, config).map_err(|(_, error)| LocalError::Write(error))?;
             Ok(done(1))
         }
