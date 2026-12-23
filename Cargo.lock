@@ -1826,6 +1826,7 @@ version = "0.1.0"
 name = "wafio-host-bundle"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "rustix",
  "serde",
  "serde_json",
@@ -1996,6 +1997,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "wafio-host-bpf",
+ "wafio-host-brand",
  "wafio-host-golden",
 ]
 

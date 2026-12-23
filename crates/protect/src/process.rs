@@ -1,10 +1,7 @@
 //! A process as the callers name it.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+/// The unit of the start time in `/proc/<pid>/stat` and in the kernel set: 10 ms, fixed by the Linux ABI.
+const NS_PER_TICK: u64 = 10_000_000;
 
 /// The start time tells a process from a later one with the same id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,5 +21,5 @@ pub struct Protection {
 
 /// A start time in the clock ticks that /proc and the kernel set use.
 pub fn start_ticks(start_ns: u64) -> u64 {
-    todo!()
+    start_ns / NS_PER_TICK
 }

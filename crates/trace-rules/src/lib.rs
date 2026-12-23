@@ -14,14 +14,26 @@
     )
 )]
 
+mod arm;
 mod chain_event;
 mod classify;
 mod condition;
+mod credential_clients;
+mod dest_scope;
 mod file_tiers;
 mod forward_filter;
+mod glob;
 mod kill_chain;
+mod paths;
+mod process_groups;
 mod rules;
+mod stack_text;
+mod stage;
 mod tracker;
+mod wire;
+
+#[cfg(test)]
+mod test_events;
 
 pub use chain_event::ChainEvent;
 pub use classify::{Classification, classify};

@@ -1,3 +1,22 @@
+//! The map interface the agent writes to, and what its kernel implementations share.
+
+mod adapt;
+mod array;
+mod hash;
+mod take;
+mod trie;
+
+use std::io;
+
+use aya::maps::{self, MapData};
+use rustix::io::Errno;
+
+pub(crate) use adapt::{keys_only, refused};
+pub(crate) use array::{array, per_cpu_array};
+pub(crate) use hash::hash;
+pub(crate) use take::Objects;
+pub(crate) use trie::lpm;
+
 use crate::MapError;
 
 /// A BPF map, or its in-memory stand-in in tests.
@@ -19,3 +38,94 @@ pub type BoxMap<K, V> = Box<dyn Map<K, V>>;
 /// The value of a per-CPU map: one entry for each possible CPU.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PerCpu<V>(pub Vec<V>);
+
+/// The update flag that refuses to replace an entry.
+const NO_EXIST: u64 = 1;
+
+/// The handle inside a map of a type the agent uses.
+pub(crate) fn map_data(map: &maps::Map) -> Option<&MapData> {
+    use maps::Map;
+    match map {
+        Map::Array(data)
+        | Map::HashMap(data)
+        | Map::LpmTrie(data)
+        | Map::LruHashMap(data)
+        | Map::PerCpuArray(data)
+        | Map::PerCpuHashMap(data)
+        | Map::PerfEventArray(data)
+        | Map::ProgramArray(data)
+        | Map::RingBuf(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// A full map says E2BIG, and an LPM trie ENOSPC.
+fn kernel_error(error: maps::MapError) -> MapError {
+    match error {
+        maps::MapError::SyscallError(syscall) => {
+            let errno = syscall.io_error.raw_os_error();
+            let full = [Errno::TOOBIG, Errno::NOSPC];
+            if full.iter().any(|full| errno == Some(full.raw_os_error())) {
+                MapError::Full
+            } else {
+                MapError::Io(syscall.io_error)
+            }
+        }
+        maps::MapError::OutOfBounds { .. } => MapError::Full,
+        other => MapError::Io(io::Error::other(other)),
+    }
+}
+
+fn refused_with(error: &maps::MapError, errno: Errno) -> bool {
+    matches!(error, maps::MapError::SyscallError(syscall)
+        if syscall.io_error.raw_os_error() == Some(errno.raw_os_error()))
+}
+
+/// The result of an insert that must not replace.
+fn inserted(result: Result<(), maps::MapError>) -> Result<bool, MapError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if refused_with(&error, Errno::EXIST) => Ok(false),
+        Err(error) => Err(kernel_error(error)),
+    }
+}
+
+fn removed(result: Result<(), maps::MapError>) -> Result<bool, MapError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if refused_with(&error, Errno::NOENT) => Ok(false),
+        Err(error) => Err(kernel_error(error)),
+    }
+}
+
+fn found<V>(result: Result<V, maps::MapError>) -> Result<Option<V>, MapError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(maps::MapError::KeyNotFound) => Ok(None),
+        Err(error) => Err(kernel_error(error)),
+    }
+}
+
+/// One syscall per key. A key removed under the walk makes the kernel start over, so the walk gives up after as
+/// many keys as the map can hold.
+fn walk_keys<K, V>(
+    keys: impl Iterator<Item = Result<K, maps::MapError>>,
+    capacity: u32,
+    get: impl Fn(&K) -> Result<Option<V>, MapError>,
+    visit: &mut dyn FnMut(&K, &V),
+) -> Result<(), MapError> {
+    for (seen, key) in keys.enumerate() {
+        if seen >= capacity as usize {
+            let reason = "the map changed too fast to walk";
+            return Err(MapError::Io(io::Error::other(reason)));
+        }
+        let key = key.map_err(kernel_error)?;
+        if let Some(value) = get(&key)? {
+            visit(&key, &value);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
