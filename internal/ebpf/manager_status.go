@@ -71,6 +71,7 @@ func (m *Manager) Status() Status {
 // from the baseline notes down to the unattached TC hooks.
 func (m *Manager) coverageWarningsLocked(s *Status) []string {
 	warnings := append([]string(nil), BaselineCoverageNotes...)
+	warnings = append(warnings, m.xdpUnfiltered...)
 	if !s.EgressIPv6Supported {
 		warnings = append(warnings, "IPv6 egress filtering unavailable on attached object")
 	}
