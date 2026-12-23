@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -296,6 +297,84 @@ func TestKernelTraceCalls(t *testing.T) {
 			{name: "setreuid without the capability", do: sys(unix.SYS_SETREUID, keep, 0), typ: TraceSetuid, call: 1, none: true},
 			{name: "fchmod set-ID as a user", do: sys(unix.SYS_FCHMOD, uintptr(fd), 0o4755), typ: TraceChmod, call: 12, sev: SevHigh, path: file},
 		} {
+			if err := matchCall(events, tc); err != "" {
+				t.Errorf("%s: %s", tc.name, err)
+			}
+		}
+	}()
+	<-done
+}
+
+// A set-user-ID program that gives a terminal to root leaves events of severity low,
+// by whichever call. Any other file is not a terminal, however its path starts.
+func TestKernelTraceTerminalOwner(t *testing.T) {
+	_, events := attachedTrace(t)
+	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(master) }()
+	number, err := unix.IoctlGetInt(master, unix.TIOCGPTN)
+	if err := errors.Join(err, unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0)); err != nil {
+		t.Fatal(err)
+	}
+	pts := "/dev/pts/" + strconv.Itoa(number)
+	terminal, err := unix.Open(pts, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(terminal) }()
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "f"), filepath.Join(dir, "link")
+	if err := errors.Join(os.WriteFile(file, nil, 0o600), os.Chown(file, 1000, 1000), os.Symlink(file, link)); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(file, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // the ids of one thread, which ends with its goroutine
+		if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, 1000, 0, 0); errno != 0 {
+			t.Error(errno)
+			return
+		}
+		byPath := func(nr uintptr, path string) func() {
+			b, err := unix.BytePtrFromString(path)
+			if err != nil {
+				t.Error(err)
+			}
+			if nr == unix.SYS_FCHOWNAT {
+				return func() {
+					_, _, _ = unix.Syscall6(nr, ^uintptr(99) /* AT_FDCWD */, uintptr(unsafe.Pointer(b)), 0, 0, 0, 0)
+				}
+			}
+			return func() { _, _, _ = unix.Syscall(nr, uintptr(unsafe.Pointer(b)), 0, 0) }
+		}
+		for _, tc := range []tracedCall{
+			{name: "chown", do: byPath(unix.SYS_CHOWN, pts), call: 9, sev: SevLow, path: pts},
+			{name: "lchown", do: byPath(unix.SYS_LCHOWN, pts), call: 10, sev: SevLow, path: pts},
+			{name: "fchownat", do: byPath(unix.SYS_FCHOWNAT, pts), sev: SevLow, path: pts},
+			{name: "fchown to the user", do: func() { _ = unix.Fchown(terminal, 1000, 5) }, call: 11, sev: SevLow, path: pts},
+			{name: "fchown", do: func() { _ = unix.Fchown(terminal, 0, 0) }, call: 11, sev: SevLow, path: pts},
+			{name: "fchmod", do: func() { _ = unix.Fchmod(terminal, 0o4620) }, typ: TraceChmod, call: 12, sev: SevLow, path: pts},
+
+			{name: "chown through a link", do: byPath(unix.SYS_CHOWN, link), call: 9, sev: SevHigh, path: link},
+			{name: "chown of a path that leaves devpts", do: byPath(unix.SYS_CHOWN, "/dev/pts/../.."+file), call: 9, sev: SevHigh},
+			{name: "lchown of a path below a terminal", do: byPath(unix.SYS_LCHOWN, pts+"/../../.."+file), call: 10, sev: SevHigh},
+			{name: "fchownat of a path that leaves devpts", do: byPath(unix.SYS_FCHOWNAT, "/dev/pts/../.."+file), sev: SevHigh},
+			{name: "chown of devpts", do: byPath(unix.SYS_CHOWN, "/dev/pts"), call: 9, sev: SevHigh, path: "/dev/pts"},
+			{name: "fchown of a file to its user", do: func() { _ = unix.Fchown(fd, 1000, 1000) }, call: 11, sev: SevLow, path: file},
+			{name: "fchown of a file", do: func() { _ = unix.Fchown(fd, 0, 0) }, call: 11, sev: SevHigh, path: file},
+			{name: "fchmod of a file", do: func() { _ = unix.Fchmod(fd, 0o4755) }, typ: TraceChmod, call: 12, sev: SevHigh, path: file},
+		} {
+			if tc.typ == 0 {
+				tc.typ = TraceChown
+			}
 			if err := matchCall(events, tc); err != "" {
 				t.Errorf("%s: %s", tc.name, err)
 			}
