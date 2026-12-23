@@ -1284,6 +1284,30 @@ update_conntrack(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
                          (mark ? 1U << 16 : 0) | (trusted ? 1U << 17 : 0));
 }
 
+/* note_l4_cut: the RX buffer ends before the ports, so the frame passes and TC
+ * ingress, which reads the whole packet, applies the port policy. The flow
+ * entry without ports tells it which frames these are. */
+static __noinline int
+note_l4_cut(struct ip_key *src, struct ip_key *dst, __u32 proto) {
+    __u32 zero = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &zero);
+    if (!pcfg || !pcfg->enabled)
+        return 0;
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (!b)
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, src, sizeof(*src));
+    __builtin_memcpy(&b->ck.dst, dst, sizeof(*dst));
+    b->ck.proto = proto;
+    __builtin_memset(&b->cv, 0, sizeof(b->cv));
+    b->cv.first_seen_ns = bpf_ktime_get_ns();
+    b->cv.last_seen_ns = b->cv.first_seen_ns;
+    b->cv.packets = 1;
+    bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+    return 0;
+}
+
 /* conntrack_reply: 1 when an inbound packet answers a fresh outbound flow
  * this host opened (CONN_OUTBOUND entry at the reverse key, written by TC
  * egress). Stale or foreign entries are removed, except a stale TCP one: it
@@ -1994,12 +2018,13 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
         }
     }
 
-    /* The RX buffer cut the TCP/UDP header (parse_packet -3). The IP
-     * lists and geo above have decided on the sound IP header; the checks
-     * below need the L4 header, so the frame passes as it always did (TC
-     * and the stack see the full packet). */
-    if (l4_cut)
+    /* The RX buffer ends before the ports. The IP lists and geo above have
+     * decided on the sound IP header; TC ingress applies the port policy. A
+     * frame cut in the TCP options has ports and flags: it goes on. */
+    if (l4_cut && !l4_ok) {
+        note_l4_cut(&src_key, &dst_key, iph->protocol);
         return XDP_PASS;
+    }
 
     if (cfg->max_payload_bytes > 0) {
         __u32 ip_hdr_len = iph->ihl * 4;
@@ -2190,9 +2215,10 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
         }
     }
 
-    /* L4 header cut by the RX buffer: lists and geo decided; pass. */
-    if (l4_cut)
+    if (l4_cut && !l4_ok) { /* as IPv4 */
+        note_l4_cut(&src_key, &dst_key, headers->proto);
         return XDP_PASS;
+    }
 
     /* ── 2.5. Payload size (as IPv4) ─────────────────────────────────── */
     /* The upper-layer length: the declared payload minus the extension
@@ -2276,8 +2302,8 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
              * would bypass every L3/L4 check. Monitor mode stays
              * fail-open (would-drop visibility only). -3 (RX buffer
              * truncation, virtio mergeable RX) is never dropped for the
-             * truncation itself (dropping it locks the host out), but the
-             * IP lists and geo still apply to it (below). */
+             * truncation itself (dropping it locks the host out); the checks
+             * still apply to it (below). */
             if (parsed == -1 || parsed == -2) {
                 if (metrics)
                     record_firewall_drop(metrics, data_end - data, cfg->mode);
@@ -2289,12 +2315,10 @@ int wafio_xdp_firewall(struct xdp_md *ctx) {
         if (parsed != -3)
             return XDP_PASS;
         /* -3: the IP header is sound but the RX buffer cut the TCP/UDP
-         * header. It used to pass here, before every check, the IP lists
-         * included. It now goes to the family program, which applies
-         * the IP lists and geo (and the reply / control-plane exemptions
-         * when the ports are readable) and passes everything else, so the
-         * truncation case still never locks the host out. Fragments are -2
-         * and never reach this. */
+         * header. The family program applies the IP lists and geo, and the
+         * other checks when the ports are readable. Without ports it leaves
+         * the port policy to TC ingress (note_l4_cut). Fragments are -2 and
+         * never reach this. */
         __u32 cut_key = headers.family == 2 ? 0 : 1;
         bpf_tail_call(ctx, &wafio_xdp_progs, cut_key);
         return XDP_PASS;

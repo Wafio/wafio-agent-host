@@ -97,8 +97,9 @@ parse_l4(void *data, void *data_end, __u32 l4_offset, __u32 end_offset, __u8 pro
  *   -3 TRUNCATED frame: header is valid but the RX buffer ends before the
  *      declared IP total length. virtio_net mergeable RX hands XDP only the
  *      first buffer, so full-size (1500B) data frames truncate here. Dropping
- *      these in enforce mode locks the whole host out; callers must treat -3
- *      as pass-with-visibility (TC later sees the full skb). */
+ *      these in enforce mode locks the whole host out; callers must not drop
+ *      for -3 itself. XDP leaves the port policy to TC ingress, which reads
+ *      the full skb (note_l4_cut). */
 static __noinline int
 parse_packet(void *data, void *data_end, struct packet_headers *h) {
     __builtin_memset(h, 0, sizeof(*h));

@@ -235,6 +235,8 @@ struct conn_key {
  * speaks first after five quiet minutes. */
 #define CONN_TCP_EST_TTL_NS 432000000000000ULL
 #define CONN_UDP_TTL_NS 30000000000ULL
+/* How long TC ingress checks frames after XDP could not read their ports. */
+#define L4_CUT_TTL_NS 1000000000ULL
 
 /* ct_fresh: a conntrack entry last seen at `last` is fresh at `now` when it is
  * younger than ttl. A timestamp up to 1 s in the future also counts as fresh:

@@ -277,6 +277,13 @@ update_bandwidth(struct ip_key *ip, __u32 pkt_len, int is_egress, __u64 now_ns) 
  *  TC INGRESS: deep packet inspection
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* tc_ingress_cut: the ingress port policy for a frame XDP passed because its
+ * RX buffer ended before the ports (note_l4_cut). Every other packet of the
+ * source passes here: XDP has decided. A global function (ctx and scalars
+ * only): the verifier checks it once, not in every state of the program. */
+__noinline int
+tc_ingress_cut(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto);
+
 SEC("tc")
 int wafio_tc_ingress(struct __sk_buff *skb) {
     void *data = (void *)(long)skb->data;
@@ -292,7 +299,8 @@ int wafio_tc_ingress(struct __sk_buff *skb) {
             struct metrics_val *m = tc_get_metrics();
             if (m) __sync_fetch_and_add(&m->packet_parse_failures, 1);
         }
-        return TC_ACT_OK;
+        if (parsed == -2) return TC_ACT_OK;
+        return tc_ingress_cut(skb, headers.network_offset, headers.eth_proto);
     }
     if (headers.network_offset > 22 || headers.l4_offset > 16446)
         return TC_ACT_OK;
@@ -348,6 +356,11 @@ int wafio_tc_ingress(struct __sk_buff *skb) {
             }
         }
     }
+
+    /* XDP cannot read the ports only when IPv4 options or IPv6 extension
+     * headers push them back; any other packet has met the port policy there. */
+    if (headers.l4_offset - headers.network_offset != (headers.family == 2 ? 20 : 40))
+        return tc_ingress_cut(skb, headers.network_offset, headers.eth_proto);
 
     return TC_ACT_OK;
 }
@@ -591,6 +604,39 @@ tc_bare_rst(__u8 off_flags, __u8 flags, __u32 l4_offset, __u32 skb_len, int frag
            doff >= 5 && skb_len == l4_offset + doff * 4;
 }
 
+/* tc_drop_event: the drop event is built in a per-CPU scratch
+ * value, not on the stack. wafio_tc_egress plus parse_packet sit near the
+ * 512-byte BPF stack limit (TestTCStackHeadroom), and the event (64 bytes) is
+ * only needed on the drop paths. Every field is written each time, so a
+ * stale value never leaks. */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct perf_event_data);
+} wafio_tc_evt_buf SEC(".maps");
+
+static __always_inline void
+tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
+              struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
+              __u8 proto, __u32 pkt_len, __u64 now_ns, __u8 reason) {
+    __u32 zero = 0;
+    struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_tc_evt_buf, &zero);
+    if (!evt)
+        return;
+    __builtin_memset(evt, 0, sizeof(*evt));
+    evt->timestamp_ns = now_ns;
+    __builtin_memcpy(&evt->src_ip, src, sizeof(*src));
+    __builtin_memcpy(&evt->dst_ip, dst, sizeof(*dst));
+    evt->src_port = sport;
+    evt->dst_port = dport;
+    evt->proto = proto;
+    evt->action = cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP;
+    evt->reason = reason;
+    evt->pkt_len = pkt_len;
+    tc_emit_event(skb, evt);
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
  *  PACKETS WITHOUT READABLE PORTS
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -653,8 +699,9 @@ tc_unverifiable_reason(struct packet_headers *h, struct frag_key *fk,
 }
 
 /* tc_egress_unverifiable: TC egress verdict for a packet without readable
- * ports. Monitor mode counts the would-drop and passes. */
-static __always_inline int
+ * ports. Monitor mode counts the would-drop and passes. Out of line for the
+ * frame of wafio_tc_egress (TestTCStackHeadroom). */
+static __noinline int
 tc_egress_unverifiable(struct __sk_buff *skb, struct global_config *cfg,
                        void *data, void *data_end, struct packet_headers *h) {
     __u64 now_ns = bpf_ktime_get_ns();
@@ -697,18 +744,8 @@ tc_egress_unverifiable(struct __sk_buff *skb, struct global_config *cfg,
                 __sync_fetch_and_add(&metrics->port_policy_drops, 1);
         }
     }
-    if (cfg->log_blocked) {
-        struct perf_event_data evt = {
-            .timestamp_ns = now_ns,
-            .pkt_len = pkt_len,
-            .proto = h->proto,
-            .action = cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP,
-            .reason = (__u8)reason,
-        };
-        __builtin_memcpy(&evt.src_ip, &fk.src, sizeof(fk.src));
-        __builtin_memcpy(&evt.dst_ip, &fk.dst, sizeof(fk.dst));
-        tc_emit_event(skb, &evt);
-    }
+    if (cfg->log_blocked)
+        tc_drop_event(skb, cfg, &fk.src, &fk.dst, 0, 0, h->proto, pkt_len, now_ns, (__u8)reason);
     return cfg->mode == 1 ? TC_ACT_OK : TC_ACT_SHOT;
 }
 
@@ -970,37 +1007,87 @@ tc_confirm_inbound(struct __sk_buff *skb, struct conn_key *ck, struct conn_val *
     return b && tc_adopt_inbound(skb, b, ck, tcp_flags, now_ns) ? INBOUND_FRESH : inbound;
 }
 
-/* tc_egress_drop_event: the egress drop event is built in a per-CPU scratch
- * value, not on the stack. wafio_tc_egress plus parse_packet sit near the
- * 512-byte BPF stack limit (TestTCStackHeadroom), and the event (64 bytes) is
- * only needed on the two drop paths. Every field is written each time, so a
- * stale value never leaks. */
-struct {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 1);
-    __type(key, __u32);
-    __type(value, struct perf_event_data);
-} wafio_tc_evt_buf SEC(".maps");
+/* tc_load_addrs: a flow key with the addresses of the packet and no ports, 0 on
+ * success. bpf_skb_load_bytes reads past the linear part of the skb too. */
+static __always_inline int
+tc_load_addrs(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto, struct conn_key *ck) {
+    __builtin_memset(ck, 0, sizeof(*ck));
+    if (eth_proto == ETH_P_IP) {
+        ck->src.family = ck->dst.family = 2;
+        return bpf_skb_load_bytes(skb, network_offset + 12, &ck->src.addr.v4, 4) ||
+               bpf_skb_load_bytes(skb, network_offset + 16, &ck->dst.addr.v4, 4);
+    }
+    ck->src.family = ck->dst.family = 10;
+    return bpf_skb_load_bytes(skb, network_offset + 8, &ck->src.addr.v6, 16) ||
+           bpf_skb_load_bytes(skb, network_offset + 24, &ck->dst.addr.v6, 16);
+}
 
-static __always_inline void
-tc_egress_drop_event(struct __sk_buff *skb, struct global_config *cfg,
-                     struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
-                     __u8 proto, __u32 pkt_len, __u64 now_ns, __u8 reason) {
+__noinline int
+tc_ingress_cut(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto) {
+    struct conn_key ck;
+    __u32 l4_offset = network_offset;
+    __u8 proto = 0;
+    if (eth_proto == ETH_P_IP) {
+        __u8 vihl = 0;
+        if (bpf_skb_load_bytes(skb, network_offset, &vihl, 1) ||
+            bpf_skb_load_bytes(skb, network_offset + 9, &proto, 1))
+            return TC_ACT_OK;
+        l4_offset += (vihl & 0x0f) * 4;
+    } else if (eth_proto == ETH_P_IPV6) {
+        if (bpf_skb_load_bytes(skb, network_offset + 6, &proto, 1))
+            return TC_ACT_OK;
+        l4_offset += sizeof(struct ipv6hdr);
+        /* The extension headers parse_packet walks. */
+        for (int i = 0; i < 8; i++) {
+            if (proto != 0 && proto != 43 && proto != 60 && proto != 51 && proto != 44)
+                break;
+            __u8 ext[2] = {};
+            if (bpf_skb_load_bytes(skb, l4_offset, ext, 2))
+                return TC_ACT_OK;
+            l4_offset += proto == 44 ? 8 : proto == 51 ? (ext[1] + 2) * 4 : (ext[1] + 1) * 8;
+            proto = ext[0];
+        }
+    }
+    if ((proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
+        tc_load_addrs(skb, network_offset, eth_proto, &ck))
+        return TC_ACT_OK;
+
+    __u64 now_ns = bpf_ktime_get_ns();
+    ck.proto = proto;
+    struct conn_val *cut = bpf_map_lookup_elem(&wafio_conntrack, &ck);
+    if (!cut || !ct_fresh(now_ns, cut->last_seen_ns, L4_CUT_TTL_NS))
+        return TC_ACT_OK;
+
     __u32 zero = 0;
-    struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_tc_evt_buf, &zero);
-    if (!evt)
-        return;
-    __builtin_memset(evt, 0, sizeof(*evt));
-    evt->timestamp_ns = now_ns;
-    __builtin_memcpy(&evt->src_ip, src, sizeof(*src));
-    __builtin_memcpy(&evt->dst_ip, dst, sizeof(*dst));
-    evt->src_port = sport;
-    evt->dst_port = dport;
-    evt->proto = proto;
-    evt->action = cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP;
-    evt->reason = reason;
-    evt->pkt_len = pkt_len;
-    tc_emit_event(skb, evt);
+    struct global_config *cfg = tc_get_config();
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &zero);
+    __be16 ports[2];
+    if (!cfg || !pcfg || !pcfg->enabled || bpf_skb_load_bytes(skb, l4_offset, ports, sizeof(ports)))
+        return TC_ACT_OK;
+    struct port_policy_val *pv = match_port_rule(bpf_ntohs(ports[1]), proto, PORT_DIR_INGRESS, now_ns);
+    if (pv) {
+        __sync_fetch_and_add(&pv->hit_count, 1);
+        if (pv->action != ACTION_DROP)
+            return TC_ACT_OK;
+    } else {
+        if (pcfg->default_ingress != 1)
+            return TC_ACT_OK;
+        /* The default deny spares the answers to a flow this host opened. */
+        struct conn_key out = { .src = ck.dst, .dst = ck.src, .sport = ports[1], .dport = ports[0], .proto = proto };
+        struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &out);
+        if (cv && (cv->flags_seen & CONN_OUTBOUND) &&
+            ct_fresh(now_ns, cv->last_seen_ns, proto == IPPROTO_UDP ? CONN_UDP_TTL_NS : CONN_TCP_TTL_NS))
+            return TC_ACT_OK;
+    }
+    struct metrics_val *metrics = tc_get_metrics();
+    if (metrics) {
+        record_firewall_drop(metrics, skb->len, cfg->mode);
+        if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
+    }
+    if (cfg->log_blocked)
+        tc_drop_event(skb, cfg, &ck.src, &ck.dst, ports[0], ports[1], proto,
+                      skb->len, now_ns, EVENT_REASON_PORT_POLICY);
+    return cfg->mode == 1 ? TC_ACT_OK : TC_ACT_SHOT;
 }
 
 SEC("tc")
@@ -1165,8 +1252,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
                 if (cfg->mode != 1) __sync_fetch_and_add(&metrics->egress_ip_drops, 1);
             }
             if (cfg->log_blocked) {
-                tc_egress_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
-                                     headers.proto, pkt_len, now_ns, EVENT_REASON_EGRESS_IP);
+                tc_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
+                              headers.proto, pkt_len, now_ns, EVENT_REASON_EGRESS_IP);
             }
             if (cfg->mode == 1) return TC_ACT_OK; /* monitor-only */
             return TC_ACT_SHOT;
@@ -1186,8 +1273,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
                 if (cfg->mode != 1) __sync_fetch_and_add(&metrics->port_policy_drops, 1);
             }
             if (cfg->log_blocked) {
-                tc_egress_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
-                                     headers.proto, pkt_len, now_ns, EVENT_REASON_PORT_POLICY);
+                tc_drop_event(skb, cfg, &ck.src, &ck.dst, sport, dport,
+                              headers.proto, pkt_len, now_ns, EVENT_REASON_PORT_POLICY);
             }
             if (cfg->mode == 1) return TC_ACT_OK;
             return TC_ACT_SHOT;

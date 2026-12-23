@@ -629,6 +629,9 @@ So does the reset the host sends for a connection it does not know, for example 
 a reboot, and the peer's reset of a connection the host opened. A connection the host
 opens from a service port meets the egress policy like any other.
 
+An XDP buffer can end before the ports of a packet with long IPv6 extension
+headers. TC ingress then applies the port policy.
+
 ### eBPF objects ship with the binary
 
 The release bundle carries the compiled objects next to the binary
