@@ -54,6 +54,28 @@ func linkByName(name string) (*netlink.LinkAttrs, error) {
 	return l.Attrs(), nil
 }
 
+// interfaceReplaced reports that the interface of the firewall is gone, or that
+// its name is another one's by now. A renamed interface keeps its index and its
+// hooks.
+func (m *Manager) interfaceReplaced() bool {
+	var notFound netlink.LinkNotFoundError
+	if _, err := netlink.LinkByIndex(m.ifIndex); errors.As(err, &notFound) {
+		return true
+	}
+	iface, err := linkByName(m.cfg.Interface)
+	return err == nil && iface.Index != m.ifIndex
+}
+
+// orReplaced is err of an attach, or ErrInterfaceReplaced when the interface
+// went away under it: the kernel answers EINVAL then, which would count as
+// lasting.
+func (m *Manager) orReplaced(err error) error {
+	if err != nil && m.interfaceReplaced() {
+		return fmt.Errorf("%w (%v)", ErrInterfaceReplaced, err)
+	}
+	return err
+}
+
 // Preflight is what can be checked about a Start without loading anything.
 func (m *Manager) Preflight() error {
 	iface, err := linkByName(m.cfg.Interface)
@@ -178,13 +200,7 @@ func (m *Manager) LostHooks() ([]string, error) {
 	if !m.running {
 		return nil, ErrNotRunning
 	}
-	var notFound netlink.LinkNotFoundError
-	if _, err := netlink.LinkByIndex(m.ifIndex); errors.As(err, &notFound) {
-		return nil, ErrInterfaceReplaced
-	}
-	// A renamed interface keeps its hooks; another one under its name does not
-	// have them.
-	if iface, err := linkByName(m.cfg.Interface); err == nil && iface.Index != m.ifIndex {
+	if m.interfaceReplaced() {
 		return nil, ErrInterfaceReplaced
 	}
 	if linkDetached(m.xdpLink) {
@@ -203,13 +219,14 @@ func (m *Manager) LostHooks() ([]string, error) {
 	return m.missingHooksLocked(), nil
 }
 
-// Repair puts back the hooks of the running firewall that were detached and
-// leaves the others as they are. A program of somebody else on a hook stays:
+// Repair puts back the hooks of the running firewall that were detached, but for
+// those in skip, and leaves the others as they are. A program of somebody else on a hook stays:
 // the error names it. XDP goes back only when the policy in the maps passes the
 // SSH lockout check that a saved policy passes at start. restored names the
 // hooks it put back.
-func (m *Manager) Repair() (restored []string, err error) {
+func (m *Manager) Repair(skip ...string) (restored []string, err error) {
 	missing, err := m.LostHooks()
+	missing = slices.DeleteFunc(missing, func(hook string) bool { return slices.Contains(skip, hook) })
 	if err != nil || len(missing) == 0 {
 		return nil, err
 	}
@@ -224,10 +241,10 @@ func (m *Manager) Repair() (restored []string, err error) {
 	var errs []error
 	if refusal != nil {
 		errs = append(errs, refusal)
-	} else if m.xdpLink == nil {
+	} else if m.xdpLink == nil && slices.Contains(missing, HookXDP) {
 		errs = append(errs, m.attachXDP())
 	}
-	errs = append(errs, m.attachTC())
+	errs = append(errs, m.attachTC(skip...))
 	still := m.missingHooksLocked()
 	for _, hook := range missing {
 		if !slices.Contains(still, hook) {

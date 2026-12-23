@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,21 +23,27 @@ import (
 // step runs before one try and sets what it finds; after the last step the run
 // ends.
 type keeperRun struct {
-	k       firewallKeeper
-	clock   time.Time
-	steps   []func()
-	pauses  []time.Duration
-	downs   []string
-	starts  int
-	stops   int
-	repairs int
+	k      firewallKeeper
+	clock  time.Time
+	steps  []func()
+	pauses []time.Duration
+	downs  []string
+	starts int
+	stops  int
 
 	refused  error // preflight
 	startErr error
 	repair   error
-	restored []string
+	lost     []string // the hooks found detached
+	tried    []repairTry
 	stamp    string
 	logs     strings.Builder
+}
+
+// repairTry is one repair the keeper asked for: when, and of which hooks.
+type repairTry struct {
+	at    time.Time
+	hooks []string
 }
 
 func newKeeperRun(t *testing.T) *keeperRun {
@@ -48,16 +56,20 @@ func newKeeperRun(t *testing.T) *keeperRun {
 		start:     func(context.Context) error { r.starts++; return r.startErr },
 		files:     func() string { return r.stamp },
 		lost: func() ([]string, error) {
-			switch {
-			case errors.Is(r.repair, wafebpf.ErrInterfaceReplaced):
+			if errors.Is(r.repair, wafebpf.ErrInterfaceReplaced) {
 				return nil, r.repair
-			case r.repair != nil || len(r.restored) > 0:
-				return []string{wafebpf.HookXDP}, nil
 			}
-			return nil, nil
+			return r.lost, nil
 		},
-		repair: func(context.Context) ([]string, error) { r.repairs++; return r.restored, r.repair },
-		stop:   func() { r.stops++ },
+		repair: func(_ context.Context, skip ...string) ([]string, error) {
+			hooks := slices.DeleteFunc(slices.Clone(r.lost), func(h string) bool { return slices.Contains(skip, h) })
+			r.tried = append(r.tried, repairTry{r.clock, hooks})
+			if r.repair != nil {
+				return nil, r.repair
+			}
+			return hooks, nil
+		},
+		stop: func() { r.stops++ },
 		down: func(reason string, next time.Time) {
 			if reason != "" && !next.After(r.clock) {
 				t.Fatalf("next try %v is not after %v", next, r.clock)
@@ -140,7 +152,7 @@ func TestFirewallKeeperLoadsRarelyWhatWillFailAgain(t *testing.T) {
 		refused, start error
 		loads          int
 	}{
-		"a load that will fail again":       {nil, lasting, 2},
+		"a load that will fail again":       {nil, lasting, 4},
 		"a check that needs no load":        {errors.New("no BTF"), lasting, 2},
 		"a failure that another try passes": {nil, errors.New("attach: busy"), 25},
 	} {
@@ -155,11 +167,23 @@ func TestFirewallKeeperLoadsRarelyWhatWillFailAgain(t *testing.T) {
 		})
 	}
 
+	// Two more loads follow at the usual pace: what looks lasting may pass.
+	t.Run("a lasting failure that passes", func(t *testing.T) {
+		r := newKeeperRun(t)
+		r.startErr = lasting
+		r.run(lasting, func() {}, func() { r.startErr = nil })
+		if r.starts != 2 || r.downs[len(r.downs)-1] != "" || !slices.Equal(r.pauses, seconds(5, 10)) {
+			t.Fatalf("%d loads after %v, status %q", r.starts, r.pauses, r.downs)
+		}
+	})
+
 	t.Run("new objects are loaded at once", func(t *testing.T) {
 		r := newKeeperRun(t)
 		r.startErr = lasting
-		r.run(lasting, func() {}, func() { r.stamp, r.startErr = "2", nil })
-		if r.starts != 1 || r.downs[len(r.downs)-1] != "" {
+		steps := repeat(4, func() {})
+		steps = append(steps, func() { r.stamp, r.startErr = "2", nil })
+		r.run(lasting, steps...)
+		if r.starts != 3 || r.downs[len(r.downs)-1] != "" {
 			t.Fatalf("%d loads, status %q", r.starts, r.downs)
 		}
 	})
@@ -168,24 +192,26 @@ func TestFirewallKeeperLoadsRarelyWhatWillFailAgain(t *testing.T) {
 func TestFirewallKeeperPutsBackWhatARunningFirewallLost(t *testing.T) {
 	r := newKeeperRun(t)
 	held := errors.New("attach XDP to eth0: held by program x (id 7)")
+	xdp := []string{wafebpf.HookXDP}
 	steps := []func(){
 		func() {}, // nothing lost
-		func() { r.repair = held },
-		func() {},
-		func() { r.repair, r.restored = nil, []string{"XDP"} },
-		func() { r.restored = nil },
+		func() { r.lost, r.repair = xdp, held },
+		func() {}, // tried again
+		func() { r.repair = nil },
+		func() {}, // the next try
+		func() { r.lost = nil },
 		func() { r.repair = wafebpf.ErrInterfaceReplaced },
 		func() {}, // the start
 	}
 	r.run(nil, steps...)
 
-	if want := seconds(5, 5, 5, 10, 5, 5, 20); !slices.Equal(r.pauses, want) {
+	if want := seconds(5, 5, 5, 5, 5, 5, 5, 5); !slices.Equal(r.pauses, want) {
 		t.Fatalf("pauses %v, want %v", r.pauses, want)
 	}
-	if r.stops != 1 || r.starts != 1 {
-		t.Fatalf("%d stops and %d starts, want 1 and 1", r.stops, r.starts)
+	if r.stops != 1 || r.starts != 1 || len(r.tried) != 3 {
+		t.Fatalf("%d stops, %d starts and %d repairs, want 1, 1 and 3", r.stops, r.starts, len(r.tried))
 	}
-	want := []string{held.Error(), held.Error(), "", wafebpf.ErrInterfaceReplaced.Error(), ""}
+	want := []string{held.Error(), held.Error(), held.Error(), "", wafebpf.ErrInterfaceReplaced.Error(), ""}
 	if !slices.Equal(r.downs, want) {
 		t.Fatalf("status reasons %q, want %q", r.downs, want)
 	}
@@ -194,17 +220,31 @@ func TestFirewallKeeperPutsBackWhatARunningFirewallLost(t *testing.T) {
 	}
 }
 
-// A tool that takes the hooks again and again does not get a fast loop.
-func TestFirewallKeeperSlowsDownForAHookThatDoesNotHold(t *testing.T) {
+// A hook that cannot be put back is tried ever more rarely.
+func TestFirewallKeeperTriesAHookThatCannotBePutBackEverMoreRarely(t *testing.T) {
 	r := newKeeperRun(t)
-	busy := errors.New("busy")
-	var steps []func()
-	for range 4 {
-		steps = append(steps, func() { r.repair = busy }, func() { r.repair = nil })
+	r.lost, r.repair = []string{"TC ingress"}, errors.New("busy")
+	start := r.clock
+	r.run(nil, repeat(52, func() {})...)
+	var at []time.Duration
+	for _, try := range r.tried {
+		at = append(at, try.at.Sub(start))
 	}
+	if want := seconds(5, 10, 20, 40, 80, 140, 200, 260); !slices.Equal(at, want) {
+		t.Fatalf("tried at %v, want %v", at, want)
+	}
+}
+
+// A hook that something keeps taking off does not hold back another one.
+func TestFirewallKeeperPacesEachHookOnItsOwn(t *testing.T) {
+	r := newKeeperRun(t)
+	r.lost = []string{"TC ingress"} // gone again at every look
+	steps := repeat(100, func() {})
+	steps = append(steps, func() { r.lost = []string{wafebpf.HookXDP, "TC ingress"} })
 	r.run(nil, steps...)
-	if want := seconds(5, 5, 5, 10, 5, 20, 5, 40); !slices.Equal(r.pauses, want) {
-		t.Fatalf("pauses %v, want %v", r.pauses, want)
+	last := r.tried[len(r.tried)-1]
+	if last.at != r.clock || !slices.Equal(last.hooks, []string{wafebpf.HookXDP}) {
+		t.Fatalf("last repair %v at %v, want XDP alone at %v", last.hooks, last.at, r.clock)
 	}
 }
 
@@ -212,17 +252,20 @@ func TestFirewallKeeperSlowsDownForAHookThatDoesNotHold(t *testing.T) {
 // repair at every check, and the status says what goes on.
 func TestFirewallKeeperSlowsDownForAHookThatIsTakenOffAgain(t *testing.T) {
 	r := newKeeperRun(t)
-	r.restored = []string{wafebpf.HookXDP} // gone at every look
+	xdp := []string{wafebpf.HookXDP}
+	r.lost = xdp // gone again at every look
 	steps := repeat(800, func() {})
-	steps = append(steps, func() { r.restored = nil })
+	steps = append(steps, func() { r.lost = nil })
 	steps = append(steps, repeat(30, func() {})...)
-	var before int
-	steps = append(steps, func() { before, r.restored = r.repairs, []string{wafebpf.HookXDP} })
+	var quiet int
+	var again time.Time
+	steps = append(steps, func() { quiet, again, r.lost = len(r.tried), r.clock, xdp }, func() {}, func() {})
 	start := r.clock
 	r.run(nil, steps...)
 
 	// A check every 5 s: without the back-off this is 720 repairs an hour.
-	if perHour := float64(before) / r.clock.Sub(start).Hours(); perHour < 40 || perHour > 75 {
+	perHour := float64(quiet) / r.tried[quiet-1].at.Sub(start).Hours()
+	if perHour < 40 || perHour > 75 {
 		t.Fatalf("%.0f repairs an hour", perHour)
 	}
 	if !slices.ContainsFunc(r.downs, func(d string) bool { return strings.Contains(d, "keeps being detached") }) {
@@ -231,9 +274,23 @@ func TestFirewallKeeperSlowsDownForAHookThatIsTakenOffAgain(t *testing.T) {
 	if n := strings.Count(r.logs.String(), "keeps being detached"); n > 2 {
 		t.Fatalf("logged %d times", n)
 	}
-	// One that held is put back at once when it is lost again.
-	if r.repairs != before+1 {
-		t.Fatalf("%d repairs after a quiet time, want 1", r.repairs-before)
+	// One that held is put back at once when it is lost again, and soon after
+	// that once more: the wait starts over.
+	after := r.tried[quiet:]
+	if len(after) < 2 || after[0].at != again || after[1].at.Sub(again) > 10*time.Second {
+		t.Fatalf("repairs after a quiet time: %v, lost at %v", after, again)
+	}
+}
+
+// The stamp of what a load depends on names the interface and its MTU.
+func TestLoadStampNamesTheInterfaceAndItsMTU(t *testing.T) {
+	all, err := net.Interfaces()
+	if err != nil || len(all) == 0 {
+		t.Fatalf("interfaces: %v %v", all, err)
+	}
+	want := fmt.Sprintf("if %d mtu %d", all[0].Index, all[0].MTU)
+	if got := loadStamp(all[0].Name); !strings.HasSuffix(got, want) {
+		t.Fatalf("stamp %q, want it to end in %q", got, want)
 	}
 }
 

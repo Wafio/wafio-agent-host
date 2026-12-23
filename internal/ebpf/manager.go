@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -543,7 +544,7 @@ func (m *Manager) attachXDP() error {
 		if holder := xdpHolder(m.ifIndex); holder != "" {
 			return fmt.Errorf("attach XDP to %s: held by %s: %w", m.ifName, holder, err)
 		}
-		return fmt.Errorf("attach XDP to %s: %w", m.ifName, err)
+		return fmt.Errorf("attach XDP to %s: %w", m.ifName, m.orReplaced(err))
 	}
 	m.xdpLink, m.xdpLost = l, false
 	return nil
@@ -564,11 +565,12 @@ func (m *Manager) tcHooks() []tcHook {
 	}
 }
 
-// attachTC attaches the TC programs that are not attached yet.
-func (m *Manager) attachTC() error {
+// attachTC attaches the TC programs that are not attached yet, but for the hooks
+// in skip.
+func (m *Manager) attachTC(skip ...string) error {
 	var errs []error
 	for _, hook := range m.tcHooks() {
-		if *hook.link != nil || m.legacyTC != nil && m.legacyTC.holds(hook.parent) {
+		if *hook.link != nil || m.legacyTC != nil && m.legacyTC.holds(hook.parent) || slices.Contains(skip, hook.title) {
 			continue
 		}
 		prog := m.tcColl.Programs[hook.name]
@@ -588,7 +590,7 @@ func (m *Manager) attachTC() error {
 			errs = append(errs, fmt.Errorf("attach %s: TCX: %v; clsact: %w", hook.name, err, legacyErr))
 		}
 	}
-	return errors.Join(errs...)
+	return m.orReplaced(errors.Join(errs...))
 }
 
 func (m *Manager) writeDefaultConfig() error {

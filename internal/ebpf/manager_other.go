@@ -44,7 +44,7 @@ func (m *Manager) UpdateFullConfig(_ FullConfigAPI) error         { return ErrNo
 func (m *Manager) RearmXDP()                                      {}
 func (m *Manager) TakeOverForwarded(_ context.Context)            {}
 func (m *Manager) Preflight() error                               { return ErrNotSupported }
-func (m *Manager) Repair() ([]string, error)                      { return nil, ErrNotSupported }
+func (m *Manager) Repair(...string) ([]string, error)             { return nil, ErrNotSupported }
 func (m *Manager) SetDown(_ string, _ time.Time)                  {}
 func (m *Manager) LostHooks() ([]string, error)                   { return nil, ErrNotSupported }
 func (m *Manager) AddToBlocklist(_ string, _ time.Duration) error { return ErrNotSupported }

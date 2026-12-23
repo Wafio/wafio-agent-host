@@ -3,11 +3,16 @@
 package ebpf
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf/rlimit"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -74,5 +79,73 @@ func TestPolicyInForceIsCheckedAgainstFreshSSHPorts(t *testing.T) {
 	defer sshdPortsCache.mu.Unlock()
 	if !sshdPortsCache.at.IsZero() {
 		t.Fatal("checked against ports read earlier")
+	}
+}
+
+// An attach that fails because its interface went away is not one that the next
+// try would repeat.
+func TestAFailedAttachOnAReplacedInterfaceIsNotLasting(t *testing.T) {
+	lo, err := linkByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := unstartedManager(t)
+	m.cfg.Interface, m.ifIndex = "lo", lo.Index
+	if got := m.orReplaced(unix.EINVAL); got != error(unix.EINVAL) {
+		t.Fatalf("refused by the interface that is there: %v", got)
+	}
+	m.ifIndex = lo.Index + 1<<20 // made again since
+	if got := m.orReplaced(unix.EINVAL); !errors.Is(got, ErrInterfaceReplaced) || LastingStartError(got) {
+		t.Fatalf("made again: %v", got)
+	}
+}
+
+// The same with the attach calls themselves: the interface is made again after
+// the objects were loaded for it.
+func TestKernelAttachToAReplacedInterface(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread() // for good: the thread stays in the namespace
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		t.Fatal(err)
+	}
+	add := func() (netlink.Link, int) {
+		t.Helper()
+		l := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "wrr0"}, PeerName: "wrr1"}
+		if err := netlink.LinkAdd(l); err != nil {
+			t.Fatal(err)
+		}
+		attrs, err := linkByName("wrr0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l, attrs.Index
+	}
+	first, index := add()
+	m := NewManager(ManagerConfig{
+		Interface: "wrr0", PinPath: "/sys/fs/bpf/wafio-replaced-test", XDPMode: XDPModeAuto,
+		XDPObjectPath: filepath.Join(dir, "wafio_xdp.o"), TCObjectPath: filepath.Join(dir, "wafio_tc.o"),
+	}, nil)
+	m.ifIndex, m.ifName = index, "wrr0"
+	t.Cleanup(func() {
+		m.cleanup()
+		_ = os.RemoveAll(m.cfg.PinPath)
+	})
+	if err := errors.Join(m.makePinDir(), m.loadXDP(), m.loadTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkDel(first); err != nil {
+		t.Fatal(err)
+	}
+	add()
+	for name, attach := range map[string]func() error{"XDP": m.attachXDP, "TC": func() error { return m.attachTC() }} {
+		if err := attach(); !errors.Is(err, ErrInterfaceReplaced) || LastingStartError(err) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

@@ -134,20 +134,21 @@ seconds, then twice as long each time up to a minute, for as long as it runs.
 The log names a reason once, and again after an hour if it is still the same.
 The status sent to the control plane says that the firewall is not running, why,
 and when the next try is (`down_reason`, `next_retry_at` and a coverage note).
-While a load would fail the same way (a kernel without the feature, a damaged
-object file, a driver that refuses the MTU), the objects are loaded once in ten
-minutes, and at once when the files or the MTU of the interface change.
+When three loads in a row fail in a way that the next would repeat (a kernel
+without the feature, a damaged object file, a driver that refuses the MTU), the
+objects are loaded once in ten minutes, and at once when the files, the
+interface or its MTU change.
 
 With `--xdp-mode auto`, a driver that refuses the program in native mode gets it
 in generic mode, and the status reports `skb`. A mode set by hand is kept.
 
 While the firewall runs, the agent checks every 5 seconds that its hooks are
 still attached. A detached hook is attached again and the others stay as they
-are. While something keeps detaching a hook, the agent waits longer each time,
-up to a minute, and the status says so. When the interface was removed or made
-again, the firewall starts again on the new one. A program that is not the
-agent's is left on its hook, and the status names it. XDP is not attached again
-over a policy in force that would close SSH.
+are. A hook that keeps being detached, or cannot be put back, is tried less
+often, down to once a minute, each hook on its own, and the status says why.
+When the interface was removed or made again, the firewall starts again on the
+new one. A program that is not the agent's is left on its hook, and the status
+names it. XDP is not attached again over a policy in force that would close SSH.
 
 A firewall that starts late does what a start of the agent does: it restores the
 saved policy with the same SSH check, takes over the connections the host

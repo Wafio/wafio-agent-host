@@ -26,6 +26,10 @@ const (
 	firewallCheckEvery = 5 * time.Second
 	// firewallLogEvery: the same reason is logged once in this time.
 	firewallLogEvery = time.Hour
+	// firewallFastTries: how many more loads follow at the usual pace after one
+	// that failed in a lasting way, as such a failure may be a passing one after
+	// all.
+	firewallFastTries = 2
 	// firewallLoadEvery: how often the eBPF objects are loaded although what
 	// can be checked without them says that it will fail again.
 	firewallLoadEvery = 10 * time.Minute
@@ -45,7 +49,7 @@ type firewallKeeper struct {
 	// lost lists the detached hooks of the running firewall; repair puts them
 	// back.
 	lost   func() ([]string, error)
-	repair func(context.Context) ([]string, error)
+	repair func(_ context.Context, skip ...string) ([]string, error)
 	stop   func()
 	down   func(reason string, nextTry time.Time)
 	now    func() time.Time
@@ -55,23 +59,28 @@ type firewallKeeper struct {
 	loadAt  time.Time // of the last load
 	loadOf  string    // files then
 	lasting error     // what it said, while another load would say the same
+	said    int       // how many loads in a row said so
 
-	// Against something that keeps taking hooks off: when they were last put
-	// back, since when they are gone again, and how long to leave them.
-	repairedAt, lostAt time.Time
-	hold               time.Duration
+	hooks map[string]*hookHold // of the running firewall, by name
 }
 
-// heldError: hooks were taken off again soon after they were put back, and the
-// keeper waits before it does that once more.
+// hookHold paces the repair of one hook.
+type hookHold struct {
+	tried time.Time     // when it was last put back, or that was tried
+	wait  time.Duration // how long from then it is left
+	seen  bool          // it is known to be off
+	why   error         // why it could not be put back, nil when it was
+}
+
+// heldError: hooks are still off, and the next of them is tried again at until.
 type heldError struct {
-	hooks []string
+	why   error
 	until time.Time
 }
 
-func (e *heldError) Error() string {
-	return strings.Join(e.hooks, " and ") + " keeps being detached: something on this host removes it"
-}
+func (e *heldError) Error() string { return e.why.Error() }
+
+func (e *heldError) Unwrap() error { return e.why }
 
 // keepHostFirewall runs the keeper of mgr until the returned function, which
 // waits for it. failed is why mgr did not start, nil when it did.
@@ -81,10 +90,12 @@ func keepHostFirewall(ctx context.Context, cfg HostConfig, mgr *wafebpf.Manager,
 		start:     func(ctx context.Context) error { return bringUpFirewall(ctx, cfg.GRPCServer, mgr) },
 		files:     func() string { return loadStamp(cfg.EBPFInterface, cfg.EBPFXDPObject, cfg.EBPFTCObject) },
 		lost:      mgr.LostHooks,
-		repair:    func(ctx context.Context) ([]string, error) { return repairFirewall(ctx, mgr) },
-		stop:      func() { takeDownFirewall(mgr) },
-		down:      mgr.SetDown,
-		now:       time.Now,
+		repair: func(ctx context.Context, skip ...string) ([]string, error) {
+			return repairFirewall(ctx, mgr, skip...)
+		},
+		stop: func() { takeDownFirewall(mgr) },
+		down: mgr.SetDown,
+		now:  time.Now,
 		wait: func(ctx context.Context, d time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -109,7 +120,7 @@ func keepHostFirewall(ctx context.Context, cfg HostConfig, mgr *wafebpf.Manager,
 // run tries a stopped firewall again, and puts back what a running one lost,
 // after firewallRetryFirst growing to firewallRetryMax, without end.
 func (k *firewallKeeper) run(ctx context.Context, failed error) {
-	k.logged = map[string]time.Time{}
+	k.logged, k.hooks = map[string]time.Time{}, map[string]*hookHold{}
 	err, stopped := failed, failed != nil
 	if stopped {
 		k.loaded(failed)
@@ -123,7 +134,7 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 		case errors.As(err, &held):
 			pause = min(pause, held.until.Sub(k.now()))
 			k.down(err.Error(), held.until)
-			k.once(err.Error(), fmt.Sprintf("eBPF firewall: %v (next try at %s)", err, held.until.UTC().Format(time.RFC3339)))
+			k.once(err.Error(), fmt.Sprintf("kernel firewall incomplete: %v (next try at %s)", err, held.until.UTC().Format(time.RFC3339)))
 		case err != nil:
 			pause, delay = delay, min(2*delay, firewallRetryMax)
 			k.down(err.Error(), k.now().Add(pause))
@@ -152,6 +163,7 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 			if errors.Is(err, wafebpf.ErrInterfaceReplaced) {
 				k.stop()
 				stopped = true
+				clear(k.hooks)
 			}
 		}
 		switch {
@@ -165,28 +177,82 @@ func (k *firewallKeeper) run(ctx context.Context, failed error) {
 	}
 }
 
-// putBack repairs a running firewall, at once the first time and ever more
-// slowly while something keeps detaching its hooks.
+// putBack repairs a running firewall. A lost hook is put back at once, then ever
+// more slowly while it does not hold or cannot be put back. Each hook has its own
+// pace: one that something keeps taking off does not hold back the others.
 func (k *firewallKeeper) putBack(ctx context.Context) ([]string, error) {
 	lost, err := k.lost()
-	if err != nil || len(lost) == 0 {
-		k.lostAt = time.Time{}
+	if err != nil {
 		return nil, err
 	}
 	now := k.now()
-	if k.lostAt.IsZero() {
-		k.lostAt = now
-		if now.Sub(k.repairedAt) >= firewallRetryMax {
-			k.hold = 0 // they held: a new fault
+	for name, h := range k.hooks {
+		h.seen = h.seen && slices.Contains(lost, name)
+	}
+	var due, left []string
+	for _, name := range lost {
+		h := k.hooks[name]
+		if h == nil {
+			h = &hookHold{}
+			k.hooks[name] = h
+		}
+		if !h.seen && now.Sub(h.tried) >= firewallRetryMax {
+			h.wait = 0 // it held: a new fault
+		}
+		h.seen = true
+		if now.Before(h.tried.Add(h.wait)) {
+			left = append(left, name)
+		} else {
+			due = append(due, name)
 		}
 	}
-	if until := k.repairedAt.Add(k.hold); now.Before(until) {
-		return nil, &heldError{lost, until}
+	var restored []string
+	if len(due) > 0 {
+		var failed error
+		restored, failed = k.repair(ctx, left...)
+		if errors.Is(failed, wafebpf.ErrInterfaceReplaced) {
+			return restored, failed
+		}
+		for _, name := range due {
+			h := k.hooks[name]
+			h.tried, h.wait = now, min(max(2*h.wait, firewallRetryFirst), firewallRetryMax)
+			h.why = failed
+			if slices.Contains(restored, name) {
+				h.why, h.seen = nil, false
+			}
+		}
 	}
-	restored, err := k.repair(ctx)
-	k.repairedAt, k.lostAt = now, time.Time{}
-	k.hold = min(max(2*k.hold, firewallRetryFirst), firewallRetryMax)
-	return restored, err
+	return restored, k.stillOff(lost, restored)
+}
+
+// stillOff is the error for the hooks of lost that are not among restored, nil
+// without any.
+func (k *firewallKeeper) stillOff(lost, restored []string) error {
+	var whys []error
+	var taken []string
+	var until time.Time
+	for _, name := range lost {
+		if slices.Contains(restored, name) {
+			continue
+		}
+		h := k.hooks[name]
+		if next := h.tried.Add(h.wait); until.IsZero() || next.Before(until) {
+			until = next
+		}
+		switch {
+		case h.why == nil:
+			taken = append(taken, name)
+		case !slices.Contains(whys, h.why):
+			whys = append(whys, h.why)
+		}
+	}
+	if len(taken) > 0 {
+		whys = append(whys, fmt.Errorf("%s keeps being detached: something on this host removes it", strings.Join(taken, " and ")))
+	}
+	if len(whys) == 0 {
+		return nil
+	}
+	return &heldError{errors.Join(whys...), until}
 }
 
 // once logs line unless the same key was logged in the last firewallLogEvery.
@@ -201,7 +267,7 @@ func (k *firewallKeeper) once(key, line string) {
 }
 
 // attempt starts the stopped firewall. The objects are loaded when what can be
-// checked without them is right and no earlier load rules it out, and every
+// checked without them is right and no earlier loads rule it out, and every
 // firewallLoadEvery in any case.
 func (k *firewallKeeper) attempt(ctx context.Context) error {
 	refused := k.preflight()
@@ -209,7 +275,7 @@ func (k *firewallKeeper) attempt(ctx context.Context) error {
 		if refused != nil {
 			return refused
 		}
-		if k.lasting != nil && k.files() == k.loadOf {
+		if k.lasting != nil && k.said > firewallFastTries && k.files() == k.loadOf {
 			return k.lasting
 		}
 	}
@@ -220,14 +286,19 @@ func (k *firewallKeeper) attempt(ctx context.Context) error {
 
 // loaded notes what a load that ended in err tells about the next one.
 func (k *firewallKeeper) loaded(err error) {
-	k.loadAt, k.loadOf, k.lasting = k.now(), k.files(), nil
+	stamp := k.files()
+	if stamp != k.loadOf || !wafebpf.LastingStartError(err) {
+		k.said = 0
+	}
+	k.loadAt, k.loadOf, k.lasting = k.now(), stamp, nil
 	if wafebpf.LastingStartError(err) {
 		k.lasting = err
+		k.said++
 	}
 }
 
-// loadStamp changes when a load could end differently: an object file or the
-// MTU of the interface.
+// loadStamp changes when a load could end differently: an object file, the
+// interface or its MTU.
 func loadStamp(iface string, paths ...string) string {
 	stamps := slices.Clone(paths)
 	for i, path := range paths {
@@ -236,7 +307,7 @@ func loadStamp(iface string, paths ...string) string {
 		}
 	}
 	if found, err := net.InterfaceByName(iface); err == nil {
-		stamps = append(stamps, fmt.Sprintf("mtu %d", found.MTU))
+		stamps = append(stamps, fmt.Sprintf("if %d mtu %d", found.Index, found.MTU))
 	}
 	return strings.Join(stamps, ";")
 }
@@ -262,8 +333,8 @@ func bringUpFirewall(ctx context.Context, serverAddr string, mgr *wafebpf.Manage
 // Only while XDP was off could connections open unseen and a push of the policy
 // be refused: then the forwarded connections are taken over and the control
 // plane is asked for its policy again.
-func repairFirewall(ctx context.Context, mgr *wafebpf.Manager) ([]string, error) {
-	restored, err := mgr.Repair()
+func repairFirewall(ctx context.Context, mgr *wafebpf.Manager, skip ...string) ([]string, error) {
+	restored, err := mgr.Repair(skip...)
 	if slices.Contains(restored, wafebpf.HookXDP) {
 		mgr.TakeOverForwarded(ctx)
 		resyncEBPFGRPCStream()
