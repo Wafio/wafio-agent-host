@@ -585,7 +585,8 @@ these; until then it is kept and sent like any other. The journal gets each line
 about one policy and process at most once a minute, with the number left out
 before it. The local
 API also shows the entries already sent to the control plane, until new ones
-need their room. Clearing the log through the API empties what it shows. Entries
+need their room. Its event stream sends a new client the log once, then each
+new or changed entry. Clearing the log through the API empties what it shows. Entries
 not yet sent are still sent, unless the log fills up: it gives up cleared
 entries first.
 

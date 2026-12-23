@@ -46,8 +46,11 @@ func (tm *TraceManager) DeletePolicy(_ uint32) error { return ErrTraceNotSupport
 func (tm *TraceManager) GetPolicy(_ uint32) (*EnforcementPolicy, error) {
 	return nil, ErrTraceNotSupported
 }
-func (tm *TraceManager) ListPolicies() []EnforcementPolicy               { return nil }
-func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry   { return nil }
+func (tm *TraceManager) ListPolicies() []EnforcementPolicy             { return nil }
+func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry { return nil }
+func (tm *TraceManager) EnforcementLogSince(cursor uint64, _ int) ([]EnforcementLogEntry, uint64) {
+	return nil, cursor
+}
 func (tm *TraceManager) DrainEnforcementLog(_ int) []EnforcementLogEntry { return nil }
 func (tm *TraceManager) ReleaseOutcomeHold()                             {}
 func (tm *TraceManager) ClearEnforcementLog()                            {}

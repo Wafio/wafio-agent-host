@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,6 +43,7 @@ type PolicyEngine struct {
 	maxLogEntries     int
 	droppedLogEntries uint64
 	lastLogTime       time.Time
+	logRev            uint64 // the newest EnforcementLogEntry.rev
 	// failedKills tells a repeated failed kill from the first one.
 	failedKills repeatFilter
 
@@ -731,6 +733,8 @@ func (pe *PolicyEngine) markRepeat(e *EnforcementLogEntry) {
 // flood of cheap entries pushes out its own kind before a kill, and what was
 // cleared goes before anything shown.
 func (pe *PolicyEngine) appendLogLocked(e EnforcementLogEntry) {
+	pe.logRev++
+	e.rev = pe.logRev
 	pe.enforcementLog = append(pe.enforcementLog, e)
 	for len(pe.enforcementLog)+len(pe.sentLog) > pe.maxLogEntries {
 		if len(pe.sentLog) > 0 {
@@ -810,7 +814,10 @@ func (e *EnforcementLogEntry) logRank() int {
 func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	pe.mu.RLock()
 	defer pe.mu.RUnlock()
+	return pe.viewLocked(limit)
+}
 
+func (pe *PolicyEngine) viewLocked(limit int) []EnforcementLogEntry {
 	result := []EnforcementLogEntry{}
 	// Every sent entry is older than every one still waiting: a drain takes the
 	// oldest.
@@ -822,6 +829,34 @@ func (pe *PolicyEngine) GetEnforcementLog(limit int) []EnforcementLogEntry {
 		}
 	}
 	return result
+}
+
+// EnforcementLogSince returns what a client that has read up to cursor has not
+// seen, newest first, and its next cursor: the entries added or changed since,
+// not cleared, at most limit of them, the oldest changes first. Cursor 0, a new
+// client, gets what GetEnforcementLog shows.
+func (pe *PolicyEngine) EnforcementLogSince(cursor uint64, limit int) ([]EnforcementLogEntry, uint64) {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	if cursor == 0 {
+		return pe.viewLocked(limit), pe.logRev
+	}
+	var result []EnforcementLogEntry
+	for _, log := range [][]EnforcementLogEntry{pe.sentLog, pe.enforcementLog} {
+		for i := range log {
+			if log[i].rev > cursor && !log[i].cleared {
+				result = append(result, log[i])
+			}
+		}
+	}
+	slices.SortFunc(result, func(a, b EnforcementLogEntry) int { return cmp.Compare(a.rev, b.rev) })
+	next := pe.logRev
+	if limit > 0 && len(result) > limit {
+		result = result[:limit]
+		next = result[limit-1].rev
+	}
+	slices.Reverse(result)
+	return result, next
 }
 
 // DrainEnforcementLog returns up to `limit` oldest entries (FIFO) not yet
@@ -995,6 +1030,8 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		}
 		e.awaitingSince = time.Time{}
 		e.setOutcome(evt.SignalOutcome, err)
+		pe.logRev++
+		e.rev = pe.logRev
 		if pe.markRepeat(e); e.repeat {
 			pe.logFrom[rankRepeat-rankCleared] = min(pe.logFrom[rankRepeat-rankCleared], i)
 		}
@@ -1039,6 +1076,8 @@ func (pe *PolicyEngine) RecordSignalRequested(policyID uint32, evt TraceEvent) {
 			}
 			e.Event.SignalOutcome = "requested"
 			e.Success = false
+			pe.logRev++
+			e.rev = pe.logRev
 			return
 		}
 	}

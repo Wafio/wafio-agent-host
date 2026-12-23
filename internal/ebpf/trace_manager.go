@@ -852,6 +852,12 @@ func (tm *TraceManager) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.GetEnforcementLog(limit)
 }
 
+// EnforcementLogSince is the enforcement log for a stream client at cursor
+// (PolicyEngine.EnforcementLogSince).
+func (tm *TraceManager) EnforcementLogSince(cursor uint64, limit int) ([]EnforcementLogEntry, uint64) {
+	return tm.policyEngine.EnforcementLogSince(cursor, limit)
+}
+
 func (tm *TraceManager) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.DrainEnforcementLog(limit)
 }
