@@ -1,53 +1,67 @@
-#![allow(
-    unused_variables,
-    dead_code,
-    clippy::ptr_arg,
-    reason = "stub: remove with the first real body"
-)]
+use std::sync::{Arc, PoisonError, atomic::Ordering};
 
-use std::sync::{Arc, Mutex, RwLock};
-
-use wafio_host_bpf::{RingReader, RuntimeMaps, TraceLinks};
+use tracing::{info, warn};
+use wafio_host_bpf::{RingReader, RuntimeMaps, TraceLinks, abi};
 use wafio_host_enforce::Enforcer;
 use wafio_host_enrich::Containers;
 use wafio_host_model::trace::{ClassCounts, TraceConfig};
 use wafio_host_protect::ProtectedSet;
-use wafio_host_trace_rules::{ChainTracker, ForwardReport, KillChain, StreamFilter};
+use wafio_host_trace_rules::{ForwardReport, KillChain, StreamFilter};
 
 use crate::{
     ConfigError, QueuedEvent, Readers, RecentPage, RecentQuery, StartError, StopError,
     TraceSettings, TraceStats, TraceStatus,
+    boot::Boot,
+    config, open_results,
+    pipeline::{Arranged, Parts, Pipeline, lock},
+    report,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// The running pipeline. Clones share it.
 #[derive(Clone)]
 pub struct TraceRuntime {
-    inner: Arc<Inner>,
-}
-
-struct Inner {
-    maps: Mutex<RuntimeMaps>,
-    enforcer: Enforcer,
-    protect: ProtectedSet,
-    containers: Containers,
-    settings: TraceSettings,
-    config: RwLock<TraceConfig>,
-    filter: RwLock<StreamFilter>,
-    tracker: Mutex<ChainTracker>,
+    inner: Arc<Pipeline>,
 }
 
 impl TraceRuntime {
     /// Writes the default config, then starts one thread for each ring.
     pub fn start(
         links: TraceLinks,
-        maps: RuntimeMaps,
+        mut maps: RuntimeMaps,
         rings: (RingReader, Option<RingReader>),
         enforcer: Enforcer,
         protect: ProtectedSet,
         containers: Containers,
         settings: TraceSettings,
     ) -> Result<(Self, Readers), StartError> {
-        todo!()
+        let config = config::initial();
+        let kernel = config::for_kernel(&config, settings.agent_pid);
+        let mut config = config::from_kernel(&kernel);
+        // The rules the kernel enforces work without it, so the start goes on.
+        if let Err(error) = maps.config.insert(&0, &kernel) {
+            warn!("[trace] warning: failed to write default trace config: {error}");
+            // What the kernel holds instead.
+            config = config::from_kernel(&abi::TraceConfig::default());
+        }
+        let open_results = open_results::arm(&mut maps, settings.attach.open_results);
+        check_protection(&protect, settings.attach.protection_inherited);
+        let parts = Parts {
+            maps,
+            enforcer,
+            protect,
+            containers,
+            settings,
+        };
+        let arranged = Arranged {
+            open_results,
+            priority_ring: rings.1.is_some(),
+        };
+        let inner = Arc::new(Pipeline::new(parts, config, arranged));
+        let readers = Readers::spawn(&inner, links, rings, &Boot::read())?;
+        Ok((Self { inner }, readers))
     }
 
     /// A pipeline without the kernel's rings: no thread runs and no event arrives.
@@ -59,69 +73,113 @@ impl TraceRuntime {
         containers: Containers,
         settings: TraceSettings,
     ) -> Self {
-        todo!()
+        let kernel = config::for_kernel(&config::initial(), settings.agent_pid);
+        let parts = Parts {
+            maps,
+            enforcer,
+            protect,
+            containers,
+            settings,
+        };
+        let config = config::from_kernel(&kernel);
+        let inner = Pipeline::new(parts, config, Arranged::default());
+        Self {
+            inner: Arc::new(inner),
+        }
     }
 
     /// Takes events to send, oldest first. Those the stream's filter holds back do not count against `limit`.
     pub fn drain(&self, limit: usize, out: &mut Vec<QueuedEvent>) {
-        todo!()
+        self.inner.drain(limit, out);
     }
 
     pub fn queued(&self) -> usize {
-        todo!()
+        lock(&self.inner.queue).len()
     }
 
     /// The queue holds an event that should not wait for the next batch.
     pub fn urgent(&self) -> bool {
-        todo!()
+        lock(&self.inner.queue).urgent()
     }
 
     /// Leaves the send queue alone.
     pub fn recent(&self, query: &RecentQuery) -> RecentPage {
-        todo!()
+        lock(&self.inner.recent).page(query)
     }
 
     /// Drops the progress and the arms of the chains before.
     pub fn set_kill_chains(&self, chains: Vec<KillChain>) {
-        todo!()
+        let count = chains.len();
+        if self.inner.chains.replace(chains) {
+            self.inner.enforcer.clear_arms();
+            info!("[trace] correlation enforcement: {count} kill chains");
+        }
     }
 
     /// Called with [`StreamFilter::Off`] when a stream ends, and before the last batch of a stop, then for each filter a
     /// stream carries. An event queued under another filter is decided again at the drain.
     pub fn set_forward_filter(&self, filter: StreamFilter) {
-        todo!()
+        self.inner.forward.set(filter);
     }
 
-    /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the digest
-    /// and keeps the hits.
+    /// The hits since the last call, at most 65,536 of a rule; the rest waits for the next report. `Off` clears the
+    /// digest and keeps the hits.
     pub fn take_forward_report(&self) -> ForwardReport {
-        todo!()
+        self.inner.forward.report()
     }
 
     pub fn config(&self) -> TraceConfig {
-        todo!()
+        let config = self.inner.config.read();
+        config.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn set_config(&self, config: TraceConfig) -> Result<(), ConfigError> {
-        todo!()
+        config.check()?;
+        let kernel = config::for_kernel(&config, self.inner.settings.agent_pid);
+        // Held over the write, so the config that is read is the one the kernel holds.
+        let held = self.inner.config.write();
+        let mut held = held.unwrap_or_else(PoisonError::into_inner);
+        lock(&self.inner.maps).config.insert(&0, &kernel)?;
+        *held = config::from_kernel(&kernel);
+        Ok(())
     }
 
+    /// Counts the events of batches that were given up without a receipt of the control plane.
     pub fn note_delivery_loss(&self, by_class: ClassCounts) {
-        todo!()
+        let mut lost = lock(&self.inner.delivery_lost);
+        lost.significant = lost.significant.saturating_add(by_class.significant);
+        lost.watched = lost.watched.saturating_add(by_class.watched);
+        lost.noise = lost.noise.saturating_add(by_class.noise);
     }
 
     pub fn status(&self) -> TraceStatus {
-        todo!()
+        report::status(&self.inner)
     }
 
     pub fn stats(&self) -> TraceStats {
-        todo!()
+        report::stats(&self.inner)
     }
 
     /// Ends the threads and detaches the programs. Other clones keep their reads until they drop. Call from
     /// `spawn_blocking`, never from an async task.
     pub fn stop(self, readers: Readers) -> Result<(), StopError> {
-        todo!()
+        self.inner.running.store(false, Ordering::Relaxed);
+        let stopped = readers.stop();
+        let events = self.inner.decoded.load(Ordering::Relaxed);
+        info!("[trace] trace manager stopped (processed {events} events)");
+        stopped
+    }
+}
+
+/// Says in the log which processes the agent will never kill, and where one has no protection.
+fn check_protection(protect: &ProtectedSet, inherited: bool) {
+    if inherited {
+        protect.allow_inheritance();
+    }
+    let check = protect.self_check();
+    info!("[trace] {check}");
+    for warning in check.warnings() {
+        warn!("[trace] {warning}");
     }
 }
 
