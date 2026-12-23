@@ -830,6 +830,7 @@ func TestKernelMapFullLRUEvict(t *testing.T) {
 	})
 
 	t.Run("geoip", func(t *testing.T) {
+		pinToOneCPU(t) // an entry still pending on another CPU is never evicted
 		c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
 		mgr, _ := bareManager(t, sizes, c, nil)
 		capacity := int(c.Maps[mapGeoIP].MaxEntries())
