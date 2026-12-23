@@ -216,6 +216,7 @@ func runningFirewall() *wafebpf.Manager {
 // off and not running when it did not start. SetEBPFManagers comes first.
 func RestoreHostFirewall(ctx context.Context, serverAddr string, mgr *wafebpf.Manager) {
 	if serverAddr != "" {
+		hostControlPlane.Store(&serverAddr)
 		if mgr != nil {
 			mgr.ExpectControlPlane()
 		}
