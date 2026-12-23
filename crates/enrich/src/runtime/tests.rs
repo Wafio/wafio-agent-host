@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde::Deserialize;
@@ -11,9 +14,9 @@ use wafio_host_golden::{Case, load};
 
 use super::*;
 use crate::{
-    Containers, SocketList,
+    Containers, Placement, SocketList,
     testing::{
-        Fixed, ID_A, Reply, Routes, Server, fixed, inode, mkdirs, unix_server, until, view,
+        Fixed, ID_A, ID_B, Reply, Routes, Server, fixed, inode, mkdirs, unix_server, until, view,
         without_labels,
     },
 };
@@ -54,7 +57,7 @@ async fn events_match_the_golden_file() {
 
 /// A runtime with the containers of `listed`, whose events the test writes.
 struct Runtime {
-    _server: Server,
+    server: Server,
     events: UnboundedSender<String>,
 }
 
@@ -75,7 +78,7 @@ fn runtime(socket: &Path, listed: Arc<Mutex<String>>) -> Runtime {
     }
     });
     Runtime {
-        _server: unix_server(socket, routes),
+        server: unix_server(socket, routes),
         events,
     }
 }
@@ -90,6 +93,19 @@ fn follow_in_background(
 
 fn known(containers: &Containers, id: &str) -> bool {
     containers.shared.read().get(&id[..12]).is_some()
+}
+
+fn listing(id: &str) -> Arc<Mutex<String>> {
+    Arc::new(Mutex::new(json!([{ "Id": id }]).to_string()))
+}
+
+/// Moves the clock on once the timers of the code under test are set, then lets it run again, so that no timeout of a
+/// real socket fires early.
+async fn skip(time: Duration) {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
 }
 
 #[tokio::test]
@@ -178,6 +194,92 @@ async fn a_started_agent_attributes_the_cgroup_of_a_listed_container() {
         assert_eq!((&*info.id, &*info.name), (&ID_A[..12], "web"));
     }
     follower.abort();
+}
+
+#[tokio::test]
+async fn a_container_only_the_periodic_list_reports_becomes_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("docker.sock");
+    let listed = Arc::new(Mutex::new("[]".to_owned()));
+    let runtime = runtime(&socket, listed.clone());
+    let containers = containers(dir.path());
+    let follower = follow_in_background(&containers, vec![socket]);
+    until("the subscription and the first list", || {
+        runtime.server.requests().len() == 2
+    })
+    .await;
+    *listed.lock().unwrap() = json!([{ "Id": ID_A }]).to_string();
+    skip(RECONCILE_INTERVAL).await;
+    until("the next list", || known(&containers, ID_A)).await;
+    follower.abort();
+}
+
+#[tokio::test]
+async fn an_earlier_socket_takes_over_once_it_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let docker = dir.path().join("docker.sock");
+    let podman = dir.path().join("podman.sock");
+    let _podman = runtime(&podman, listing(ID_B));
+    let containers = containers(dir.path());
+    let follower = follow_in_background(&containers, vec![docker.clone(), podman]);
+    until("the second socket", || known(&containers, ID_B)).await;
+
+    let _docker = runtime(&docker, listing(ID_A));
+    skip(RECONCILE_INTERVAL).await;
+    until("the first socket", || known(&containers, ID_A)).await;
+    assert!(!known(&containers, ID_B));
+    follower.abort();
+}
+
+#[tokio::test]
+async fn a_list_whose_inspect_hangs_keeps_what_was_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = format!("/system.slice/docker-{ID_A}.scope");
+    let worker = format!("{scope}/worker");
+    mkdirs(dir.path(), &[worker.as_str(), "/4242"]);
+    std::fs::write(dir.path().join("4242/cgroup"), format!("0::{scope}\n")).unwrap();
+    let hang = Arc::new(AtomicBool::new(false));
+    let hung = hang.clone();
+    let listed = json!([{ "Id": ID_A }]).to_string();
+    let routes: Routes = Arc::new(move |path| match path {
+        "/containers/json" => Reply::Answer(200, listed.clone()),
+        _ if hung.load(Ordering::Relaxed) => Reply::Hang,
+        _ => Reply::Answer(
+            200,
+            r#"{"HostConfig":{"Privileged":true},"State":{"Pid":4242}}"#.into(),
+        ),
+    });
+    let socket = dir.path().join("docker.sock");
+    let _server = unix_server(&socket, routes);
+    let containers = containers(dir.path());
+    containers
+        .shared
+        .replace(docker::list(&socket).await.unwrap());
+
+    hang.store(true, Ordering::Relaxed);
+    tokio::time::pause();
+    containers
+        .shared
+        .replace(docker::list(&socket).await.unwrap());
+    for cgroup in [&scope, &worker] {
+        let info = containers.lookup(inode(dir.path(), cgroup)).unwrap();
+        assert!(info.privileged, "{cgroup}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_first_round_without_a_runtime_every_process_is_the_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    for sockets in [vec![], vec![dir.path().join("absent.sock")]] {
+        let containers = containers(dir.path());
+        assert!(matches!(containers.place(7, 1), Placement::Unknown));
+        let follower = follow_in_background(&containers, sockets);
+        until("the first round", || {
+            matches!(containers.place(7, 1), Placement::Host)
+        })
+        .await;
+        follower.abort();
+    }
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use wafio_host_golden::{assert_matches, load};
 
 use super::super::{http::USER_AGENT, source::Database, *};
 use super::{
-    files, gzip, request,
+    any_file, files, gzip, request,
     server::{Reply, Server, ok, status},
     tar_gz,
 };
@@ -109,7 +109,7 @@ async fn golden_fetch() {
             if !case.databases.iter().any(|asked| asked == name) {
                 continue;
             }
-            results.push(match fetch(&request, database, &client).await {
+            results.push(match fetch(&request, database, &client, any_file).await {
                 Ok(done) => json!({
                     "component": done.name,
                     "skipped": done.written_bytes == 0,

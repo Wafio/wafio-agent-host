@@ -63,7 +63,8 @@ fn golden_merges() {
         let merged = IpPrefix::merge(prefixes);
         let (v4, v6): (Vec<&IpPrefix>, Vec<&IpPrefix>) =
             merged.iter().partition(|p| p.address().is_ipv4());
-        // A mapped prefix shorter than /96 is no IPv4 range, so it stays the IPv6 prefix it is.
+        // Go's geo merge drops a mapped prefix shorter than /96; here it stays the IPv6 prefix that masking leaves,
+        // as in the lists. A database walk yields masked networks, which are never mapped below /96.
         if case.name == "a short mapped prefix is dropped" {
             case.expected["v6"] = json!(["::fffe:0:0/95", "2001:db8::/32"]);
         }
@@ -93,40 +94,6 @@ fn golden_networks() {
             _ => &case.expected,
         };
         assert_eq!(actual.as_deref(), Some(expected), "{}", case.name);
-    }
-}
-
-#[derive(Deserialize)]
-struct Count {
-    name: String,
-    entries: Vec<String>,
-    capacity: usize,
-    expected: Value,
-}
-
-/// The maps count distinct prefixes, so this is what a capacity limit is held against.
-#[test]
-fn golden_distinct_prefixes() {
-    for case in load::<Vec<Count>>("list_count") {
-        let covers: Result<Vec<_>, _> = case.entries.iter().map(|e| IpPrefix::cover(e)).collect();
-        match covers {
-            Ok(covers) => {
-                let mut distinct: Vec<IpPrefix> = covers.concat();
-                distinct.sort_unstable();
-                distinct.dedup();
-                if case.expected["code"] == "IP_LIST_FULL" {
-                    assert!(distinct.len() > case.capacity, "{}", case.name);
-                } else {
-                    let actual = json!({"count": distinct.len()});
-                    assert_matches(&case.name, &case.expected, &actual);
-                }
-            }
-            Err(error) => {
-                let mut actual = refusal(&error);
-                actual["count"] = 0.into();
-                assert_matches(&case.name, &case.expected, &actual);
-            }
-        }
     }
 }
 

@@ -18,5 +18,5 @@ mod sockets;
 #[cfg(test)]
 mod testing;
 
-pub use containers::Containers;
+pub use containers::{Containers, Placement};
 pub use sockets::{KubernetesApi, SocketList};

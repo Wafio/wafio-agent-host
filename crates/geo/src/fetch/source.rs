@@ -43,6 +43,7 @@ async fn db_ip(
     database: &Database,
 ) -> Result<Download, FetchError> {
     let url_of = |month: String| fill(&request.db_ip_url, database.db_ip, &month);
+    let mut unreachable = None;
     // The file of a month appears some days into it, so the month before is asked too.
     for month in [request.today, request.today.previous()] {
         let url = url_of(month.to_string());
@@ -54,13 +55,18 @@ async fn db_ip(
                 };
             }
             Ok(status) => tracing::debug!(%month, %status, "no database of this month"),
-            Err(error) => tracing::debug!(%month, %error, "no database of this month"),
+            Err(error) => {
+                tracing::debug!(%month, %error, "no database of this month");
+                unreachable = Some(error);
+            }
         }
     }
-    Err(failed(
-        &url_of(request.today.to_string()),
-        "no accessible URL found for current/previous month",
-    ))
+    let mut reason = "no accessible URL found for current/previous month".to_owned();
+    // Why no answer came, such as a proxy setting that cannot be used.
+    if let Some(FetchError::Download { reason: cause, .. }) = unreachable {
+        reason = format!("{reason}: {cause}");
+    }
+    Err(failed(&url_of(request.today.to_string()), reason))
 }
 
 async fn maxmind(

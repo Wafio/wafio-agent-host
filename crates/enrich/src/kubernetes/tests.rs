@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +13,7 @@ use crate::{
     Containers,
     cgroup::Identity,
     index::{Container, Index},
-    testing::{Fixed, ID_A, Reply, Routes, tls_server, until},
+    testing::{Fixed, ID_A, ID_B, Reply, Routes, tls_server, until},
 };
 
 fn answering(fixed: Fixed) -> Routes {
@@ -104,7 +107,7 @@ fn container_fields_match_the_golden_file() {
         k8s_namespace: String,
     }
     for case in load::<Vec<Case<Input>>>("container_fields") {
-        let pods = parse(case.input.pod_list.as_bytes()).unwrap();
+        let pods = parse(case.input.pod_list.as_bytes()).unwrap().0;
         let container = case.input.container.as_ref().map(|c| Container {
             id: c.id.as_str().into(),
             info: ContainerInfo {
@@ -139,7 +142,7 @@ fn container_fields_match_the_golden_file() {
                 .map(|info| gained(info))
                 .unwrap_or_default()
             {
-                // An event of the port has no service account before this, so only the golden input can hold one.
+                // An event has no service account before this, so only the recorded input can hold one.
                 event.entry(key).or_insert(value);
             }
             case.check(&event);
@@ -174,10 +177,36 @@ async fn a_server_the_ca_does_not_name_is_refused() {
 #[tokio::test]
 async fn a_list_over_the_limit_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let body = " ".repeat(MAX_LIST + 1);
+    let body = " ".repeat(MAX_PAGE + 1);
     let routes: Routes = Arc::new(move |_| Reply::Answer(200, body.clone()));
     let (_server, api) = tls_server(dir.path(), routes).await;
-    assert!(matches!(list(&api).await, Err(Error::TooLarge(MAX_LIST))));
+    assert!(matches!(list(&api).await, Err(Error::TooLarge(MAX_PAGE))));
+}
+
+#[tokio::test]
+async fn a_list_in_pages_is_followed_to_its_end() {
+    let page = |name: &str, id: &str, next: &str| {
+        let status =
+            json!({ "containerStatuses": [{ "containerID": format!("containerd://{id}") }] });
+        let item = json!({ "metadata": { "name": name }, "status": status });
+        json!({ "metadata": { "continue": next }, "items": [item] }).to_string()
+    };
+    // Served from the back.
+    let pages = Mutex::new(vec![
+        page("second", ID_B, ""),
+        page("first", ID_A, "a+b&c="),
+    ]);
+    let routes: Routes =
+        Arc::new(move |_| Reply::Answer(200, pages.lock().unwrap().pop().unwrap()));
+    let dir = tempfile::tempdir().unwrap();
+    let (server, api) = tls_server(dir.path(), routes).await;
+    let pods = list(&api).await.unwrap();
+    for (id, name) in [(ID_A, "first"), (ID_B, "second")] {
+        assert_eq!(&*find(&pods, id).unwrap().name, name);
+    }
+    let requests = server.requests();
+    assert!(requests[0].starts_with("GET /api/v1/pods?limit=500 "));
+    assert!(requests[1].starts_with("GET /api/v1/pods?limit=500&continue=a%2Bb%26c%3D "));
 }
 
 #[tokio::test]

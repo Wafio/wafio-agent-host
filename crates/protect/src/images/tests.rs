@@ -148,6 +148,9 @@ fn without_init_only_the_verified_processes_remain() {
         flags(&images).keys().copied().collect::<Vec<_>>(),
         [inode(&sshd)]
     );
+    // Its namespace is not init's, so without a table of its own the file has no key.
+    fs::remove_file(tree.path("proc/100/mountinfo")).unwrap();
+    assert!(kernel_images(&tree.host(), &roster, &processes).is_empty());
 }
 
 #[test]

@@ -112,17 +112,18 @@ fn the_walk_reads_the_file_that_is_there_now() {
 }
 
 #[test]
-fn a_database_without_countries_names_none() {
+fn a_database_without_countries_does_not_open() {
     let dir = TempDir::new().unwrap();
-    let asn = Mmdb::new("GeoLite2-ASN", 6).country("1.2.0.0/16", "ID");
-    assert_eq!(of(&open(&dir, asn), "1.2.3.4"), None);
-
-    let other = Value::Map(vec![("autonomous_system_number", Value::U32(1))]);
-    let records = Mmdb::new("GeoLite2-ASN", 6).record("1.2.0.0/16", other);
-    assert_eq!(
-        networks(&open(&dir, records), &["ID"]).unwrap(),
-        [] as [&str; 0]
-    );
+    let path = dir.path().join("country.mmdb");
+    let db = open(&dir, countries());
+    for database_type in ["GeoLite2-ASN", "GeoIP2-ISP", "GeoIP2-Domain"] {
+        Mmdb::new(database_type, 6)
+            .country("1.2.0.0/16", "ID")
+            .write(&path);
+        assert!(matches!(CountryDb::open(&path), Err(GeoError::Open(_))));
+        // One already open keeps its ranges when the file is swapped for such a database.
+        assert!(matches!(networks(&db, &["ID"]), Err(GeoError::Open(_))));
+    }
 }
 
 #[test]

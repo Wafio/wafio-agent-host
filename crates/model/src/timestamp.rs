@@ -126,7 +126,9 @@ impl fmt::Display for Timestamp {
 impl FromStr for Timestamp {
     type Err = ParseTimestampError;
 
-    /// `YYYY-MM-DDTHH:MM:SS`, an optional fraction (nine digits count), then `Z` or an offset.
+    /// What Go's `time.Parse` takes as RFC 3339, which is what the control plane stores: `YYYY-MM-DDTHH:MM:SS` with
+    /// an hour of one or two digits, an optional fraction after `.` or `,` (nine digits count), then `Z` or an offset
+    /// of up to 24 hours and 60 minutes.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         parse(text.as_bytes()).ok_or(ParseTimestampError)
     }
@@ -157,13 +159,16 @@ impl<'de> Deserialize<'de> for Timestamp {
 }
 
 fn parse(text: &[u8]) -> Option<Timestamp> {
-    let (date_time, rest) = text.split_at_checked(19)?;
-    if [4, 7, 10, 13, 16].map(|at| date_time[at]) != *b"--T::" {
+    let (date, rest) = text.split_at_checked(11)?;
+    let hour_length = if rest.get(1) == Some(&b':') { 1 } else { 2 };
+    let (hour, rest) = rest.split_at_checked(hour_length)?;
+    let (clock, rest) = rest.split_at_checked(6)?;
+    if [date[4], date[7], date[10], clock[0], clock[3]] != *b"--T::" {
         return None;
     }
-    let number = |from, to| digits(&date_time[from..to]);
+    let number = |from, to| digits(&date[from..to]);
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
-    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let (hour, minute, second) = (digits(hour)?, digits(&clock[1..3])?, digits(&clock[4..])?);
     if !(1..=12).contains(&month)
         || !(1..=days_in_month(year, month)).contains(&day)
         || hour > 23
@@ -181,9 +186,9 @@ fn parse(text: &[u8]) -> Option<Timestamp> {
     })
 }
 
-/// The nanoseconds of a leading `.123`, and the text after it.
+/// The nanoseconds of a leading `.123` or `,123`, and the text after it.
 fn fraction(text: &[u8]) -> Option<(u32, &[u8])> {
-    let Some(rest) = text.strip_prefix(b".") else {
+    let [b'.' | b',', rest @ ..] = text else {
         return Some((0, text));
     };
     let len = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
@@ -202,7 +207,7 @@ fn offset(zone: &[u8]) -> Option<i64> {
         b"Z" => Some(0),
         [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
             let (hours, minutes) = (digits(&[*h1, *h2])?, digits(&[*m1, *m2])?);
-            if hours > 23 || minutes > 59 {
+            if hours > 24 || minutes > 60 {
                 return None;
             }
             let seconds = hours * 3600 + minutes * 60;

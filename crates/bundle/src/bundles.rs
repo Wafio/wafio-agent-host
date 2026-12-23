@@ -1,26 +1,40 @@
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+//! The one owner of what is applied: live bundles, and the control plane endpoints saved with them.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::SystemTime,
+};
 
-use wafio_host_model::{Refusal, firewall::ApplyReport};
+use tracing::warn;
+use wafio_host_model::{Refusal, Timestamp, firewall::ApplyReport};
 
-use crate::{FirewallTarget, LastGood, PolicySource, PolicyTarget, TraceConfigTarget};
+use crate::{
+    FirewallTarget, LastGood, PolicyOrigin, PolicySource, PolicyTarget, TargetError,
+    TraceConfigTarget, generations::Generations, record::Record, sections, transaction::Targets,
+};
 
 /// One bundle is applied at a time. Clones share the state.
 #[derive(Clone)]
 pub struct Bundles {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
-    firewall: Arc<dyn FirewallTarget>,
-    trace: Arc<dyn TraceConfigTarget>,
-    policies: Arc<dyn PolicyTarget>,
-    last_good: LastGood,
+pub(crate) struct Inner {
+    pub targets: Targets,
+    pub last_good: LastGood,
+    /// Held over every write, so a bundle, a restore and a reapply never run into each other.
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    generations: Generations,
+    /// The control plane endpoints pinned last, saved with the next record.
+    pub pinned: Vec<SocketAddr>,
+    /// The saved state runs with DNS allowed out until the control plane is pinned.
+    pub relaxed: bool,
+    pub source: PolicySource,
 }
 
 /// What became of the state saved by the run before.
@@ -42,36 +56,92 @@ impl Bundles {
         policies: Arc<dyn PolicyTarget>,
         last_good: LastGood,
     ) -> Self {
+        let targets = Targets {
+            firewall,
+            trace,
+            policies,
+        };
         Self {
             inner: Arc::new(Inner {
-                firewall,
-                trace,
-                policies,
+                targets,
                 last_good,
+                state: Mutex::default(),
             }),
         }
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+        let state = self.inner.state.lock();
+        state.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Parses and checks every section first. Then applies the firewall, whose refusal comes before any write, then the
     /// trace config, then the policies.
     pub fn apply(&self, generation: i64, body: &[u8]) -> Result<ApplyReport, Refusal> {
-        todo!()
+        let sections = sections::split(body)?;
+        let mut state = self.lock();
+        if !state.generations.admit(generation, &sections)? {
+            return Ok(ApplyReport::default());
+        }
+        let checked = sections::check(&sections)?;
+        let desired = checked.state.as_ref().map(|(desired, _)| desired);
+        let report = self.inner.targets.apply(desired, checked.policies)?;
+        if let Some((_, sent)) = checked.state {
+            self.save(generation, &state.pinned, sent);
+            // A push replaces a relaxed restore.
+            state.relaxed = false;
+            state.source = PolicySource {
+                source: PolicyOrigin::Live,
+                generation: generation.to_string(),
+                ..PolicySource::default()
+            };
+        }
+        state.generations.record(generation, &sections);
+        Ok(report)
     }
 
-    /// Pins the control plane first; without `control_plane` it uses the saved endpoints.
-    pub fn restore_last_good(&self, control_plane: &[SocketAddr]) -> RestoreOutcome {
-        todo!()
+    fn save(&self, generation: i64, pinned: &[SocketAddr], sent: &str) {
+        let now = Timestamp::from(SystemTime::now());
+        match Record::new(generation, now, pinned, sent) {
+            Ok(record) => self.inner.last_good.save(&record, None),
+            Err(error) => warn!("[ebpf-grpc] last good firewall policy not saved: {error}"),
+        }
     }
 
     /// Pins through the firewall, keeps the endpoints for the next save, rewrites the saved record when they changed, then
     /// applies a relaxed state as it was saved. An empty list changes nothing and returns the ones pinned before, and so
     /// does a failed write. Returns none when the firewall does not run or its object lacks the map.
     pub fn pin_control_plane(&self, endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
-        todo!()
+        let mut state = self.lock();
+        let pinned = self.pin(&mut state, endpoints);
+        if !pinned.is_empty() && state.relaxed {
+            self.reapply(&mut state);
+        }
+        pinned
+    }
+
+    pub(crate) fn pin(&self, state: &mut State, endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
+        if endpoints.is_empty() {
+            return state.pinned.clone();
+        }
+        match self.inner.targets.firewall.pin_control_plane(endpoints) {
+            Ok(pinned) => {
+                if !pinned.is_empty() && pinned != state.pinned {
+                    state.pinned.clone_from(&pinned);
+                    self.inner.last_good.update_endpoints(&pinned);
+                }
+                pinned
+            }
+            Err(TargetError::NotRunning(_)) => Vec::new(),
+            Err(error) => {
+                warn!("[ebpf-grpc] control-plane pass-through: {error}");
+                state.pinned.clone()
+            }
+        }
     }
 
     pub fn policy_source(&self) -> PolicySource {
-        todo!()
+        self.lock().source.clone()
     }
 }
 
