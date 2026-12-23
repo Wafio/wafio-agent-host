@@ -1,18 +1,29 @@
 //! The trace object and the optional BPF-LSM object: load, attach, detach.
 
-#![allow(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove with the first real body"
-)]
+mod attach;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use aya::Ebpf;
 
 use crate::{
     AttachError, DetachError, LoadError, LsmMaps, MapError, MapSizes, RingReader, TraceMaps,
+    loader::{self, SharedMaps, TraceObject},
+    probes::KprobeSymbols,
 };
+
+const EVENTS: &str = "trace_events";
+const PRIORITY_EVENTS: &str = "trace_priority_events";
+/// An object with all of them routes kill candidates to the second ring.
+const PRIORITY_MAPS: [&str; 4] = [
+    PRIORITY_EVENTS,
+    "trace_priority_rules",
+    "trace_priority_ctl",
+    "trace_priority_names",
+];
 
 /// Whether a syscall hook may attach as a kprobe on the syscall wrapper instead of the tracepoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,12 +62,22 @@ pub struct TraceAttachReport {
 pub struct TraceProgram {
     trace: Ebpf,
     lsm: Option<Ebpf>,
+    /// The probes to attach as kprobes.
+    twins: KprobeSymbols,
+    /// What the LSM object shares.
+    shared: SharedMaps,
+    dropped: Vec<DroppedProgram>,
+    has_priority_ring: bool,
+    /// The object has the map of the names that are never shed.
+    keeps_names: bool,
+    pin_dir: PathBuf,
 }
 
 /// The attached programs; they detach when it drops.
 #[derive(Default)]
 pub struct TraceLinks {
-    links: Vec<Box<dyn Send>>,
+    /// Held for their drop, which detaches.
+    _links: Vec<Box<dyn Send>>,
 }
 
 impl TraceProgram {
@@ -66,30 +87,103 @@ impl TraceProgram {
         twins: KprobeTwins,
         pin_dir: &Path,
     ) -> Result<(Self, LoadReport), LoadError> {
-        todo!()
+        let TraceObject {
+            object,
+            twins,
+            shared,
+            report,
+        } = loader::load_trace(path, sizes, twins)?;
+        let program = Self {
+            has_priority_ring: PRIORITY_MAPS.iter().all(|name| object.map(name).is_some()),
+            keeps_names: object.map("trace_keep_names").is_some(),
+            trace: object,
+            lsm: None,
+            twins,
+            shared,
+            dropped: report.dropped.clone(),
+            pin_dir: pin_dir.to_owned(),
+        };
+        Ok((program, report))
     }
 
     pub fn take_maps(&mut self) -> Result<TraceMaps, MapError> {
-        todo!()
+        TraceMaps::take(&mut self.trace)
     }
 
     /// The shared ring, and the ring of kill candidates when the object has one.
     pub fn take_rings(&mut self) -> Result<(RingReader, Option<RingReader>), MapError> {
-        todo!()
+        let events = self.trace.take_map(EVENTS);
+        let events = RingReader::open(events.ok_or(MapError::Missing(EVENTS))?, EVENTS)?;
+        Ok((events, self.take_priority_ring()))
+    }
+
+    /// Without it kill candidates share the main ring; the kernel routes none to a ring nobody reads.
+    fn take_priority_ring(&mut self) -> Option<RingReader> {
+        if !self.has_priority_ring {
+            tracing::info!(
+                "kill-candidate priority ring absent (trace object predates the priority ring); kill candidates \
+                 share the main ring"
+            );
+            return None;
+        }
+        let ring = self
+            .trace
+            .take_map(PRIORITY_EVENTS)
+            .ok_or(MapError::Missing(PRIORITY_EVENTS))
+            .and_then(|map| RingReader::open(map, PRIORITY_EVENTS));
+        match ring {
+            Ok(ring) => {
+                let names = self.keeps_names;
+                tracing::info!(
+                    "kill-candidate priority ring attached (shed exemption names: {names})"
+                );
+                Some(ring)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "kill-candidate priority ring unavailable: {error} (attach flag left unset: every event stays on \
+                     the main ring)"
+                );
+                None
+            }
+        }
     }
 
     /// Call from `spawn_blocking`, never from an async task: it loads and attaches every probe.
     pub fn attach(&mut self) -> Result<(TraceLinks, TraceAttachReport), AttachError> {
-        todo!()
+        let (links, report) = attach::probes(&mut self.trace, &self.twins, &self.dropped);
+        if report.attached.is_empty() {
+            return Err(AttachError::Program {
+                program: "tracepoints".to_owned(),
+                reason: "no tracepoints could be attached".to_owned(),
+            });
+        }
+        Ok((links, report))
     }
 
     /// Loads and attaches the BPF-LSM object on the protected set and the config of the trace object.
     pub fn load_lsm(&mut self, path: &Path) -> Result<LsmMaps, LoadError> {
-        todo!()
+        let (mut object, mut dropped) = loader::load_lsm(&self.shared, path, &self.pin_dir)?;
+        let hooks = attach::lsm(&mut object, &mut dropped);
+        if hooks.is_empty() {
+            return Err(LoadError::Program {
+                program: "wafio_lsm".to_owned(),
+                reason: "no LSM program attached".to_owned(),
+            });
+        }
+        let maps = LsmMaps::take(&mut object, hooks, dropped).map_err(|error| LoadError::Maps {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        })?;
+        self.lsm = Some(object);
+        Ok(maps)
     }
 
+    /// The LSM programs go first: they read maps of the trace object. The probes detach with their [`TraceLinks`].
     pub fn detach(self) -> Result<(), DetachError> {
-        todo!()
+        drop(self.lsm);
+        drop(self.trace);
+        Ok(())
     }
 }
 

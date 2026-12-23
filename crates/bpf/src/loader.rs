@@ -23,12 +23,7 @@ use aya::{
     programs::{Program, ProgramError},
 };
 
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "the program types use them")
-)]
 pub(crate) use firewall::{FirewallObjects, load_firewall};
-#[expect(unused_imports, reason = "the program types use them")]
 pub(crate) use trace::{SharedMaps, TraceObject, load_lsm, load_trace};
 
 use crate::{DroppedProgram, LoadError, SizedMap, probes};
@@ -116,7 +111,7 @@ fn open(path: &Path, sized: &[SizedMap], shared: Option<Shared<'_>>) -> Result<E
 }
 
 /// An error and its causes; aya keeps the kernel's answer in the causes.
-fn chain(error: &dyn Error) -> String {
+pub(crate) fn chain(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {

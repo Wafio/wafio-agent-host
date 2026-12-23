@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::time::timeout;
 use wafio_host_golden::{assert_matches, load};
 use wafio_host_proto::agent::v1::{
     BundleUpdate, Ping, ServerMessage, Welcome, agent_message::Kind, server_message,
 };
-use wafio_host_trace_rules::FilterState;
+use wafio_host_trace_rules::{FilterState, ForwardFilter, StreamFilter};
 
 use super::fakes::{Report, ack, agent, channel, lock, parts};
 use crate::{BatchCounts, stream::Session};
@@ -72,7 +73,7 @@ async fn downstream_messages() {
                 message["bundle_json"].as_str().expect("body"),
             );
             let handled = session.handle(update).await;
-            let kick = tokio::time::timeout(Duration::ZERO, session.kick.notified()).await;
+            let kick = timeout(Duration::ZERO, session.kick.notified()).await;
             let delivery = agent.link.delivery();
             let mut result = json!({
                 "applied": lock(&sink.applied).len() > applied,
@@ -108,6 +109,27 @@ async fn stream_commands_reach_the_sink() {
     }
     assert_eq!(*lock(&sink.filters), [FilterState::Invalid]);
     assert_eq!(sink.chains.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_filter_given_before_never_lands_after_a_later_one() {
+    let (source, sink) = parts();
+    let agent = agent(&source, &sink, Report::default());
+    let (release, held) = std::sync::mpsc::channel();
+    *lock(&sink.held) = Some(held);
+    let refused = ForwardFilter::parse(b"{}").expect_err("not a filter");
+    // The caller gives up while the sink still works on it.
+    let first = agent.set_filter(StreamFilter::Refused(refused));
+    assert!(timeout(Duration::from_millis(20), first).await.is_err());
+    let unblock = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        release.send(()).expect("held");
+    };
+    tokio::join!(agent.set_filter(StreamFilter::Off), unblock);
+    assert_eq!(
+        *lock(&sink.filters),
+        [FilterState::Invalid, FilterState::Off]
+    );
 }
 
 #[tokio::test]

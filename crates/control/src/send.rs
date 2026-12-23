@@ -25,6 +25,8 @@ use crate::{
 pub(crate) const BATCH_LIMIT: usize = 500;
 /// 4 × 500 events every 250 ms is what a burst can reach.
 pub(crate) const BATCHES_PER_TICK: usize = 4;
+/// The control plane refuses a message over 8 MiB, plain or inflated.
+pub(crate) const MAX_BODY_BYTES: usize = 4 << 20;
 const TICK: Duration = Duration::from_millis(250);
 /// One batch a second compresses about twice as well as four smaller ones.
 pub(crate) const BATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -91,7 +93,7 @@ impl Session<'_> {
                 return;
             }
             cadence.backlog = batch.is_full(BATCH_LIMIT);
-            self.retain(Payload::fast(&batch), batch.counts());
+            self.retain_fast(batch);
             self.flush().await;
             if !cadence.backlog {
                 return;
@@ -127,17 +129,14 @@ impl Session<'_> {
             batch
         });
         let Ok(mut batch) = filled.await else {
-            tracing::warn!("status not collected");
+            tracing::warn!("[ebpf-grpc] status not collected");
             return;
         };
         if snapshots {
             self.demand().note_snapshots_sent(now);
         }
         let lists = rules.changed(std::mem::take(&mut batch.rule_stats), now);
-        self.retain(
-            Payload::slow(&batch, lists.as_ref()),
-            BatchCounts::default(),
-        );
+        self.retain(Payload::slow(&batch, lists.as_ref()));
         self.flush().await;
         self.demand().note_slow_sent(now);
     }
@@ -177,31 +176,70 @@ impl Session<'_> {
         out
     }
 
-    /// Encodes one batch and keeps it until its receipt.
-    pub(crate) fn retain(&self, payload: Payload<'_>, counts: BatchCounts) {
-        let id = batch_id();
+    /// Keeps the status until its receipt. Its lists are capped, so it fits one message.
+    pub(crate) fn retain(&self, payload: Payload<'_>) {
+        let counts = BatchCounts::default();
+        match self.encode(payload) {
+            Some((id, body)) => {
+                self.keep(id, body, counts, false);
+            }
+            None => self.unencodable(counts),
+        }
+    }
+
+    /// Keeps the events until their receipt, in several batches when one would be too long for the control plane.
+    pub(crate) fn retain_fast(&self, batch: FastBatch) {
+        let mut parts = vec![batch];
+        let mut admitted = false;
+        while let Some(mut part) = parts.pop() {
+            let encoded = self.encode(Payload::fast(&part));
+            let long = encoded
+                .as_ref()
+                .is_some_and(|(_, body)| body.len() > MAX_BODY_BYTES);
+            if long && let Some(rest) = part.split() {
+                parts.extend([rest, part]);
+                continue;
+            }
+            match encoded {
+                Some((id, body)) => admitted |= self.keep(id, body, part.counts(), admitted),
+                None => self.unencodable(part.counts()),
+            }
+        }
+    }
+
+    /// The batch under a fresh id, as id and body.
+    fn encode(&self, payload: Payload<'_>) -> Option<(Arc<str>, Arc<str>)> {
+        let id = batch_id()?;
         let mut payload = payload;
+        payload.batch_id = &id;
         payload.telemetry_delivery = self.agent.link.delivery();
         payload.telemetry_send_failures = self.agent.link.send_failures();
-        let body = id.as_deref().and_then(|id| {
-            payload.batch_id = id;
-            serde_json::to_string(&payload).ok()
-        });
-        let (Some(id), Some(body)) = (&id, body) else {
-            tracing::warn!("telemetry batch not encodable; discarded");
-            self.agent.link.state().send_failures += 1;
-            self.retention(|retention, _| retention.discard(counts));
-            return;
-        };
+        let body = serde_json::to_string(&payload).ok()?;
+        Some((id.as_str().into(), body.into()))
+    }
+
+    /// False: the retention is full and the batch is lost. `admitted`: an earlier part of it was taken.
+    fn keep(&self, id: Arc<str>, body: Arc<str>, counts: BatchCounts, admitted: bool) -> bool {
         let kept = self.retention(|retention, now| {
-            retention.add(id.as_str().into(), Arc::from(body), counts, now)
+            if admitted {
+                retention.add_rest(id, body, counts, now);
+                return true;
+            }
+            retention.add(id, body, counts, now)
         });
         if !kept {
             tracing::warn!(
-                "telemetry retention full; discarded batch events={}",
+                "[ebpf-grpc] telemetry retention full; discarded batch events={}",
                 counts.events
             );
         }
+        kept
+    }
+
+    fn unencodable(&self, counts: BatchCounts) {
+        tracing::warn!("[ebpf-grpc] telemetry batch not encodable; discarded");
+        self.agent.link.state().send_failures += 1;
+        self.retention(|retention, _| retention.discard(counts));
     }
 
     /// Sends the next retained batch that is due; false: none was.
@@ -216,7 +254,9 @@ impl Session<'_> {
         }
         if !self.send(Kind::Ack(ack)).await {
             self.agent.link.state().send_failures += 1;
-            tracing::warn!("telemetry send failed; retained for retry");
+            tracing::warn!(
+                "[ebpf-grpc] telemetry send failed; retained for bounded retry: the stream is closed"
+            );
         }
         true
     }
@@ -227,17 +267,17 @@ impl Session<'_> {
         self.stopping.store(true, Ordering::Relaxed);
         self.agent.source.release_outcome_hold();
         // No decision runs after this, so the last report holds every hit it can.
-        self.agent.sink.forward_filter(StreamFilter::Off);
+        self.agent.set_filter(StreamFilter::Off).await;
         let started = Instant::now();
         if timeout(FINAL_FLUSH, self.last_batches()).await.is_ok() {
             tracing::info!(
-                "stopping: last telemetry confirmed after {:?}",
-                started.elapsed()
+                "[ebpf-grpc] stopping: last telemetry confirmed after {:?}",
+                Duration::from_millis(started.elapsed().as_millis() as u64)
             );
         } else {
             let pending = self.retention(|retention, _| retention.pending());
             tracing::warn!(
-                "stopping: {pending} telemetry batches unconfirmed after {FINAL_FLUSH:?}"
+                "[ebpf-grpc] stopping: {pending} telemetry batches unconfirmed after {FINAL_FLUSH:?}"
             );
         }
     }
@@ -253,7 +293,7 @@ impl Session<'_> {
                 break;
             }
             let full = batch.is_full(BATCH_LIMIT);
-            self.retain(Payload::fast(&batch), batch.counts());
+            self.retain_fast(batch);
             self.flush().await;
             if !full {
                 break;

@@ -56,7 +56,6 @@ const IMAGES: &str = "trace_protected_images";
 const RULES: &str = "trace_enforce_map";
 
 impl TraceMaps {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
     pub(crate) fn take(trace: &mut Ebpf) -> Result<Self, MapError> {
         let mut from = Objects(vec![trace]);
         Ok(Self {

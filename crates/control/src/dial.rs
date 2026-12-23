@@ -10,6 +10,7 @@ use wafio_host_proto::AgentControlClient;
 use crate::{
     BundleSink, SetupError, StreamSettings,
     endpoint::{MAX_ENDPOINTS, Server},
+    interfaces::off_task,
     stream::{Connection, Dial, Inbound},
     tls::{chain, client_config},
 };
@@ -26,6 +27,8 @@ pub(crate) struct Dialer {
     sink: Arc<dyn BundleSink>,
     /// Endpoints that proved to be the control plane, the last one first.
     verified: Vec<SocketAddr>,
+    /// Whether what an earlier run left pinned has been read into `verified`.
+    seeded: bool,
 }
 
 impl Dialer {
@@ -40,29 +43,38 @@ impl Dialer {
             .clone()
             .unwrap_or_else(|| server.name().into());
         let tls = client_config(&settings.tls, &name)?;
-        // What an earlier run left pinned is where a bad DNS answer is rolled back to.
-        let verified = sink.pin_control_plane(&[]);
         Ok(Self {
             server,
             tls,
             sink,
-            verified,
+            verified: Vec::new(),
+            seeded: false,
         })
+    }
+
+    async fn pin(&self, endpoints: Vec<SocketAddr>) -> Vec<SocketAddr> {
+        let pinned = off_task(&self.sink, move |sink| sink.pin_control_plane(&endpoints)).await;
+        pinned.unwrap_or_default()
     }
 
     async fn channel(&mut self) -> Result<Channel, String> {
         let origin: Uri = format!("https://{}", self.server.authority())
             .parse()
             .map_err(|error| format!("control plane address: {error}"))?;
+        if !self.seeded {
+            // What an earlier run left pinned is where a bad DNS answer is rolled back to.
+            self.verified = self.pin(Vec::new()).await;
+            self.seeded = true;
+        }
         // The dataplane must pass the control plane before the stream exists,
         // so that a deny-all policy or a blocklist never cuts it.
         let resolved = self.server.resolve().await.unwrap_or_else(|error| {
             tracing::warn!(
-                "control plane pass-through not refreshed, keeping the previous: {error}"
+                "[ebpf-grpc] control-plane pass-through not refreshed (keeping previous): {error}"
             );
             Vec::new()
         });
-        let targets = self.sink.pin_control_plane(&self.provisional(&resolved));
+        let targets = self.pin(self.provisional(&resolved)).await;
         if targets.is_empty() {
             return connect(Endpoint::from(origin.clone()), origin, self.tls.clone()).await;
         }
@@ -72,7 +84,7 @@ impl Dialer {
                 .map_err(|error| chain(&error))?;
             match connect(endpoint, origin.clone(), self.tls.clone()).await {
                 Ok(channel) => {
-                    self.keep(target, &resolved);
+                    self.keep(target, &resolved).await;
                     return Ok(channel);
                 }
                 Err(error) => failure = format!("{target}: {error}"),
@@ -80,7 +92,7 @@ impl Dialer {
         }
         // Nothing answered as the control plane: take the new answers out again.
         if !self.verified.is_empty() {
-            self.sink.pin_control_plane(&self.verified);
+            self.pin(self.verified.clone()).await;
         }
         Err(format!(
             "control plane unreachable on pinned endpoints: {failure}"
@@ -103,13 +115,13 @@ impl Dialer {
     }
 
     /// `target` completed the handshake: it stays, with the earlier ones DNS still names.
-    fn keep(&mut self, target: SocketAddr, resolved: &[SocketAddr]) {
+    async fn keep(&mut self, target: SocketAddr, resolved: &[SocketAddr]) {
         self.verified
             .retain(|known| *known != target && resolved.contains(known));
         self.verified.insert(0, target);
         // Leaves room for the answers of a control plane that moved.
         self.verified.truncate(MAX_ENDPOINTS / 2);
-        self.sink.pin_control_plane(&self.verified);
+        self.pin(self.verified.clone()).await;
     }
 }
 

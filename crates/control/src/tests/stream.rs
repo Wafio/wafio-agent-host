@@ -15,10 +15,11 @@ use wafio_host_trace_rules::FilterState;
 
 use super::{
     downstream::{command, welcome},
-    fakes::{Report, Sink, Source, agent, body, channel, lock, parts},
+    fakes::{Report, Sink, Source, agent, body, channel, event, lock, parts, record},
 };
 use crate::{
-    Link,
+    FastBatch, Link,
+    send::MAX_BODY_BYTES,
     stream::{Connection, Dial, Inbound, Session, serve},
 };
 
@@ -333,6 +334,31 @@ async fn a_drain_the_filter_thinned_out_still_counts_as_full() {
         "{:?}",
         started.elapsed()
     );
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_too_long_for_one_message_go_in_several() {
+    let mut run = Run::start(Vec::new());
+    let mut peer = run.peer().await;
+    let mut long = event("sh");
+    // Each control byte is six bytes of JSON: 200 of these are about 12 MiB.
+    long.args = "\u{1}".repeat(10_000).into();
+    run.source.queue(FastBatch {
+        trace_events: (0..200).map(|_| record(long.clone())).collect(),
+        ..FastBatch::default()
+    });
+    let (mut events, mut batches) = (0, 0);
+    while events < 200 {
+        let batch = peer.batch_with("trace_events").await;
+        assert!(batch.to_string().len() <= MAX_BODY_BYTES);
+        events += batch["trace_events"].as_array().map_or(0, Vec::len);
+        batches += 1;
+        peer.confirm(&batch);
+    }
+    assert_eq!(events, 200);
+    assert!(batches >= 3, "{batches}");
+    assert_eq!(run.link.delivery().dropped_batches, 0);
     run.finish().await;
 }
 

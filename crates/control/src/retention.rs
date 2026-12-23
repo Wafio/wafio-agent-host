@@ -76,6 +76,18 @@ impl Retention {
             self.discard(counts);
             return false;
         }
+        self.add_rest(id, body, counts, now);
+        true
+    }
+
+    /// A later part of a batch that [`add`](Self::add) took: its events left their queues with the first, so it stays.
+    pub(crate) fn add_rest(
+        &mut self,
+        id: Arc<str>,
+        body: Arc<str>,
+        counts: BatchCounts,
+        now: Instant,
+    ) {
         self.stats.pending_bytes += body.len();
         self.batches.push_back(Held {
             id,
@@ -84,7 +96,6 @@ impl Retention {
             created: now,
             sent: None,
         });
-        true
     }
 
     /// The oldest batch that is due, as id and body, marked as sent.

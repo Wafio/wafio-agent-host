@@ -31,7 +31,6 @@ const LSM_MAPS: [&str; 8] = [
 /// Handles of the maps the LSM object shares; they outlive [`Ebpf::take_map`].
 pub(crate) type SharedMaps = Vec<(&'static str, MapData)>;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the program types read it"))]
 pub(crate) struct TraceObject {
     pub(crate) object: Ebpf,
     /// The probes that attach as kprobes, unless their twin was dropped.
@@ -58,7 +57,6 @@ fn trace_need(program: &str, twins: &KprobeSymbols) -> Need {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
 pub(crate) fn load_trace(
     path: &Path,
     sizes: &MapSizes,
@@ -103,7 +101,6 @@ pub(crate) fn load_trace(
 }
 
 /// Loads the LSM object and every program of it that the kernel accepts; the caller attaches them.
-#[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
 pub(crate) fn load_lsm(
     shared: &SharedMaps,
     path: &Path,

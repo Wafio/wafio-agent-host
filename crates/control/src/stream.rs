@@ -24,6 +24,7 @@ use crate::{
     backoff::{Backoff, jitter},
     demand::Demand,
     dial::Dialer,
+    interfaces::off_task,
 };
 
 /// What the agent announces in its hello.
@@ -57,6 +58,19 @@ pub(crate) struct Agent {
     pub sink: Arc<dyn BundleSink>,
     pub report: Arc<dyn HostReport>,
     pub link: Link,
+    pub filter_turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Agent {
+    /// Hands `filter` to the sink. Filters arrive in the order given, also when a caller stops waiting for one.
+    pub(crate) async fn set_filter(&self, filter: StreamFilter) {
+        let turn = self.filter_turn.clone().lock_owned().await;
+        off_task(&self.sink, move |sink| {
+            sink.forward_filter(filter);
+            drop(turn);
+        })
+        .await;
+    }
 }
 
 /// The state of one stream; retention and counters live in the [`Link`].
@@ -104,7 +118,8 @@ impl<'a> Session<'a> {
             features: FEATURES.iter().map(|feature| (*feature).into()).collect(),
             ..Hello::default()
         };
-        let mut source = self.agent.sink.policy_source();
+        let source = off_task(&self.agent.sink, |sink| sink.policy_source()).await;
+        let mut source = source.unwrap_or_default();
         if source.is_empty() {
             source = DEFAULT_POLICY_SOURCE.into();
         }
@@ -146,7 +161,7 @@ impl<'a> Session<'a> {
     }
 }
 
-fn agent_name(settings: &StreamSettings) -> String {
+pub(crate) fn agent_name(settings: &StreamSettings) -> String {
     if settings.agent_name.is_empty() {
         format!("{}@ebpf", settings.hostname)
     } else {
@@ -164,7 +179,7 @@ async fn session(
     let session = Session::new(agent, connection.outbound);
     let ended = session.run(connection.inbound, stop).await;
     // The stream's filter ends with it.
-    agent.sink.forward_filter(StreamFilter::Off);
+    agent.set_filter(StreamFilter::Off).await;
     let mut state = agent.link.state();
     state.connected = false;
     state.compression = Compression::None;
@@ -187,13 +202,16 @@ pub(crate) async fn serve<D: Dial>(mut dialer: D, agent: Agent, stop: Cancellati
         if stop.is_cancelled() {
             return;
         }
-        let wait = jitter(backoff.wait(started.elapsed()));
+        let wait = backoff.wait(started.elapsed());
         let reason = ended
             .err()
             .unwrap_or_else(|| "closed by the control plane".into());
-        tracing::warn!("stream ended: {reason} (reconnect in ~{}s)", wait.as_secs());
+        tracing::warn!(
+            "[ebpf-grpc] stream ended: {reason} (reconnect in ~{}s)",
+            wait.as_secs()
+        );
         tokio::select! {
-            () = sleep(wait) => {}
+            () = sleep(jitter(wait)) => {}
             () = stop.cancelled() => return,
         }
     }
@@ -215,6 +233,7 @@ pub async fn run(
         sink,
         report,
         link,
+        filter_turn: Arc::default(),
     };
     serve(dialer, agent, stop).await;
     Ok(())

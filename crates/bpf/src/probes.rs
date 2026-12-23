@@ -231,7 +231,6 @@ pub(crate) fn tracepoint_copies_user(group: &str, name: &str) -> bool {
 
 /// Whether the kernel may hold opens back for their result: every attached open probe has its exit probe attached,
 /// and there is one. An open without it would wait for the thread's next open or exit.
-#[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
 pub(crate) fn open_results_ready(attached: &[String]) -> bool {
     let attached_to = |name: String| attached.contains(&name);
     let mut entered = false;
@@ -248,7 +247,6 @@ pub(crate) fn open_results_ready(attached: &[String]) -> bool {
 
 /// Whether forked children may inherit a protected entry: without the exec and exit probes a child would keep it
 /// through any exec, and past its own end.
-#[cfg_attr(not(test), expect(dead_code, reason = "the program types call it"))]
 pub(crate) fn protection_inherited(attached: &[String]) -> bool {
     ["sched_process_exec", "sched_process_exit"]
         .iter()

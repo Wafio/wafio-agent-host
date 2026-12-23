@@ -86,7 +86,9 @@ fn the_firewall_objects_load_at_their_sizes_and_share_their_maps() {
         mut tc,
         tail_calls: _tail_calls,
         features,
+        unfiltered,
     } = load_firewall(&xdp, &tc, &sizes, &lab.pins).unwrap();
+    assert_eq!(unfiltered, []);
     for name in SHARED {
         assert_eq!(id(&xdp, name), id(&tc, name), "{name}");
     }
