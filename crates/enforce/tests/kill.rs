@@ -2,6 +2,10 @@
 
 mod support;
 
+use std::process::{Child, Command};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
 use support::{Host, PID, START_NS, Setup, event, now_ns, policy};
 use wafio_host_bpf::Map;
 use wafio_host_bpf::abi::{DEFERRED_DONE, DEFERRED_NEW, DEFERRED_PENDING, DeferredSignal};
@@ -9,6 +13,8 @@ use wafio_host_enforce::KillOutcome;
 use wafio_host_model::trace::{
     Action, EnforcementEntry, EnforcementMode, SignalOutcome, TraceEvent,
 };
+
+use wafio_host_protect::ProtectSettings;
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -357,4 +363,74 @@ async fn a_kill_row_waits_for_its_result_until_the_hold_is_released() {
     assert_eq!(host.signals.killed().len(), 1);
     assert_eq!(drain(&host).len(), 1);
     assert!(!host.enforcer.log_pending());
+}
+
+/// A process that runs a file by a protected path, but with a loader variable, so it may be killed.
+struct Lookalike(Child);
+
+impl Lookalike {
+    fn start(program: &std::path::Path) -> Self {
+        let child = Command::new(program)
+            .arg("60")
+            .env("LD_LIBRARY_PATH", "/nowhere")
+            .spawn()
+            .unwrap();
+        let link = format!("/proc/{}/exe", child.id());
+        // The spawn can return while the child still shows this binary.
+        while std::fs::read_link(&link).unwrap() != program {
+            std::thread::yield_now();
+        }
+        Self(child)
+    }
+}
+
+impl Drop for Lookalike {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_takes_long_does_not_hold_up_the_events_and_its_result_follows() {
+    let program = std::fs::canonicalize("/bin/sleep").unwrap();
+    let host = killing(Setup {
+        protect: ProtectSettings {
+            exe_paths: vec![program.clone()],
+            ..ProtectSettings::default()
+        },
+        ..Setup::default()
+    })
+    .await;
+    let target = Lookalike::start(&program);
+    let (release, released) = channel::<()>();
+    host.signals.during_the_next_signal(move || {
+        _ = released.recv();
+    });
+    let begun = Instant::now();
+    let asked = act(
+        &host,
+        TraceEvent {
+            pid: target.0.id(),
+            ..event("execve")
+        },
+    );
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    assert_eq!(asked.signal_outcome, Some(SignalOutcome::Requested));
+    assert!(outcomes(&host).is_empty());
+
+    drop(release);
+    let update = loop {
+        if let Some(update) = outcomes(&host).pop() {
+            break update;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(update.outcome_update);
+    assert_eq!(update.signal_outcome, Some(SignalOutcome::Accepted));
+    assert_eq!(host.signals.killed(), [(target.0.id(), START_NS)]);
+    let rows = drain(&host);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].success);
 }

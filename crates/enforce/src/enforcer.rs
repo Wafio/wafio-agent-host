@@ -12,6 +12,7 @@ use wafio_host_model::trace::{
 };
 use wafio_host_protect::ProtectedSet;
 
+use crate::checks::Checks;
 use crate::deferred::Deferred;
 use crate::kernel_rules::{self, Rules};
 use crate::log::{Labels, Log};
@@ -35,6 +36,9 @@ pub(crate) struct Inner {
     pub deferred: Mutex<Deferred>,
     pub lsm: Option<Mutex<Lsm>>,
     pub log: Mutex<Log>,
+    /// Events of kills that ended after they were stored as requested.
+    pub late: Mutex<Vec<TraceEvent>>,
+    pub checks: Checks,
     pub protect: ProtectedSet,
     pub signals: Arc<dyn Signals>,
     pub settings: EnforceSettings,
@@ -114,6 +118,8 @@ impl Enforcer {
                 deferred: Mutex::new(Deferred::new(maps.deferred)),
                 lsm,
                 log: Mutex::default(),
+                late: Mutex::default(),
+                checks: Checks::default(),
                 protect,
                 signals,
                 settings,

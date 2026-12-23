@@ -2,29 +2,110 @@
 
 use tracing::{info, warn};
 use wafio_host_model::trace::{SignalOutcome, TraceEvent};
-use wafio_host_protect::ProcessRef;
+use wafio_host_protect::{Glance, ProcessRef, Protection};
 
+use crate::checks::Checked;
 use crate::clock::monotonic_ns;
 use crate::deferred::Queued;
 use crate::enforcer::lock;
 use crate::outcomes::KillFailure;
 use crate::{Enforcer, KillOutcome};
 
+/// The key of the walk of the configured paths among the checks; no process has it.
+const CONFIGURED_PATHS: u32 = 0;
+
+fn process(event: &TraceEvent) -> ProcessRef<'_> {
+    ProcessRef {
+        pid: event.pid,
+        start_ns: event.process_start_ns,
+        comm: &event.comm,
+    }
+}
+
 impl Enforcer {
     /// The row of the kill is in the log; this writes its result there and on the event.
+    ///
+    /// It runs on a thread that reads events, so all that can wait for a process or for a file system runs beside it.
+    /// A kill that has to wait longer is stored as requested, and its result follows.
     pub(crate) fn kill(&self, event: &mut TraceEvent) {
-        let (pid, policy) = (event.pid, event.policy_id);
-        let process = ProcessRef {
-            pid,
-            start_ns: event.process_start_ns,
-            comm: &event.comm,
+        let protect = self.inner.protect.clone();
+        // Without an answer in time the last walk stands.
+        self.inner
+            .checks
+            .run(CONFIGURED_PATHS, move || protect.refresh_paths(), |()| ());
+        match self.inner.protect.glance(process(event)) {
+            Glance::Protected(protection) => self.deliver(event, Some(protection)),
+            Glance::Unprotected => self.deliver(event, None),
+            Glance::Candidate => self.kill_candidate(event),
+        }
+    }
+
+    fn kill_candidate(&self, event: &mut TraceEvent) {
+        let (enforcer, late) = (self.clone(), self.clone());
+        let mut target = event.clone();
+        let check = move || {
+            let protection = enforcer.inner.protect.protects(process(&target));
+            enforcer.deliver(&mut target, protection);
+            target
         };
-        if let Some(protection) = self.inner.protect.protects(process) {
+        let checked = self
+            .inner
+            .checks
+            .run(event.pid, check, move |target| late.store_late(target));
+        match checked {
+            Checked::Done(target) => event.signal_outcome = target.signal_outcome,
+            Checked::Pending => {
+                event.signal_outcome = Some(SignalOutcome::Requested);
+                info!(
+                    "userspace kill pid={} policy={} waits for the protection check",
+                    event.pid, event.policy_id
+                );
+            }
+            Checked::Refused => {
+                let reason = "not killed: earlier protection checks have not answered";
+                self.failed(event, KillFailure::failed(reason));
+            }
+        }
+    }
+
+    /// The log has the result already. One that is left to the kernel is still to come.
+    fn store_late(&self, mut event: TraceEvent) {
+        if event.signal_outcome != Some(SignalOutcome::Requested) {
+            event.outcome_update = true;
+            lock(&self.inner.late).push(event);
+        }
+    }
+
+    /// Whether the process is known not to be protected. No answer in time counts as protected.
+    pub(crate) fn unprotected(&self, process: ProcessRef<'_>) -> bool {
+        match self.inner.protect.glance(process) {
+            Glance::Protected(_) => false,
+            Glance::Unprotected => true,
+            Glance::Candidate => {
+                let ProcessRef { pid, start_ns, .. } = process;
+                let (protect, comm) = (self.inner.protect.clone(), process.comm.to_owned());
+                let check = move || {
+                    let comm = &comm;
+                    let process = ProcessRef {
+                        pid,
+                        start_ns,
+                        comm,
+                    };
+                    protect.protects(process).is_none()
+                };
+                self.inner.checks.run(pid, check, |_| ()) == Checked::Done(true)
+            }
+        }
+    }
+
+    fn deliver(&self, event: &mut TraceEvent, protection: Option<Protection>) {
+        let (pid, policy) = (event.pid, event.policy_id);
+        if let Some(protection) = protection {
             let reason = format!("refusing to kill protected process: {}", protection.reason);
             warn!("userspace kill pid={pid} policy={policy} refused: {reason}");
             return self.settle(event, Err(KillFailure::failed(reason)));
         }
-        match self.inner.signals.kill(process) {
+        match self.inner.signals.kill(process(event)) {
             KillOutcome::Accepted => {
                 info!("userspace kill pid={pid} policy={policy} delivered via verified pidfd");
                 self.settle(event, Ok(()));
@@ -83,7 +164,7 @@ impl Enforcer {
         lock(&self.inner.log).outcome(event, result.as_ref().copied(), labels);
     }
 
-    /// Collects the results of the kills left to the kernel; they go to the send queue as updates of events that were
+    /// Collects the results of the kills left to the kernel or to a slow check; they go to the send queue as updates of events that were
     /// stored before. It also ends the arms whose time is up, so call it every 50 ms, also when no kill is left to the
     /// kernel.
     pub fn take_outcomes(&self, out: &mut Vec<TraceEvent>) {
@@ -92,6 +173,7 @@ impl Enforcer {
         {
             warn!("BPF-LSM: end an expired arm: {error}");
         }
+        out.append(&mut lock(&self.inner.late));
         let finished = lock(&self.inner.deferred).collect(monotonic_ns());
         for request in finished {
             let labels = self.labels(request.event.policy_id);

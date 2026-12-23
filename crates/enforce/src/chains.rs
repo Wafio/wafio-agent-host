@@ -86,7 +86,7 @@ impl Enforcer {
                 start_ns,
                 comm: &event.comm,
             };
-            if self.inner.protect.protects(process).is_some() {
+            if !self.unprotected(process) {
                 return;
             }
         }

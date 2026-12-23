@@ -86,6 +86,7 @@ pub struct Setup {
     pub outcome: KillOutcome,
     pub deferred: bool,
     pub priority_ring: bool,
+    pub protect: ProtectSettings,
 }
 
 impl Default for Setup {
@@ -99,6 +100,7 @@ impl Default for Setup {
             outcome: KillOutcome::Accepted,
             deferred: true,
             priority_ring: true,
+            protect: ProtectSettings::default(),
         }
     }
 }
@@ -176,9 +178,8 @@ impl Setup {
         });
 
         let agent_pid = std::process::id();
-        let (protect, background) =
-            ProtectedSet::start(ProtectSettings::default(), trace.protect, agent_pid)
-                .expect("the protected set starts");
+        let (protect, background) = ProtectedSet::start(self.protect, trace.protect, agent_pid)
+            .expect("the protected set starts");
         let signals = Arc::new(FakeSignals {
             outcome: Mutex::new(self.outcome),
             supported: self.supported,
