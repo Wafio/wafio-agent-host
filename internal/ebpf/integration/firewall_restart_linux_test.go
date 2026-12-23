@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,11 @@ const labPublishedPort = 18080 // of the host, for labNAT
 // its labWebPort. Its second address stays routed.
 func labNAT(t *testing.T, n, ct *labNet) {
 	t.Helper()
+	labTranslate(t, "ip", n, ct.peerAddr)
+}
+
+func labTranslate(t *testing.T, family string, n *labNet, container netip.Addr) {
+	t.Helper()
 	if _, err := exec.LookPath("nft"); err != nil {
 		t.Skip("needs nft")
 	}
@@ -43,24 +49,65 @@ func labNAT(t *testing.T, n, ct *labNet) {
 		}
 		return nil
 	}
-	if err := nft(fmt.Sprintf(`table ip wafio_lab {
+	if err := nft(fmt.Sprintf(`table %[1]s wafio_lab {
 	chain post {
 		type nat hook postrouting priority 100;
-		oifname %q ip saddr %s masquerade
+		oifname %[2]q %[1]s saddr %[3]s masquerade
 	}
 	chain pre {
 		type nat hook prerouting priority -100;
-		iifname %q tcp dport %d dnat to %s:%d
+		iifname %[2]q tcp dport %[4]d dnat to %[5]s
 	}
 }
-`, n.upperIf, ct.peerAddr, n.upperIf, labPublishedPort, ct.peerAddr, labWebPort)); err != nil {
+`, family, n.upperIf, container, labPublishedPort, netip.AddrPortFrom(container, labWebPort))); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := nft("delete table ip wafio_lab\n"); err != nil {
+		if err := nft("delete table " + family + " wafio_lab\n"); err != nil {
 			t.Error(err)
 		}
 	})
+}
+
+// labIPv6 gives n and ct IPv6 addresses, with ct's first behind labPublishedPort
+// of the host, and returns those of the host and of ct. IPv6 has one switch for
+// forwarding on all interfaces.
+func labIPv6(t *testing.T, n, ct *labNet) (host, container netip.Addr) {
+	t.Helper()
+	const forwarding = "/proc/sys/net/ipv6/conf/all/forwarding"
+	was, err := os.ReadFile(forwarding)
+	if err != nil {
+		t.Skipf("no IPv6 on this kernel: %v", err)
+	}
+	if err := os.WriteFile(forwarding, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(forwarding, was, 0o644) })
+	host, container = netip.MustParseAddr("fd57:4146:1::1"), netip.MustParseAddr("fd57:4146:2::2")
+	for _, side := range []struct {
+		net              *labNet
+		here, peer, dest string
+	}{
+		{n, "fd57:4146:1::1", "fd57:4146:1::2", "fd57:4146:2::/64"},
+		{ct, "fd57:4146:2::1", "fd57:4146:2::2", "fd57:4146:1::/64"},
+	} {
+		link, err := netlink.LinkByName(side.net.upperIf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := addAddr(link, side.here+"/64"); err != nil {
+			t.Fatal(err)
+		}
+		side.net.send("addr %s/64", side.peer)
+		side.net.send("route %s %s", side.dest, side.here)
+		for _, what := range []string{"addr", "route"} {
+			if got := side.net.expect(what, 5*time.Second); got != "ok" {
+				t.Fatalf("%s of the peer: %s", what, got)
+			}
+		}
+	}
+	labTranslate(t, "ip6", n, container)
+	return host, container
 }
 
 // labUpper makes the firewall's interface a member of a bond or a bridge, which
@@ -338,4 +385,150 @@ func TestVMScenarioRestartKeepsThePolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The policy decides about connections on which the container sends all the
+// while, too: the client of a refused one is out, that of an allowed one goes on.
+func TestVMScenarioRestartUnderStreams(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	const streams, restarts = 8, 2
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	host6, container6 := labIPv6(t, n, ct)
+	for _, addr := range []netip.Addr{ct.peerAddr, container6} {
+		ct.send("pour %s", netip.AddrPortFrom(addr, labWebPort))
+		ct.expect("pour-listening", 5*time.Second)
+	}
+	ipv4 := netip.AddrPortFrom(n.hostAddr, labPublishedPort)
+	ipv6 := netip.AddrPortFrom(host6, labPublishedPort)
+	answers := ebpf.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}
+	refused := labRules(map[string]any{"port_policy_config": answers, "port_policies": []ebpf.PortPolicyAPI{{Port: 22, Proto: "tcp", Direction: "ingress", Action: "allow"}}})
+	country := labRules(map[string]any{"port_policy_config": answers})
+	cfg := country["config"].(ebpf.FullConfigAPI)
+	cfg.Global.EnableGeoblock = true
+	country["config"] = cfg
+	a := &labAgent{t: t, n: n}
+	for _, tc := range []struct {
+		name    string
+		dst     netip.AddrPort
+		state   map[string]any
+		country string // the only allowed one
+		want    int
+	}{
+		{"allowed port", ipv4, labRules(nil), "", streams},
+		{"allowed port, IPv6", ipv6, labRules(nil), "", streams},
+		{"refused port", ipv4, refused, "", 0},
+		{"refused port, IPv6", ipv6, refused, "", 0},
+		{"other country", ipv4, country, "203.0.113.0/24", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range restarts {
+				n.send("pull %s %d", tc.dst, streams)
+				if got := n.expect("pull ", 10*time.Second); got != "ok" {
+					t.Fatalf("connections: %s", got)
+				}
+				a.start(tc.state, func(m *ebpf.Manager) {
+					time.Sleep(200 * time.Millisecond)
+					if tc.country == "" {
+						return
+					}
+					if err := m.ApplyGeoRanges(ebpf.GeoModeAllow, []string{"ID"}, []netip.Prefix{netip.MustParsePrefix(tc.country)}); err != nil {
+						t.Fatal(err)
+					}
+				})
+				time.Sleep(500 * time.Millisecond) // what was on its way arrives
+				n.send("pulled 1000")
+				if got := atoi(n.expect("pulled", 5*time.Second)); got != tc.want {
+					t.Errorf("restart %d: %d of %d connections go on, want %d", i+1, got, streams, tc.want)
+				}
+				a.stop()
+				n.send("letgo")
+				n.expect("letgo", 5*time.Second)
+			}
+		})
+	}
+}
+
+// ── the peer ────────────────────────────────────────────────────────────
+
+// pour listens on addr and sends without a pause on every connection.
+func (p *labPeer) pour(addr string) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		p.say("pour-error %v", err)
+		return
+	}
+	p.say("pour-listening")
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			for buf := make([]byte, 16<<10); ; {
+				if _, err := c.Write(buf); err != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+// labPull is a connection of pull and how much came in.
+type labPull struct {
+	c   *net.TCPConn
+	got atomic.Int64
+}
+
+// pull opens count connections to dst and reads all they send.
+func (p *labPeer) pull(dst string, count int) {
+	var err error
+	for range count {
+		var c net.Conn
+		if c, err = net.DialTimeout("tcp", dst, 3*time.Second); err != nil {
+			break
+		}
+		l := &labPull{c: c.(*net.TCPConn)}
+		p.pulls = append(p.pulls, l)
+		go func() {
+			for buf := make([]byte, 64<<10); ; {
+				size, err := l.c.Read(buf)
+				if err != nil {
+					return
+				}
+				l.got.Add(int64(size))
+			}
+		}()
+	}
+	p.did("pull", err)
+}
+
+// pulled reports how many connections of pull get data within ms.
+func (p *labPeer) pulled(ms int) {
+	before := make([]int64, len(p.pulls))
+	for i, l := range p.pulls {
+		before[i] = l.got.Load()
+	}
+	time.Sleep(time.Duration(ms) * time.Millisecond)
+	going := 0
+	for i, l := range p.pulls {
+		if l.got.Load() != before[i] {
+			going++
+		}
+	}
+	p.say("pulled %d", going)
+}
+
+// letGo resets the connections of pull.
+func (p *labPeer) letGo() {
+	for _, l := range p.pulls {
+		_ = l.c.SetLinger(0)
+		_ = l.c.Close()
+	}
+	p.pulls = nil
+	p.say("letgo")
 }
