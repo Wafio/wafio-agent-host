@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -99,4 +100,64 @@ func offsetFromStart(found map[string][]uint64, name string) (offset uint64, ok 
 		return 0, false
 	}
 	return at[0] - start[0], true
+}
+
+// demandProbe is the probe that is attached only while a policy needs its events
+// (traceProbe.onDemand). It has a lock of its own: policy changes reach it with the
+// engine's lock held, Start, Stop and Status with the manager's.
+type demandProbe struct {
+	mu    sync.Mutex
+	probe traceProbe
+	progs map[string]*ebpf.Program // nil while the manager does not run
+	link  link.Link
+	err   error // why it is not attached although it is needed
+}
+
+// ready gives the probe the programs of a new run.
+func (d *demandProbe) ready(probe traceProbe, progs map[string]*ebpf.Program) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.probe, d.progs = probe, progs
+}
+
+// need attaches the probe, before it returns, or takes it off.
+func (d *demandProbe) need(needed bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !needed {
+		d.detachLocked()
+	} else if d.link == nil && d.progs != nil {
+		d.link, d.err = attachProbe(d.probe, d.progs)
+	}
+	return d.err
+}
+
+// stop takes the probe off until the next ready.
+func (d *demandProbe) stop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.detachLocked()
+	d.progs = nil
+}
+
+func (d *demandProbe) detachLocked() {
+	if d.link != nil {
+		_ = d.link.Close() // the kernel drops the link with its fd
+	}
+	d.link, d.err = nil, nil
+}
+
+// report adds the probe to a status when a policy needs it.
+func (d *demandProbe) report(s *TraceStatus) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.link != nil:
+		s.ExpectedProbes++
+		s.Probes++
+		s.ProbeNames = append(s.ProbeNames, d.probe.label())
+	case d.err != nil:
+		s.ExpectedProbes++
+		s.MissingProbes[d.probe.label()] = d.err.Error()
+	}
 }

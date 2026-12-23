@@ -99,9 +99,11 @@ type TraceManager struct {
 	links         []link.Link
 	linkNames     []string
 	probeFailures map[string]string
-	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks, and
-	// maintenance probes the object lacks (not expected, not failures).
+	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks,
+	// maintenance probes the object lacks and the acceptProbe (not expected, not
+	// failures).
 	probesAbsent int
+	acceptProbe  demandProbe
 
 	reader *ringbuf.Reader
 
@@ -417,6 +419,12 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 			continue
 		}
 
+		if probe.onDemand {
+			tm.probesAbsent++
+			tm.acceptProbe.ready(probe, coll.Programs)
+			continue
+		}
+
 		tp, err := attachProbe(probe, coll.Programs)
 		if err != nil {
 			if probe.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
@@ -571,6 +579,7 @@ func (tm *TraceManager) closeLinks() {
 	}
 	tm.links = nil
 	tm.linkNames = nil
+	tm.acceptProbe.stop()
 }
 
 func (tm *TraceManager) IsRunning() bool {
@@ -938,6 +947,7 @@ func (tm *TraceManager) Status() TraceStatus {
 	for name, reason := range tm.probeFailures {
 		s.MissingProbes[name] = reason
 	}
+	tm.acceptProbe.report(&s)
 	if tm.statsMap != nil {
 		var vals []uint64
 		if err := tm.statsMap.Lookup(uint32(0), &vals); err == nil {

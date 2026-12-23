@@ -14,7 +14,9 @@ type traceProbe struct {
 	// instead: the program for ia32Syscalls, on a kernel that has the function name
 	// but allows no probe on it.
 	instead string
-	as      string // name in the status, when another program has the same tracepoint
+	// onDemand: attached while a policy needs its events (demandProbe), not at start.
+	onDemand bool
+	as       string // name in the status, when another program has the same tracepoint
 	// optional: added after the objects were last verifier-checked on a real
 	// kernel (legacy file syscalls). A kernel that rejects it drops only this
 	// program (createDroppingOptional), not the whole trace object.
@@ -126,8 +128,9 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_connect", group: "syscalls", name: "sys_enter_connect"},
 	{funcName: "trace_sys_enter_accept4", group: "syscalls", name: "sys_enter_accept4"},
 	// accept, sendmsg, sendmmsg and a send with MSG_FASTOPEN in the protocols, where
-	// unix sockets and open connections do not pass. IPv6 may not be loaded.
-	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, optional: true},
+	// unix sockets and open connections do not pass. IPv6 may not be loaded. Every
+	// connection of a server is an accept, so that one waits for a policy.
+	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, onDemand: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "udp_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "ping_v4_sendmsg", kprobe: true, optional: true},

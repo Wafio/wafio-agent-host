@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"math/bits"
 	"os"
@@ -497,6 +498,71 @@ func userNamespaceCalls(t *testing.T, file string) {
 	<-done
 }
 
+// The probe on accept is attached while a policy can match its events: when the change
+// of the policies returns, and not after the last such policy went.
+func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	tm := NewTraceManager(TraceManagerConfig{ObjectPath: filepath.Join(dir, "wafio_trace.o")}, log.New(io.Discard, "", 0))
+	if err := tm.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tm.Stop() })
+	// accepts counts the events of accept() that a process with one accept() and then
+	// one accept4() leaves.
+	accepts := func() (n int) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTraceExecHelper$", "-test.count=1")
+		cmd.Env = append(os.Environ(), execHelperEnv+"=accept")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("helper: %v %s", err, out)
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			seen := 0
+			for _, e := range tm.FilterRecentEvents("network", 0, 1000) {
+				if int(e.PID) == cmd.Process.Pid && e.EventType == TraceAccept {
+					seen++
+				}
+			}
+			if n = seen - 1; n >= 0 {
+				return n
+			}
+		}
+		t.Fatal("no accept4 event")
+		return 0
+	}
+	attached := func() bool {
+		st := tm.Status()
+		if st.Probes != st.ExpectedProbes {
+			t.Errorf("%d of %d probes, missing %v", st.Probes, st.ExpectedProbes, st.MissingProbes)
+		}
+		return slices.Contains(st.ProbeNames, "inet_csk_accept")
+	}
+	policy := EnforcementPolicy{ID: 7, Name: "accept", Enabled: true, Action: "alert", EventTypes: []string{TraceEventTypes[TraceAccept].Name}}
+	for _, step := range []struct {
+		name     string
+		full     bool
+		policies []EnforcementPolicy
+		want     int
+	}{
+		{"no policy", false, nil, 0},
+		{"a policy that sees accept4 alone", false, []EnforcementPolicy{policy}, 0},
+		{"a policy with full coverage", true, []EnforcementPolicy{policy}, 1},
+		{"no policy again", true, nil, 0},
+	} {
+		tm.policyEngine.mu.Lock()
+		tm.policyEngine.fullCoverage = map[uint32]bool{policy.ID: step.full}
+		tm.policyEngine.mu.Unlock()
+		if err := tm.ReplacePolicies(step.policies); err != nil {
+			t.Fatal(err)
+		}
+		if got := accepts(); got != step.want || attached() != (step.want > 0) {
+			t.Errorf("%s: %d events of accept, attached %t", step.name, got, attached())
+		}
+	}
+}
+
 // A kernel function that is missing, and one the kernel has but refuses to probe,
 // are not the same.
 func TestKernelAttachFunction(t *testing.T) {
@@ -654,6 +720,14 @@ func TestTraceExecHelper(t *testing.T) {
 		return
 	case "userns":
 		userNamespaceCalls(t, file)
+		return
+	case "accept":
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK, 0)
+		if err := errors.Join(err, unix.Listen(fd, 1)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = unix.Syscall(unix.SYS_ACCEPT, uintptr(fd), 0, 0)
+		_, _, _ = unix.Syscall6(unix.SYS_ACCEPT4, uintptr(fd), 0, 0, 0, 0, 0)
 		return
 	}
 	path := untouchedPage(t, dir, "path", filepath.Join(dir, "true"))

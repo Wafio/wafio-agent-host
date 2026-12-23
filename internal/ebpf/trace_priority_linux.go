@@ -52,6 +52,9 @@ type priorityMaps struct {
 // serializes priorityNameKeys and keepNameKeys); it must not take tm.mu.
 func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	tm.writeLSM(routes.LSM)
+	if err := tm.acceptProbe.need(routes.Accept); err != nil {
+		tm.log.Printf("accept() probe not attached: %v", err)
+	}
 	// The push queue keeps what the kernel never sheds, and
 	// the kernel's own exemption is written whether or not the priority ring
 	// is read: neither touches the ring's maps or its attach flag.

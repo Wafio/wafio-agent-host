@@ -70,6 +70,22 @@ type killRoutes struct {
 	KeepNames map[string]uint8
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
 	LSM lsmTables
+	// Accept: a policy can match the events of accept().
+	Accept bool
+}
+
+// acceptNeeded reports whether a policy can match the events of accept(): they are
+// INFO, and only a policy with full coverage sees them.
+func acceptNeeded(policies map[uint32]*EnforcementPolicy, fullCoverage map[uint32]bool) bool {
+	for id, p := range policies {
+		if fullCoverage[id] && p.Enabled && ParseSeverityName(p.MinSeverity) == SevInfo &&
+			(len(p.EventTypes) == 0 || slices.ContainsFunc(p.EventTypes, func(n string) bool {
+				return strings.EqualFold(n, TraceEventTypes[TraceAccept].Name)
+			})) {
+			return true
+		}
+	}
+	return false
 }
 
 // killCandidateOpenNames returns the path component names that make an
@@ -158,6 +174,7 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
+		Accept:    acceptNeeded(pe.policies, pe.fullCoverage),
 	})
 }
 
