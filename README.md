@@ -770,8 +770,9 @@ scale and 76 MB at full scale; after an uninstall, remove the directory or reboo
 Every restart begins with an empty conntrack table and loses the detection counters,
 the jail, the bandwidth accounting and the geoip cache, whatever the size; the policy
 comes back from the last good state. Inbound flows to allowed ports pass and TC
-adopts them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers
-on the host's next outbound packet.
+adopts them again. Host-opened TCP passes by socket proof, and what the earlier table
+has as opened by the host stays so: its next packet meets the egress policy.
+Host-opened UDP recovers on the host's next outbound packet.
 
 A TCP connection the host forwards, of a container or a guest, has no socket here:
 with the policy back, and before it connects to the control plane, the start copies

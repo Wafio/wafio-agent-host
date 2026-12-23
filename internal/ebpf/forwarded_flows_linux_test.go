@@ -349,7 +349,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.portPolicyCfgMap, policy = policy, m.portPolicyCfgMap
-	for step, err := range map[string]error{"clean-up": m.dropRefused(), "copy": m.copyForwarded(t.Context(), earlier)} {
+	for step, err := range map[string]error{"clean-up": m.dropRefused(earlier), "copy": m.copyForwarded(t.Context(), earlier)} {
 		if err == nil || !strings.Contains(err.Error(), "read the port policy config") {
 			t.Errorf("%s without a readable policy: %v", step, err)
 		}
@@ -449,6 +449,95 @@ func TestKernelTakeOverWhileRunning(t *testing.T) {
 					t.Errorf("to %s, %s, agent running %v: goes on %v", host, c.what, running, got)
 				}
 			}
+		}
+	}
+}
+
+// The connections of this host's sockets are read from the files of the kernel,
+// an IPv4 connection of a dual-stack socket included.
+func TestParseTCPConns(t *testing.T) {
+	word := func(s string) string {
+		var out string
+		for b := net.ParseIP(s).To16(); len(b) > 0; b = b[4:] {
+			out += fmt.Sprintf("%08X", binary.NativeEndian.Uint32(b))
+		}
+		return out
+	}
+	v4, peer4 := word("198.51.100.1")[24:], word("203.0.113.9")[24:]
+	v6, peer6 := word("2001:db8::1"), word("2001:db8::9")
+	const rest = " 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0000000000000000 20 4 30 10 -1\n"
+	file := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: " + v4 + ":0016 00000000:0000 0A" + rest +
+		"   1: " + v4 + ":9C40 " + peer4 + ":01BB 01" + rest +
+		"   2: " + v4 + ":9C41 " + peer4 + ":01BB 06" + rest +
+		"   3: " + v4 + ":9C42 " + peer4 + ":01BB 08" + rest +
+		"   4: " + word("198.51.100.1") + ":9C43 " + word("203.0.113.9") + ":01BB 01" + rest +
+		"   5: " + v6 + ":9C44 " + peer6 + ":01BB 04" + rest +
+		"   6: " + v4 + ":9C45 " + peer4[:6] + ":01BB 01" + rest +
+		"   7: " + v4 + ":9C46 " + peer4 + " 01" + rest
+	want := []ConnKey{
+		connKey4("198.51.100.1", "203.0.113.9", 40000, 443), connKey4("198.51.100.1", "203.0.113.9", 40002, 443),
+		connKey4("198.51.100.1", "203.0.113.9", 40003, 443), connKey4("2001:db8::1", "2001:db8::9", 40004, 443),
+	}
+	var got []ConnKey
+	if err := parseTCPConns(strings.NewReader(file), func(k ConnKey) { got = append(got, k) }); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("connections %+v (%v), want %+v", got, err, want)
+	}
+}
+
+// What the firewall recorded about a connection of the host holds after a start:
+// one that the host opened meets the egress policy, one that it accepted goes on.
+func TestKernelStartKeepsWhoOpened(t *testing.T) {
+	path := ctCountPath
+	t.Cleanup(func() { ctCountPath = path })
+	ctCountPath = filepath.Join(t.TempDir(), "none")
+	for _, fam := range adoptFamilies {
+		for _, opened := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, opened by the host %v", fam.name, opened), func(t *testing.T) {
+				lc := establishedLoopback(t, fam.network)
+				xdp, tc := packetPair(t)
+				m := flowPolicyManager(t, xdp, tc)
+				var logs strings.Builder
+				m.log.SetOutput(&logs)
+				out := connKey4(lc.host, lc.host, lc.srvPort, lc.cliPort)
+				record, v := reverseKey(out), ConnVal{TCPState: 1, FlagsSeen: ConnVerified | 0x12}
+				denied := uint32(tcOK)
+				if opened {
+					record, v, denied = out, ConnVal{TCPState: 1, FlagsSeen: ConnOutbound | 0x12}, tcShot
+				}
+				if err := pinEarlierConnections(t, m).Put(record, v); err != nil {
+					t.Fatal(err)
+				}
+				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+				pkt := fam.pkt(lc.host, lc.host, lc.srvPort, lc.cliPort, 0x18)
+				egress := func(deny, want uint32) {
+					t.Helper()
+					putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: deny})
+					m.TakeOverForwarded(t.Context())
+					if got := runTC(t, tc, pkt); got != want {
+						t.Fatalf("egress deny %d: verdict %d, want %d", deny, got, want)
+					}
+				}
+				if got := runTC(t, tc, pkt); got != tcOK { // before the policy
+					t.Fatalf("verdict %d without a policy", got)
+				}
+				egress(1, denied)
+				if v := flowEntry(t, xdp, out); opened != (v != nil && v.LastSeenNs == neverFresh) {
+					t.Errorf("entry of the refused connection: %+v", v)
+				}
+				if v := flowEntry(t, xdp, reverseKey(out)); opened != (v == nil) {
+					t.Errorf("entry of an accepted connection: %+v", v)
+				}
+				egress(0, tcOK)
+				egress(0, tcOK)
+				if v := flowEntry(t, xdp, out); opened != (v != nil && v.Packets == 2) {
+					t.Errorf("entry of the connection in use: %+v", v)
+				}
+				egress(1, denied) // the agent goes on with its own table
+				if logs.Len() != 0 {
+					t.Errorf("log: %q", logs.String())
+				}
+			})
 		}
 	}
 }
