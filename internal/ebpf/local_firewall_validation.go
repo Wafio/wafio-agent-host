@@ -188,9 +188,15 @@ func (m *Manager) AcceptRefusedSSH(in FirewallSafetyInput, exemptions bool, refu
 // judgeRefusedSSH judges a policy the guard refused against the policy in
 // force. The guard is there so that a change takes no SSH access away. When the
 // policy in force already opens none of in.SSHPorts, the change is accepted with
-// a warning if it certainly takes none away either (keepsSSH). What cannot be
-// decided stays refused: no SSH port found, or a policy in force that does not
-// drop by default.
+// a warning:
+//   - if it keeps open another SSH port that is open now, as any one listed
+//     port satisfied the guard in v2.3.0;
+//   - without such a port, if it takes away nothing that lets SSH in, as far as
+//     the rules say (keepsSSH).
+//
+// Either way it brings no block wider than an operator's choice of addresses.
+// What cannot be decided stays refused: no SSH port found, or a policy in force
+// that does not drop by default.
 func judgeRefusedSSH(r firewallStateReader, in FirewallSafetyInput, exemptions bool, refusal error) ([]FirewallWarning, error) {
 	if !sshRefusal(refusal) || len(in.SSHPorts) == 0 {
 		return nil, refusal
@@ -203,25 +209,32 @@ func judgeRefusedSSH(r firewallStateReader, in FirewallSafetyInput, exemptions b
 	if slices.ContainsFunc(guarded, func(p uint16) bool { return opensSSH(inForce, p) }) {
 		return nil, refusal
 	}
-	if !keepsSSH(inForce, in, slices.Concat(guarded, env.NamedSSHPorts)) {
+	if addsWideBlock(inForce.Blocklist, in.Blocklist, inForce.Now) ||
+		addsWideBlock(partialEgress(inForce.EgressBlocklist), partialEgress(in.EgressBlocklist), inForce.Now) {
 		return nil, refusal
 	}
-	in.SSHPorts = nil
+	next := in
+	next.SSHPorts = nil
 	for _, p := range env.NamedSSHPorts {
 		if opensSSH(inForce, p) {
-			in.SSHPorts = append(in.SSHPorts, p)
+			next.SSHPorts = append(next.SSHPorts, p)
 		}
 	}
-	if len(in.SSHPorts) == 0 {
-		// No port rule opens SSH, so any port the policy opens satisfies the
-		// guard, and the rest of the policy is still checked.
+	if len(next.SSHPorts) == 0 {
+		if !keepsSSH(inForce, in, slices.Concat(guarded, env.NamedSSHPorts)) {
+			return nil, refusal
+		}
+		// Nothing that lets SSH in goes, so a named port or any port the
+		// policy opens satisfies the guard, and the rest of the policy is
+		// still checked.
+		next.SSHPorts = slices.Clone(env.NamedSSHPorts)
 		for _, rule := range in.PortPolicies {
 			if rule.Action == "allow" {
-				in.SSHPorts = append(in.SSHPorts, rule.Port)
+				next.SSHPorts = append(next.SSHPorts, rule.Port)
 			}
 		}
 	}
-	warnings, err := ValidateHostFirewall(in, exemptions)
+	warnings, err := ValidateHostFirewall(next, exemptions)
 	if err != nil {
 		return nil, refusal
 	}
@@ -242,20 +255,18 @@ func enforcesIngressDeny(state FirewallSafetyInput) bool {
 	return c != nil && c.Global.Enabled && !c.Global.MonitorOnly && p != nil && p.Enabled && p.DefaultIngress == "deny"
 }
 
-// keepsSSH reports whether next certainly lets in over SSH whoever was lets in:
-// the port rules for ports and the allowlist lose nothing, and next brings no
-// block of half a family or more and no tighter geo allow mode. A block of
-// single addresses or small ranges is the operator's own choice.
+// keepsSSH reports whether next lets in over SSH whoever was lets in, as far as
+// the rules say: the port rules for ports and the allowlist lose nothing, and
+// next brings no tighter geo allow mode.
 func keepsSSH(was, next FirewallSafetyInput, ports []uint16) bool {
 	now := was.Now
 	return keepsPortRules(was.PortPolicies, next.PortPolicies, ports, now) &&
 		keepsAllowlist(was.Allowlist, next.Allowlist, now) &&
-		!addsWideBlock(was.Blocklist, next.Blocklist) &&
 		!tightensGeoAllow(was, next)
 }
 
 // keepsPortRules: every live rule that lets one of ports in stays at least as
-// long, and no rule that drops one of them is new.
+// long, and no rule that drops one of them starts or lasts longer.
 func keepsPortRules(was, next []PortPolicyAPI, ports []uint16, now time.Time) bool {
 	// One rule per map slot, as the maps hold them: the last one wins.
 	slots := func(rules []PortPolicyAPI) map[portPolicyMapKey]PortPolicyAPI {
@@ -282,7 +293,14 @@ func keepsPortRules(was, next []PortPolicyAPI, ports []uint16, now time.Time) bo
 		}
 	}
 	for k, n := range after {
-		if n.Action == "drop" && before[k].Action != "drop" {
+		until, expiring, expired := hostpolicy.PortPolicyDeadline(n, now)
+		if n.Action != "drop" || expired {
+			continue
+		}
+		// A lapsed drop rule that is written again is a new one.
+		b, ok := before[k]
+		bUntil, bExpiring, bExpired := hostpolicy.PortPolicyDeadline(b, now)
+		if !ok || b.Action != "drop" || bExpired || bExpiring && (!expiring || endsSooner(bUntil, until)) {
 			return false
 		}
 	}
@@ -343,20 +361,68 @@ func coversScopes(next, was []PortScope) bool {
 	})
 }
 
-// addsWideBlock reports whether next brings a block that the guard treats as a
-// wildcard: a family, or half of one or more.
-func addsWideBlock(was, next []BlocklistEntry) bool {
-	wide := func(block []BlocklistEntry) bool {
+// The widest block that is still an operator's own choice of addresses: an
+// IPv4 /8 or an IPv6 /16.
+const (
+	widestBlockV4 = 8
+	widestBlockV6 = 16
+)
+
+// addsWideBlock reports whether next brings a new or longer block wider than
+// that, or blocks that now cover half a family or more.
+func addsWideBlock(was, next []BlocklistEntry, now time.Time) bool {
+	live := func(b BlocklistEntry) bool { return b.ExpiresAt == nil || b.ExpiresAt.After(now) }
+	had := map[netip.Prefix]*time.Time{}
+	for _, b := range was {
+		if prefixes, err := IPListPrefixes(b.IP); err == nil && live(b) {
+			for _, p := range prefixes {
+				had[p] = b.ExpiresAt
+			}
+		}
+	}
+	var added []BlocklistEntry
+	for _, b := range next {
+		if !live(b) {
+			continue
+		}
+		prefixes, err := IPListPrefixes(b.IP)
+		if err != nil {
+			return true
+		}
+		for _, p := range prefixes {
+			if until, ok := had[p]; ok && (until == nil || b.ExpiresAt != nil && !endsSooner(*until, *b.ExpiresAt)) {
+				continue
+			}
+			widest := widestBlockV6
+			if p.Addr().Is4() {
+				widest = widestBlockV4
+			}
+			if p.Bits() < widest {
+				return true
+			}
+			added = append(added, BlocklistEntry{IP: p.String(), ExpiresAt: b.ExpiresAt})
+		}
+	}
+	half := func(block []BlocklistEntry) bool {
 		_, err := hostpolicy.ValidateFirewallSafety(FirewallSafetyInput{
 			Config: &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}}, Blocklist: block})
 		return errors.Is(err, hostpolicy.ErrWildcardBlockNeedsAllowlist)
 	}
-	had := map[string]bool{}
-	for _, b := range was {
-		had[canonicalIPKey(b.IP)] = true
+	return half(added) || half(next) && !half(was)
+}
+
+// partialEgress is the egress entries that cut the replies of an SSH session
+// too: all but the whole-family ones, which spare them.
+func partialEgress(entries []EgressBlocklistEntry) []BlocklistEntry {
+	var out []BlocklistEntry
+	for _, e := range entries {
+		prefixes, err := IPListPrefixes(e.IP)
+		if err == nil && all(prefixes, func(p netip.Prefix) bool { return p.Bits() == 0 }) {
+			continue
+		}
+		out = append(out, BlocklistEntry(e))
 	}
-	added := slices.DeleteFunc(slices.Clone(next), func(b BlocklistEntry) bool { return had[canonicalIPKey(b.IP)] })
-	return wide(added) || wide(next) && !wide(was)
+	return out
 }
 
 // all reports whether every element of s satisfies f.
