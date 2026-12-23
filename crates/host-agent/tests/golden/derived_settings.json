@@ -140,7 +140,15 @@
   "expected": [
    "/var/lib/wafio-host-agent/firewall-last-good.json",
    "/run/wafio/host-agent-firewall-last-good.json"
-  ]
+  ],
+  "differs": {
+   "reason": "a directory of the agent's own before the one other units use",
+   "expected": [
+    "/var/lib/wafio-host-agent/firewall-last-good.json",
+    "/run/wafio-host-agent/firewall-last-good.json",
+    "/run/wafio/host-agent-firewall-last-good.json"
+   ]
+  }
  },
  {
   "name": "firewall state   ",
@@ -153,7 +161,15 @@
   "expected": [
    "/var/lib/wafio-host-agent/firewall-last-good.json",
    "/run/wafio/host-agent-firewall-last-good.json"
-  ]
+  ],
+  "differs": {
+   "reason": "a directory of the agent's own before the one other units use",
+   "expected": [
+    "/var/lib/wafio-host-agent/firewall-last-good.json",
+    "/run/wafio-host-agent/firewall-last-good.json",
+    "/run/wafio/host-agent-firewall-last-good.json"
+   ]
+  }
  },
  {
   "name": "firewall state  /state.json ",

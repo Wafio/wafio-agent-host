@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use wafio_host_bpf::{MapScale, XdpMode};
 use wafio_host_brand::{
     bpf_pin_dir, config_dir, env_key, firewall_state_fallback_file, firewall_state_file,
-    host_agent_env_file, security_data_dir,
+    firewall_state_shared_file, host_agent_env_file, security_data_dir,
 };
 use wafio_host_bundle::LastGoodPaths;
 use wafio_host_control::{StreamSettings, TlsFiles};
@@ -289,10 +289,12 @@ fn firewall_state(env: Env<'_>) -> LastGoodPaths {
         "" => LastGoodPaths {
             state: firewall_state_file!().into(),
             fallback: Some(firewall_state_fallback_file!().into()),
+            shared: Some(firewall_state_shared_file!().into()),
         },
         only => LastGoodPaths {
             state: only.into(),
             fallback: None,
+            shared: None,
         },
     }
 }

@@ -163,7 +163,10 @@ fn derived_settings_match_go() {
             case.check(&mode);
         } else if name.starts_with("firewall state") {
             let paths = firewall_state(&env);
-            let paths: Vec<_> = std::iter::once(paths.state).chain(paths.fallback).collect();
+            let paths: Vec<_> = std::iter::once(paths.state)
+                .chain(paths.fallback)
+                .chain(paths.shared)
+                .collect();
             case.check(&paths);
         } else if name.starts_with("container sockets") {
             case.check(&containers(&env, false).docker);

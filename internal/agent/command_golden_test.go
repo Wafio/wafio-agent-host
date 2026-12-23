@@ -178,7 +178,14 @@ func TestGoldenDerivedSettings(t *testing.T) {
 	}
 	for _, path := range []string{"", "  ", " /state.json "} {
 		t.Setenv(envFirewallStateFile, path)
-		add("firewall state "+path, derivedInput{Env: env{envFirewallStateFile: path}}, firewallStateFiles())
+		files := firewallStateFiles()
+		add("firewall state "+path, derivedInput{Env: env{envFirewallStateFile: path}}, files)
+		if strings.TrimSpace(path) == "" {
+			cases[len(cases)-1].Differs = &golden.Difference{
+				Reason:   "a directory of the agent's own before the one other units use",
+				Expected: []string{files[0], "/run/wafio-host-agent/firewall-last-good.json", files[1]},
+			}
+		}
 	}
 	for _, in := range []derivedInput{
 		{Env: env{"XDG_RUNTIME_DIR": "/run/user/0"}}, {Env: env{}},
