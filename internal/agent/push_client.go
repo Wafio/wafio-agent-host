@@ -95,6 +95,8 @@ type PushPayload struct {
 	// sees a full drain. The events it holds back before they are queued
 	// (admitTrace) never reach a batch and are not counted here.
 	traceFiltered int
+	// bytesCut: the byte bound stopped a drain.
+	bytesCut bool
 
 	BatchID               string            `json:"batch_id,omitempty"`
 	TelemetryDelivery     telemetryDelivery `json:"telemetry_delivery"`
@@ -262,10 +264,56 @@ func (pc *PushClient) collectFast(payload *PushPayload) { pc.collectFastBatch(pa
 // entries one collectFastBatch drains of each.
 const fastBatchLimit = 500
 
-// fullBatch reports whether any drained kind hit fastBatchLimit, i.e. more
-// may be waiting.
+// A batch is bounded in bytes too, the control plane refusing one over 8 MiB:
+// trace events and enforcement entries each stop at batchKindBytes, checked
+// every drainChunk entries, and the strings a process chooses are cut at
+// maxEventString. telemetryBatchReserve is what the retention keeps free for
+// such a batch.
+const (
+	batchKindBytes        = 2 << 20
+	drainChunk            = 16
+	maxEventString        = 2048
+	eventStringCut        = "...[cut]..."
+	telemetryBatchReserve = 6 << 20
+)
+
+// capEventStrings shortens the long strings of e, keeping the start and the
+// end of each: rules match on both.
+func capEventStrings(e *wafebpf.TraceEvent) {
+	for _, s := range []*string{&e.Cwd, &e.Filename, &e.Args, &e.Description} {
+		if len(*s) > maxEventString {
+			tail := maxEventString / 4
+			*s = strings.ToValidUTF8((*s)[:maxEventString-tail], "") + eventStringCut +
+				strings.ToValidUTF8((*s)[len(*s)-tail:], "")
+		}
+	}
+}
+
+// drainBatch takes up to fastBatchLimit queued entries, drainChunk at a time,
+// and stops once they reach batchKindBytes; the rest stays queued, in order.
+// add puts one entry into the batch and returns the bytes it took. cut: the
+// byte bound stopped the drain.
+func drainBatch[T any](drain func(limit int) []T, add func(*T) int) (cut bool) {
+	size := 0
+	for n := 0; n < fastBatchLimit; n += drainChunk {
+		if size >= batchKindBytes {
+			return true
+		}
+		entries := drain(min(drainChunk, fastBatchLimit-n))
+		if len(entries) == 0 {
+			break
+		}
+		for i := range entries {
+			size += add(&entries[i])
+		}
+	}
+	return false
+}
+
+// fullBatch reports whether a drained kind hit fastBatchLimit or the byte
+// bound, i.e. more may be waiting.
 func (p *PushPayload) fullBatch() bool {
-	return len(p.Events) >= fastBatchLimit || p.traceByClass[0]+p.traceByClass[1]+p.traceByClass[2]+p.traceUnencoded+p.traceFiltered >= fastBatchLimit || len(p.Enforcement) >= fastBatchLimit
+	return p.bytesCut || len(p.Events) >= fastBatchLimit || p.traceByClass[0]+p.traceByClass[1]+p.traceByClass[2]+p.traceUnencoded+p.traceFiltered >= fastBatchLimit || len(p.Enforcement) >= fastBatchLimit
 }
 
 // addTraceEvent encodes one drained trace event into the batch unless the
@@ -274,6 +322,7 @@ func (p *PushPayload) fullBatch() bool {
 // container enrichment detection rules may read. false: the event could
 // not be encoded (counted in traceUnencoded; the caller notes the loss).
 func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilter) bool {
+	capEventStrings(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		p.traceUnencoded++
@@ -326,20 +375,23 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	}
 
 	if pc.traceMgr != nil {
-		tevts := pc.traceMgr.DrainTraceBatch(fastBatchLimit)
-		if len(tevts) > 0 {
-			for i := range tevts {
-				if tevts[i].Encoded == nil && pc.containerEnricher != nil {
-					pc.enrichTraceEvent(&tevts[i].Event)
-				}
-				if !payload.addQueuedTrace(&tevts[i], fwd) {
-					// Drained but never sent: count it as delivery loss.
-					var lost [3]int
-					lost[tevts[i].Class]++
-					pc.traceMgr.NoteDeliveryLoss(lost)
-				}
+		cut := drainBatch(pc.traceMgr.DrainTraceBatch, func(q *wafebpf.QueuedTraceEvent) int {
+			if q.Encoded == nil && pc.containerEnricher != nil {
+				pc.enrichTraceEvent(&q.Event)
 			}
-		}
+			had := len(payload.TraceEvents)
+			if !payload.addQueuedTrace(q, fwd) {
+				// Drained but never sent: count it as delivery loss.
+				var lost [3]int
+				lost[q.Class]++
+				pc.traceMgr.NoteDeliveryLoss(lost)
+			}
+			if len(payload.TraceEvents) == had {
+				return 0 // kept back by the filter, or not encodable
+			}
+			return len(payload.TraceEvents[had])
+		})
+		payload.bytesCut = payload.bytesCut || cut
 		payload.TraceForward = fwd.report()
 	}
 
@@ -348,14 +400,16 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	// safety-net (migration 000026) for any retry path that may be
 	// added later.
 	if pc.traceMgr != nil {
-		elog := pc.traceMgr.DrainEnforcementLog(fastBatchLimit)
-		if len(elog) > 0 {
-			for _, e := range elog {
-				if b, err := json.Marshal(e); err == nil {
-					payload.Enforcement = append(payload.Enforcement, b)
-				}
+		cut := drainBatch(pc.traceMgr.DrainEnforcementLog, func(e *wafebpf.EnforcementLogEntry) int {
+			capEventStrings(&e.Event)
+			b, err := json.Marshal(e)
+			if err != nil {
+				return 0
 			}
-		}
+			payload.Enforcement = append(payload.Enforcement, b)
+			return len(b)
+		})
+		payload.bytesCut = payload.bytesCut || cut
 	}
 }
 
@@ -527,6 +581,7 @@ func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
 		if !fwd.filtering() || !pc.enrichTraceCached(&evt) {
 			return nil, false
 		}
+		capEventStrings(&evt)
 		b, err := json.Marshal(&evt)
 		if err != nil {
 			return nil, false
