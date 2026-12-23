@@ -63,7 +63,7 @@ func TestKernelFlowPolicyMatchesPrograms(t *testing.T) {
 	expiry := func() uint64 {
 		switch now := monoNow(t); rng.IntN(4) {
 		case 0:
-			return now - 1
+			return now - 1e9 // the clock of the manager can be some microseconds behind
 		case 1:
 			return now + 3600e9
 		}
