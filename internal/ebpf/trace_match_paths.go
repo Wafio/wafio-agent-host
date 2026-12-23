@@ -10,9 +10,8 @@ import (
 // Matches that are not certain enough to kill on. match_filename reads
 // Filename as the agent cleaned or resolved it, and these are tried besides:
 // a rename destination, a procfs alias, a path whose directory is not known,
-// an argument the kernel could not read, and a send that opened a connection.
-// A policy that matches only here records an alert; a Kill policy does not
-// kill on it.
+// and a path or address the kernel could not read. A policy that matches only
+// here records an alert; a Kill policy does not kill on it.
 
 // matchUncertain reports whether p may match evt in one of those ways.
 func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent) bool {
@@ -42,10 +41,14 @@ func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent) boo
 }
 
 // matchUnread reports whether p may match an event whose path or address the
-// kernel could not read: every other condition holds. An unread open is
-// marked for its flags, not its path.
+// kernel could not read: every other condition holds. A file or exec event that
+// has its path lacks something else and is matched as it is, and an unread open
+// is marked for its flags, not its path.
 func (pe *PolicyEngine) matchUnread(p *EnforcementPolicy, evt TraceEvent) bool {
 	if !evt.ArgsUnreadable || evt.EventType == TraceOpen {
+		return false
+	}
+	if evt.Filename != "" && (isExecEventType(evt.EventType) || isFileEventType(evt.EventType)) {
 		return false
 	}
 	q := *p

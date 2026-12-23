@@ -131,4 +131,11 @@ func TestUnreadArgumentAlertsOnly(t *testing.T) {
 	if action, _ := evalOne(t, EnforcementPolicy{Name: "p", Action: "kill", MatchFilename: "/etc/shadow"}, open); action != ActionMonitor {
 		t.Errorf("an open with unread flags has its path: action=%d", action)
 	}
+	for _, typ := range []uint32{TraceUnlink, TraceExecve} {
+		read := (&RawTraceEvent{PID: 7, EventType: typ, ProcFlags: traceEvtArgsUnreadable}).ToTraceEvent(0)
+		read.Filename = "/tmp/x"
+		if action, _ := evalOne(t, EnforcementPolicy{Name: "p", Action: "kill", MatchFilename: "/etc/shadow"}, read); action != ActionMonitor {
+			t.Errorf("%s has its path, only another argument is unread: action=%d", read.EventName, action)
+		}
+	}
 }
