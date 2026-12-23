@@ -623,12 +623,6 @@ func (m *Manager) cleanup() {
 		m.tcColl = nil
 	}
 
-	if m.cfg.PinPath != "" {
-		if err := os.RemoveAll(m.cfg.PinPath); err != nil {
-			m.log.Printf("WARN: remove pin path %s: %v", m.cfg.PinPath, err)
-		}
-	}
-
 	m.configMap = nil
 	m.allow4Map = nil
 	m.allow6Map = nil

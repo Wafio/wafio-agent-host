@@ -3,10 +3,12 @@
 package ebpf
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
@@ -204,6 +207,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		return connKey4(s.Addr().String(), d.Addr().String(), s.Port(), d.Port())
 	}
 	const in = ConnVerified | ConnHostAcked
+	earlier := pinEarlierConnections(t, m)
 	type want struct {
 		what  string
 		key   ConnKey
@@ -214,37 +218,65 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	expect := func(what string, k ConnKey, state, mark uint32) {
 		wants = append(wants, want{what, k, state, mark})
 	}
-	const none = 9
+	const none, refused = 9, 8
 	client := func(what, from, port string, ctState byte, state uint32) ConnKey {
 		add([2]string{from, "198.51.100.1:" + port}, [2]string{"172.17.0.2:80", from}, ctState)
 		k := key(from, "198.51.100.1:"+port)
-		expect(what, k, state, in)
+		mark := uint32(in)
+		if state == refused {
+			state, mark = 1, 0
+		}
+		expect(what, k, state, mark)
+		if err := earlier.Put(k, ConnVal{TCPState: 1, FlagsSeen: ConnVerified | 0x12}); err != nil {
+			t.Fatal(err)
+		}
 		return k
 	}
 	client("published port", "203.0.113.9:40000", "8080", 3, 1)
 	client("published port, client closing", "203.0.113.9:40001", "8080", 5, 2)
-	client("port the policy refuses", "203.0.113.9:40002", "5555", 3, none)
-	client("port the policy refuses, answers may leave", "203.0.113.9:443", "5556", 3, 1)
-	client("blocked client", "203.0.113.66:40003", "8080", 3, none)
+	client("port the policy refuses", "203.0.113.9:40002", "5555", 3, refused)
+	client("port the policy refuses, answers may leave", "203.0.113.9:443", "5556", 3, refused)
+	client("blocked client", "203.0.113.66:40003", "8080", 3, refused)
+	for i, v := range []*ConnVal{nil, {TCPState: 1, FlagsSeen: 0x12}, {TCPState: 1, FlagsSeen: ConnVerified | ConnReply | 0x12},
+		{TCPState: 1, FlagsSeen: ConnOutbound | 0x10}, &refusedVal} {
+		k := client(fmt.Sprintf("connection the firewall did not accept, %d", i), fmt.Sprintf("203.0.113.11:%d", 40000+i), "8080", 3, none)
+		if err := earlier.Delete(k); err != nil {
+			t.Fatal(err)
+		}
+		if v != nil {
+			if err := earlier.Put(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fresh := client("connection accepted since the attach", "203.0.113.12:40000", "8080", 3, 1)
+	if err := earlier.Delete(fresh); err != nil {
+		t.Fatal(err)
+	}
 	add([2]string{"172.17.0.2:41000", "203.0.113.9:443"}, [2]string{"203.0.113.9:443", "198.51.100.1:41000"}, 3)
 	expect("download", key("198.51.100.1:41000", "203.0.113.9:443"), 1, ConnOutbound)
 	add([2]string{"172.17.0.2:41001", "203.0.113.9:25"}, [2]string{"203.0.113.9:25", "198.51.100.1:41001"}, 3)
 	expect("server port the policy refuses", key("198.51.100.1:41001", "203.0.113.9:25"), none, 0)
 	add([2]string{"[2001:db8:9::9]:40000", "[fd00::2]:8080"}, [2]string{"[fd00::2]:8080", "[2001:db8:9::9]:40000"}, 3)
-	expect("routed IPv6 guest", key("[2001:db8:9::9]:40000", "[fd00::2]:8080"), 1, in)
+	guest := key("[2001:db8:9::9]:40000", "[fd00::2]:8080")
+	expect("routed IPv6 guest", guest, 1, in)
+	if err := earlier.Put(guest, ConnVal{TCPState: 1, FlagsSeen: ConnVerified}); err != nil {
+		t.Fatal(err)
+	}
 
 	// What the programs wrote between the attach and the policy.
 	wrote := func(k ConnKey, v ConnVal) {
 		v.LastSeenNs = monoNow(t)
 		putPacketMap(t, xdp, mapConntrack, k, v)
 	}
+	wrote(fresh, ConnVal{TCPState: 1, FlagsSeen: in})
 	live := client("connection with an entry", "203.0.113.9:40004", "8080", 3, 2)
 	wrote(live, ConnVal{TCPState: 2, Packets: 7, FlagsSeen: in})
 	replaced := client("connection with an entry marked as replies", "203.0.113.9:40006", "8080", 3, 1)
 	wrote(replaced, ConnVal{TCPState: 1, FlagsSeen: in | ConnReply})
 	unproven := client("connection whose client came first", "203.0.113.9:40007", "8080", 3, 1)
 	wrote(unproven, ConnVal{TCPState: 1, FlagsSeen: ConnReply | 0x10})
-	crossed := client("refused connection taken for one of the host", "203.0.113.10:443", "5557", 3, 1)
+	crossed := client("refused connection taken for one of the host", "203.0.113.10:443", "5557", 3, refused)
 	wrote(crossed, ConnVal{TCPState: 1, FlagsSeen: in | ConnReply})
 	wrote(reverseKey(crossed), ConnVal{TCPState: 1, FlagsSeen: ConnOutbound | 0x10})
 	expect("answers of the refused connection", reverseKey(crossed), none, 0)
@@ -258,7 +290,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		mark  uint32
 		state uint32
 	}{
-		{"opened before the policy, refused", key("203.0.113.9:40010", "198.51.100.1:5555"), in | 0x02, none},
+		{"opened before the policy, refused", key("203.0.113.9:40010", "198.51.100.1:5555"), 0x02, none},
 		{"opened before the policy, admitted", key("203.0.113.9:40011", "198.51.100.1:8080"), in | 0x02, 1},
 		{"open before the attach", key("203.0.113.9:40012", "198.51.100.1:5555"), in | 0x10, 1},
 		{"opened by the host before the policy, refused", key("198.51.100.1:40013", "203.0.113.9:25"), ConnOutbound | 0x02, none},
@@ -270,7 +302,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		expect(e.what, e.k, e.state, e.mark)
 	}
 	wrote(late, ConnVal{TCPState: 1, FlagsSeen: ConnVerified | 0x02})
-	expect("opened before the policy, refused, answers may leave", late, 1, in)
+	expect("opened before the policy, refused, answers may leave", late, 1, 0)
 	asked := key("203.0.113.9:443", "198.51.100.1:5559")
 	wrote(asked, ConnVal{FlagsSeen: 0x02})
 	expect("asked for before the policy, refused, answers may leave", asked, none, 0)
@@ -316,16 +348,19 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.portPolicyCfgMap, policy = policy, m.portPolicyCfgMap
-	for step, err := range map[string]error{"clean-up": m.dropRefused(), "copy": m.copyForwarded(t.Context())} {
+	for step, err := range map[string]error{"clean-up": m.dropRefused(), "copy": m.copyForwarded(t.Context(), earlier)} {
 		if err == nil || !strings.Contains(err.Error(), "read the port policy config") {
 			t.Errorf("%s without a readable policy: %v", step, err)
 		}
 	}
 	m.portPolicyCfgMap = policy
 
+	// Each start above left its own table.
+	repin(t, m, earlier)
 	logs.Reset()
 	m.TakeOverForwarded(t.Context())
-	if !strings.Contains(logs.String(), "took over 7 forwarded connections") || !strings.Contains(logs.String(), "5 refused") || strings.Contains(logs.String(), "WARN") {
+	if !strings.Contains(logs.String(), "took over 7 forwarded connections") || !strings.Contains(logs.String(), "5 refused") ||
+		!strings.Contains(logs.String(), "5 the firewall did not see open") || strings.Contains(logs.String(), "WARN") {
 		t.Errorf("log: %q", logs.String())
 	}
 	for _, w := range wants {
@@ -344,9 +379,96 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	if v := flowEntry(t, xdp, live); v == nil || v.Packets != 7 {
 		t.Errorf("the entry of a live connection was replaced: %+v", v)
 	}
-	// Geo allow mode lets connections in that are older than itself.
-	if v := flowEntry(t, xdp, late); v == nil || v.FirstSeenNs == 0 {
-		t.Errorf("the entry of a refused connection keeps its age: %+v", v)
+	if v := flowEntry(t, xdp, late); v == nil || v.LastSeenNs != refusedVal.LastSeenNs {
+		t.Errorf("the entry of a refused connection can be fresh: %+v", v)
+	}
+	// The next start finds this table.
+	next, err := m.earlierConnections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if !hasAccepted(next, live) || hasAccepted(next, late) {
+		t.Error("the table for the next start does not hold what this one accepted")
+	}
+}
+
+// pinEarlierConnections gives m a directory with the table of an earlier agent,
+// which it returns.
+func pinEarlierConnections(t *testing.T, m *Manager) *cebpf.Map {
+	t.Helper()
+	m.cfg.PinPath = fmt.Sprintf("/sys/fs/bpf/wafio-test-%d-%s", unix.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
+	if err := os.Mkdir(m.cfg.PinPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(m.cfg.PinPath) })
+	return pinMap(t, m, uint32(binary.Size(ConnKey{})), uint32(binary.Size(ConnVal{})))
+}
+
+// repin puts c where m looks for the connections of an earlier agent.
+func repin(t *testing.T, m *Manager, c *cebpf.Map) {
+	t.Helper()
+	_ = c.Unpin()
+	_ = os.Remove(m.pinnedConnections())
+	if err := c.Pin(m.pinnedConnections()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pinMap puts a new map where m looks for the connections of an earlier agent.
+func pinMap(t *testing.T, m *Manager, key, value uint32) *cebpf.Map {
+	t.Helper()
+	c, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.LRUHash, KeySize: key, ValueSize: value, MaxEntries: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	repin(t, m, c)
+	return c
+}
+
+// Only a table that the agent itself left counts as the earlier connections. Any
+// other is reported, and the next start has one again.
+func TestKernelEarlierConnections(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	var logs strings.Builder
+	m.log.SetOutput(&logs)
+	good := func() { pinMap(t, m, uint32(binary.Size(ConnKey{})), uint32(binary.Size(ConnVal{}))) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinEarlierConnections(t, m)
+	path := m.pinnedConnections()
+	for _, tc := range []struct {
+		name   string
+		plant  func()
+		reason string // empty: usable
+		heals  bool   // by the start that finds it
+	}{
+		{"left by an agent", good, "", true},
+		{"none", func() { must(os.Remove(path)) }, "", true},
+		{"other user", func() { good(); must(os.Chown(path, 65534, 65534)) }, "not private to the agent", true},
+		{"writable by others", func() { good(); must(os.Chmod(path, 0o666)) }, "not private to the agent", true},
+		{"link", func() { must(os.Rename(path, path+"2")); must(os.Symlink(path+"2", path)) }, "not private to the agent", true},
+		{"other values", func() { pinMap(t, m, uint32(binary.Size(ConnKey{})), 8) }, "holds other entries", true},
+		{"other keys", func() { pinMap(t, m, 4, uint32(binary.Size(ConnVal{}))) }, "holds other entries", true},
+		{"directory of another user", func() { good(); must(os.Chown(m.cfg.PinPath, 65534, 65534)) }, "not private to the agent", false},
+	} {
+		tc.plant()
+		logs.Reset()
+		m.TakeOverForwarded(t.Context())
+		if got := logs.String(); tc.reason == "" && got != "" || !strings.Contains(got, tc.reason) {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+		earlier, err := m.earlierConnections()
+		if tc.heals != (err == nil && earlier != nil) {
+			t.Errorf("%s: for the next start %v (%v)", tc.name, earlier, err)
+		}
+		_ = earlier.Close()
 	}
 }
 
@@ -360,18 +482,25 @@ func TestKernelTakeOverFollowsPush(t *testing.T) {
 	m.ifIndex = wan
 	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
 	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: 1})
+	earlier := pinEarlierConnections(t, m)
 	const all = 5000
 	for i := range all {
 		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{203, 0, byte(i >> 8), byte(i)}), 40000).String()
 		add([2]string{client, "198.51.100.1:8080"}, [2]string{"172.17.0.2:80", client}, 3)
+		from := netip.MustParseAddrPort(client)
+		if err := earlier.Put(connKey4(from.Addr().String(), "198.51.100.1", from.Port(), 8080), ConnVal{TCPState: 1, FlagsSeen: ConnVerified}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	conns := xdp.Maps[mapConntrack]
 	before := make(chan int, 1)
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
+		defer close(before)
 		var k ConnKey
 		for conns.NextKey(nil, &k) != nil {
-			if t.Context().Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
 		}
@@ -387,6 +516,7 @@ func TestKernelTakeOverFollowsPush(t *testing.T) {
 		before <- n
 	}()
 	m.TakeOverForwarded(t.Context())
+	cancel()
 	n := <-before
 	if want := fmt.Sprintf("took over %d forwarded connections", n); n == all || !strings.Contains(logs.String(), want) ||
 		!strings.Contains(logs.String(), fmt.Sprintf("%d refused", all-n)) {

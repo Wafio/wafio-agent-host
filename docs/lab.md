@@ -179,11 +179,15 @@ addresses as a container runtime does and Deny All in both directions:
 - `TestVMScenarioContainerFlowsSurviveRestart`: a download of a container, a published
   port and a routed container go on through a restart, quiet or in the middle of a
   transfer, on an interface alone and as a member of a bridge or a bond.
-- `TestVMScenarioRestartKeepsThePolicy`: a connection opened while no agent ran, or
-  before the policy was back, goes on when the policy allows it and ends when a port
-  rule, the blocklist or the country refuses it.
+- `TestVMScenarioContainerFlowsSurviveKill`: the first two go on when the agent was
+  killed.
+- `TestVMScenarioRestartKeepsThePolicy`: a connection opened before the restart, while no
+  agent ran, or before the policy was back goes on when the policy allows it and ends when
+  a port rule, the blocklist or the country refuses it. A client's connection from the time
+  without an agent goes on only when its answers may leave.
 - `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
-  when the local API of an agent without a control plane sets the default deny.
+  when the agent, which has no control plane, restarts and the local API sets the default
+  deny again.
 - `TestVMScenarioRestartUnderStreams`: the same for eight connections on which the
   container sends all the while, over IPv4 and IPv6, with refused ones under egress
   allow.
