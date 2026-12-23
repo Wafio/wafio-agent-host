@@ -359,12 +359,12 @@ func hasOpened(conns *ebpf.Map, k ConnKey) bool {
 // accepted reports whether the programs saw a client open the connection and the
 // host accept it.
 func (v ConnVal) accepted() bool {
-	return v.FlagsSeen&(ConnVerified|ConnReply|ConnOutbound) == ConnVerified
+	return v.FlagsSeen&(ConnVerified|ConnReply|ConnOutbound) == ConnVerified && v.LastSeenNs != neverFresh
 }
 
-func hasAccepted(conns *ebpf.Map, k ConnKey) bool {
-	var v ConnVal
-	return found(conns, k, &v) && v.accepted()
+func acceptedEntry(conns *ebpf.Map, k ConnKey) (v ConnVal, ok bool) {
+	ok = found(conns, k, &v) && v.accepted()
+	return v, ok
 }
 
 // holdInbound gives the connection k of a client the entry v, unless the one of
@@ -399,8 +399,8 @@ func (m *Manager) holdInbound(k ConnKey, v ConnVal) (written bool) {
 // takeOver writes e if the policy in force admits it and counts the result. The
 // entry of a client's connection lets the answers past the egress policy, and the
 // kernel's table does not tell where the client's packets came in. So only a
-// connection that the programs accepted gets one, before the restart or since; the
-// packets of any other meet the policy in both directions.
+// connection that the programs accepted gets one, before the restart or since, with
+// its age and state; the packets of any other meet the policy in both directions.
 func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOverCount) error {
 	policy, release, err := m.lockPolicy()
 	if err != nil {
@@ -409,8 +409,16 @@ func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOv
 	defer release()
 	outbound := e.mark&ConnOutbound != 0
 	v := ConnVal{FirstSeenNs: policy.now, LastSeenNs: policy.now, TCPState: 1, FlagsSeen: e.mark}
+	seen := outbound
+	if !outbound {
+		var accepted ConnVal
+		if accepted, seen = acceptedEntry(m.conntrackMap, e.key); !seen {
+			accepted, seen = acceptedEntry(earlier, e.key)
+		}
+		v.LastSeenNs, v.TCPState = accepted.LastSeenNs, accepted.TCPState
+	}
 	if closing {
-		v.TCPState = 2
+		v.TCPState = max(v.TCPState, 2) // a reset one stays so
 	}
 	var present ConnVal
 	switch admitted := policy.admits(e.key, outbound); {
@@ -425,7 +433,7 @@ func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOv
 		if m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil {
 			n.taken++
 		}
-	case !hasAccepted(earlier, e.key) && !hasAccepted(m.conntrackMap, e.key):
+	case !seen:
 		n.unseen++
 	case m.holdInbound(e.key, v):
 		n.taken++

@@ -782,7 +782,8 @@ or carry VLANs. The start copies only connections that both sides use and that t
 policy would let open now (IP lists, jail, geo, port policy). A forwarded connection
 that the policy refuses ends, also one opened before the policy was back. One that a
 client opened must also have been accepted by the firewall, before the restart or
-after the attach. When a client opened it while no agent ran, it goes on under egress
+after the attach, and keeps the time of its last packet: one that had ended stays
+ended. When a client opened it while no agent ran, it goes on under egress
 allow; under egress Deny All the client has to connect again. The first start after
 an upgrade from a version that did not keep the table (2.3.0 and older) treats all of
 them this way. The log says how many connections were taken over, how many were

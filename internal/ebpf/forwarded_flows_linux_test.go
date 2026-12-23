@@ -239,7 +239,8 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	client("port the policy refuses, answers may leave", "203.0.113.9:443", "5556", 3, refused)
 	client("blocked client", "203.0.113.66:40003", "8080", 3, refused)
 	for i, v := range []*ConnVal{nil, {TCPState: 1, FlagsSeen: 0x12}, {TCPState: 1, FlagsSeen: ConnVerified | ConnReply | 0x12},
-		{TCPState: 1, FlagsSeen: ConnOutbound | 0x10}, {LastSeenNs: neverFresh, TCPState: 1}} {
+		{TCPState: 1, FlagsSeen: ConnOutbound | 0x10}, {LastSeenNs: neverFresh, TCPState: 1},
+		{LastSeenNs: neverFresh, TCPState: 1, FlagsSeen: ConnVerified}} {
 		k := client(fmt.Sprintf("connection the firewall did not accept, %d", i), fmt.Sprintf("203.0.113.11:%d", 40000+i), "8080", 3, none)
 		if err := earlier.Delete(k); err != nil {
 			t.Fatal(err)
@@ -361,7 +362,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 	logs.Reset()
 	m.TakeOverForwarded(t.Context())
 	if !strings.Contains(logs.String(), "took over 7 forwarded connections") || !strings.Contains(logs.String(), "5 refused") ||
-		!strings.Contains(logs.String(), "5 the firewall did not see open") || strings.Contains(logs.String(), "WARN") {
+		!strings.Contains(logs.String(), "6 the firewall did not see open") || strings.Contains(logs.String(), "WARN") {
 		t.Errorf("log: %q", logs.String())
 	}
 	for _, w := range wants {
@@ -389,8 +390,62 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if !hasAccepted(next, live) || hasAccepted(next, late) {
+	_, hasLive := acceptedEntry(next, live)
+	_, hasLate := acceptedEntry(next, late)
+	if !hasLive || hasLate {
 		t.Error("the table for the next start does not hold what this one accepted")
+	}
+}
+
+// A restart makes no accepted connection younger or more open than it was: the
+// answers of one that is over still meet the egress policy.
+func TestKernelTakeOverKeepsAge(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	m.log.SetOutput(io.Discard)
+	wan, add := ctHost(t)
+	m.ifIndex = wan
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1})
+	putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 8080, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
+	earlier := pinEarlierConnections(t, m)
+
+	const second = 1_000_000_000
+	now := monoNow(t)
+	for i, c := range []struct {
+		what    string
+		ago     uint64 // since its last packet
+		state   uint32
+		ctState byte // of the kernel's table
+		want    uint32
+		goesOn  bool
+	}{
+		{"open, quiet for an hour", min(3600*second, now-1), 1, 3, 1, true},
+		{"open, quiet for five days", 432010 * second, 1, 3, 1, false},
+		{"closing", second, 2, 5, 2, true},
+		{"closing since the last packet", second, 1, 5, 2, true},
+		{"closed", 310 * second, 2, 3, 2, false},
+		{"closed, open in the kernel's table until now", 310 * second, 1, 5, 2, false},
+		{"reset", 310 * second, 3, 5, 3, false},
+	} {
+		port := uint16(40000 + i)
+		client := fmt.Sprintf("203.0.113.9:%d", port)
+		k := connKey4("203.0.113.9", "198.51.100.1", port, 8080)
+		// Before the boot the difference wraps to a time that is not fresh either.
+		was := ConnVal{LastSeenNs: now - c.ago, TCPState: c.state, FlagsSeen: ConnVerified | 0x12}
+		if err := earlier.Put(k, was); err != nil {
+			t.Fatal(err)
+		}
+		add([2]string{client, "198.51.100.1:8080"}, [2]string{"172.17.0.2:80", client}, c.ctState)
+		repin(t, m, earlier)
+		m.TakeOverForwarded(t.Context())
+		v := flowEntry(t, xdp, k)
+		if v == nil || v.LastSeenNs != was.LastSeenNs || v.TCPState != c.want {
+			t.Errorf("%s: entry %+v, want state %d last seen at %d", c.what, v, c.want, was.LastSeenNs)
+		}
+		if got := runTC(t, tc, tcp4("198.51.100.1", "203.0.113.9", 8080, port, 0x18)) == tcOK; got != c.goesOn {
+			t.Errorf("%s: the host's data passes: %v", c.what, got)
+		}
 	}
 }
 
