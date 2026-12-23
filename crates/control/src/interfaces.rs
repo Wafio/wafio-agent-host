@@ -11,8 +11,8 @@ pub trait TelemetrySource: Send + Sync {
     /// Takes at most `limit` events of each kind from the send queues, with the forward report. `metrics` adds the counters.
     /// The stream decides when: every second, every 30 seconds while nobody watches, never in the last batch.
     fn fill_fast(&self, batch: &mut FastBatch, limit: usize, metrics: bool);
-    /// `snapshots` adds the connections, the bandwidth and the trace counters, which only a watched dashboard needs.
-    /// Every list must be capped: the slow part is never split.
+    /// `snapshots` adds the connections and the bandwidth, which only a watched dashboard needs. The trace counters go
+    /// with every slow part: the dashboard keeps the last ones. Every list must be capped: the slow part is never split.
     fn fill_slow(&self, batch: &mut SlowBatch, snapshots: bool);
     /// Something waits that should not wait for the next tick.
     fn urgent(&self) -> bool;
