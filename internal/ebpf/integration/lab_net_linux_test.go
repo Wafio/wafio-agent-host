@@ -228,9 +228,10 @@ func TestLabPeer(t *testing.T) {
 }
 
 type labPeer struct {
-	mu   sync.Mutex
-	out  io.Writer
-	held net.Conn // hold
+	mu    sync.Mutex
+	out   io.Writer
+	held  net.Conn // hold
+	pulls []*labPull
 }
 
 func (p *labPeer) say(format string, args ...any) {
@@ -323,6 +324,14 @@ func (p *labPeer) run(t *testing.T) {
 			p.say("holdwrite %s", writeResult(p.held))
 		case "forget":
 			p.forget()
+		case "pour":
+			go p.pour(f[1])
+		case "pull":
+			p.pull(f[1], atoi(f[2]))
+		case "pulled":
+			p.pulled(atoi(f[1]))
+		case "letgo":
+			p.letGo()
 		case "reuse":
 			p.reuse(f[1], f[2])
 		case "quit":
