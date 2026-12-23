@@ -577,7 +577,11 @@ slot buffers grow only while a burst outruns the telemetry loop and are released
 once a class drains empty.
 
 The enforcement log is bounded too: when it is full it gives up its oldest least
-severe entry, so kills stay longest, then HIGH and CRITICAL events. Clearing it
+severe entry, so kills stay longest, then HIGH and CRITICAL events. A kill that
+fails again for the same policy and process within a minute goes before all of
+these; until then it is kept and sent like any other. The journal gets each line
+about one policy and process at most once a minute, with the number left out
+before it. Clearing it
 through the local API empties what the API shows. Entries not yet sent are still
 sent, unless the log fills up: it gives up cleared entries first.
 

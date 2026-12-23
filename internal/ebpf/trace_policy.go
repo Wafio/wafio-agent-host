@@ -36,10 +36,12 @@ type PolicyEngine struct {
 	enforcementLog []EnforcementLogEntry
 	// logFrom[r] is a position before which the log holds no entry of logRank
 	// r+rankCleared; an eviction starts its search there.
-	logFrom           [4]int
+	logFrom           [5]int
 	maxLogEntries     int
 	droppedLogEntries uint64
 	lastLogTime       time.Time
+	// failedKills tells a repeated failed kill from the first one.
+	failedKills repeatFilter
 
 	// sentBeforeOutcome remembers kill entries that left the log before their
 	// signal outcome (a kernel request, or a userspace kill past
@@ -467,7 +469,7 @@ func (pe *PolicyEngine) RecordKernelEnforcement(evt TraceEvent) {
 			}
 		}
 	}
-
+	pe.markRepeat(&entry)
 	pe.appendLogLocked(entry)
 }
 
@@ -710,6 +712,17 @@ func offerKernelRule(best map[uint32]TraceEnforceRuleBPF, et uint32, rule TraceE
 	}
 }
 
+// markRepeat marks a kill that did not happen as a repeat when the same policy
+// failed to kill the same process within repeatWindow. Every entry is still
+// sent; a full log gives the repeats up before anything else it shows.
+func (pe *PolicyEngine) markRepeat(e *EnforcementLogEntry) {
+	if e.Action != "kill" || e.Success {
+		return
+	}
+	first, _ := pe.failedKills.note(repeatKey{policyID: e.PolicyID, pid: e.Event.PID, start: e.Event.ProcessStartNs}, time.Now())
+	e.repeat = e.repeat || !first
+}
+
 // appendLogLocked adds e. A full log gives up the oldest entry of its lowest
 // rank (logRank), e included, so a flood of cheap entries pushes out its own
 // kind before a kill, and what was cleared goes before anything shown.
@@ -755,16 +768,21 @@ func (pe *PolicyEngine) logRemovedLocked(i int) {
 	}
 }
 
-// rankCleared is the logRank of an entry cleared from the local view.
-const rankCleared = -1
+// The logRank of an entry cleared from the local view, and of a repeat.
+const (
+	rankCleared = -2
+	rankRepeat  = -1
+)
 
-// logRank orders entries for eviction: cleared ones first, kills last, and
-// HIGH and CRITICAL events before those. Any user can raise a CRITICAL event
-// (setuid to 0), so it ranks below a kill.
+// logRank orders entries for eviction: cleared ones first, then repeats of a
+// failed kill, kills last, and HIGH and CRITICAL events before those. Any user
+// can raise a CRITICAL event (setuid to 0), so it ranks below a kill.
 func (e *EnforcementLogEntry) logRank() int {
 	switch {
 	case e.cleared:
 		return rankCleared
+	case e.repeat:
+		return rankRepeat
 	case e.Action == "kill":
 		return 2
 	case e.Event.Severity >= SevHigh:
@@ -818,7 +836,7 @@ func (pe *PolicyEngine) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	}
 	// Shift remaining entries to the front so future appends start fresh.
 	pe.enforcementLog = append(pe.enforcementLog[:0], pe.enforcementLog[limit:]...)
-	pe.logFrom = [4]int{}
+	pe.logFrom = [5]int{}
 	return out
 }
 
@@ -905,7 +923,7 @@ func (pe *PolicyEngine) ClearEnforcementLog() {
 	for i := range pe.enforcementLog {
 		pe.enforcementLog[i].cleared = true
 	}
-	pe.logFrom = [4]int{}
+	pe.logFrom = [5]int{}
 }
 
 // RecordCorrelationKill appends the enforcement entry of a correlation chain
@@ -955,6 +973,9 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		}
 		e.awaitingSince = time.Time{}
 		e.setOutcome(evt.SignalOutcome, err)
+		if pe.markRepeat(e); e.repeat {
+			pe.logFrom[rankRepeat-rankCleared] = min(pe.logFrom[rankRepeat-rankCleared], i)
+		}
 		return
 	}
 	// The requested record may already have been drained for telemetry. Emit
@@ -980,6 +1001,7 @@ func (pe *PolicyEngine) RecordSignalOutcome(policyID uint32, evt TraceEvent, err
 		entry.Severity = p.Severity
 		entry.Tags = append([]string(nil), p.Tags...)
 	}
+	pe.markRepeat(&entry)
 	pe.appendLogLocked(entry)
 }
 

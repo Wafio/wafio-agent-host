@@ -3,10 +3,13 @@
 package ebpf
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -69,5 +72,24 @@ func TestKillVerifiedPidfdKillsExactProcess(t *testing.T) {
 	// error says the process exited (a denied chain step reads it as blocked).
 	if err := killVerifiedPidfd(uint32(child.Process.Pid), startNs); !errors.Is(err, errProcessExited) {
 		t.Fatalf("kill of a reaped process: want errProcessExited, got %v", err)
+	}
+}
+
+// A kill that is refused again and again writes one line, so a policy that
+// matches the journal daemon does not feed itself.
+func TestRefusedKillLinesAreLimited(t *testing.T) {
+	var out bytes.Buffer
+	tm := NewTraceManager(TraceManagerConfig{}, log.New(&out, "", 0))
+	for i := range 50 {
+		evt := TraceEvent{PID: 300, ProcessStartNs: 7, TimestampNs: int64(i), Comm: "systemd-journal"}
+		tm.deliverKill(&evt, 1, "journal daemon")
+		tm.deliverKill(&evt, 2, "journal daemon")
+		tm.logProcess(&evt, 3, "simulate (dry-run) pid=%d policy=%d would have been killed/alerted", evt.PID, 3)
+	}
+	if n := strings.Count(out.String(), "\n"); n != 3 {
+		t.Fatalf("%d lines, want one per policy:\n%s", n, out.String())
+	}
+	if got := len(tm.GetEnforcementLog(0)); got != 100 {
+		t.Fatalf("%d entries, want every refused kill", got)
 	}
 }

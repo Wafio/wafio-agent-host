@@ -49,6 +49,8 @@ type TraceManager struct {
 	eventPrefix string
 	cfg         TraceManagerConfig
 	log         *log.Logger
+	// processLines limits the lines logProcess writes.
+	processLines repeatFilter
 
 	coll *ebpf.Collection
 
@@ -590,7 +592,7 @@ func (tm *TraceManager) IsRunning() bool {
 // kill-candidate priority ring in its own goroutine.
 func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader) {
 	defer tm.wg.Done()
-	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.log.Printf}
+	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.logProcess}
 	// One record buffer for the reader's lifetime (ReadInto): Read allocated
 	// a fresh 1.4 KiB sample per event.
 	var record ringbuf.Record

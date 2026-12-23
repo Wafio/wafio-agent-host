@@ -111,11 +111,11 @@ func (tm *TraceManager) userspaceKill(evt *TraceEvent, policyID uint32) {
 		evt.SignalOutcome = target.SignalOutcome
 	case checkPending:
 		evt.SignalOutcome = "requested"
-		tm.log.Printf("userspace kill pid=%d policy=%d waits for the protection check", evt.PID, policyID)
+		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d waits for the protection check", evt.PID, policyID)
 	case checkRefused:
 		err := errors.New("not killed: earlier protection checks have not answered")
 		evt.SignalOutcome = "failed"
-		tm.log.Printf("userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
+		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
 		tm.policyEngine.RecordSignalOutcome(policyID, *evt, err)
 	}
 }
@@ -125,7 +125,7 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 	if reason != "" {
 		err := fmt.Errorf("refusing to kill protected process: %s", reason)
 		evt.SignalOutcome = "failed"
-		tm.log.Printf("userspace kill pid=%d policy=%d refused: %v", evt.PID, policyID, err)
+		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d refused: %v", evt.PID, policyID, err)
 		tm.policyEngine.RecordSignalOutcome(policyID, *evt, err)
 		return
 	}
@@ -133,20 +133,20 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 		err := killVerifiedPidfd(evt.PID, evt.ProcessStartNs)
 		if err == nil {
 			evt.SignalOutcome = "accepted"
-			tm.log.Printf("userspace kill pid=%d policy=%d delivered via verified pidfd", evt.PID, policyID)
+			tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d delivered via verified pidfd", evt.PID, policyID)
 			tm.policyEngine.RecordSignalOutcome(policyID, *evt, nil)
 			return
 		}
 		if !errors.Is(err, errPidfdFallback) {
 			evt.SignalOutcome = "failed"
-			tm.log.Printf("userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
+			tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
 			tm.policyEngine.RecordSignalOutcome(policyID, *evt, err)
 			return
 		}
-		tm.log.Printf("userspace kill pid=%d policy=%d: %v; falling back to deferred kernel request", evt.PID, policyID, err)
+		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d: %v; falling back to deferred kernel request", evt.PID, policyID, err)
 	}
 	if err := tm.requestDeferredSignal(*evt); err != nil {
-		tm.log.Printf("userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
+		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
 		evt.SignalOutcome = "failed"
 		if errors.Is(err, errDeferredExpired) {
 			evt.SignalOutcome = "expired"
@@ -155,7 +155,22 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 		return
 	}
 	evt.SignalOutcome = "requested"
-	tm.log.Printf("deferred signal requested pid=%d policy=%d", evt.PID, policyID)
+	tm.logProcess(evt, policyID, "deferred signal requested pid=%d policy=%d", evt.PID, policyID)
+}
+
+// logProcess writes a line about evt's process at most once in repeatWindow for
+// each policy, process and line, with the number left out before it. A line for
+// every event would feed a policy that matches the journal daemon.
+func (tm *TraceManager) logProcess(evt *TraceEvent, policyID uint32, format string, args ...any) {
+	first, left := tm.processLines.note(repeatKey{policyID, evt.PID, evt.ProcessStartNs, format}, time.Now())
+	if !first {
+		return
+	}
+	if left > 0 {
+		format += " (%d more like it left out)"
+		args = append(args, left)
+	}
+	tm.log.Printf(format, args...)
 }
 
 // proc is where /proc is mounted.
