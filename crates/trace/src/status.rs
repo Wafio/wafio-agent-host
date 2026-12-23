@@ -70,7 +70,7 @@ pub struct TraceStatus {
     pub forward_filter: Option<FilterState>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub forward_filter_digest: String,
-    /// Events not sent because the control plane would discard them; not a loss.
+    /// Events not sent because the control plane would discard them, counted since the start; not a loss.
     pub forward_filtered_suppressed: u64,
     pub forward_filtered_unstored: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
