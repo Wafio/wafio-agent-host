@@ -35,6 +35,9 @@ type ContainerInfo struct {
 	// (the component naming its full ID); every cgroup at or below it
 	// belongs to the container. "" when the init path names no ID.
 	CgroupRoot string
+	// removedAt: when the runtime stopped listing the container, zero until
+	// then. Written under the enricher's lock.
+	removedAt time.Time
 }
 
 // ContainerEnricher maintains a live map of running containers, refreshed from
@@ -77,6 +80,9 @@ type ContainerEnricher struct {
 const (
 	defaultDockerSocket   = "/var/run/docker.sock"
 	containerReconcileTTL = 30 * time.Second // full refresh while the event stream is healthy
+	// removedContainerKept is how long the cgroup IDs of a removed container
+	// still name it: its last events are read after the runtime dropped it.
+	removedContainerKept = 30 * time.Second
 )
 
 // containerSocketCandidates lists Docker-compatible unix sockets in probe
@@ -368,6 +374,7 @@ func (e *ContainerEnricher) upsertContainer(info *ContainerInfo) {
 }
 
 // evictContainer removes a stopped/destroyed container from the lookup maps.
+// Its cgroup IDs stay for removedContainerKept (applySnapshot drops them).
 func (e *ContainerEnricher) evictContainer(containerID string) {
 	if len(containerID) < 12 {
 		return
@@ -378,15 +385,10 @@ func (e *ContainerEnricher) evictContainer(containerID string) {
 	if !ok {
 		return
 	}
+	info.removedAt = time.Now()
 	delete(e.byShortID, containerID[:12])
 	if e.byRoot[info.CgroupRoot] == info {
 		delete(e.byRoot, info.CgroupRoot)
-	}
-	// Init cgroups and every sub-cgroup found by a walk.
-	for cgroupID, cur := range e.byCgroupID {
-		if cur == info {
-			delete(e.byCgroupID, cgroupID)
-		}
 	}
 }
 
@@ -529,6 +531,18 @@ func (e *ContainerEnricher) applySnapshot(containers []*ContainerInfo) {
 	}
 
 	e.mu.Lock()
+	now := time.Now()
+	for id, old := range e.byCgroupID {
+		if _, listed := newByCgroup[id]; listed {
+			continue
+		}
+		if old.removedAt.IsZero() {
+			old.removedAt = now
+		}
+		if now.Sub(old.removedAt) < removedContainerKept {
+			newByCgroup[id] = old
+		}
+	}
 	e.byCgroupID = newByCgroup
 	e.byShortID = newByShortID
 	e.byRoot = newByRoot

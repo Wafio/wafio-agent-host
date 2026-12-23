@@ -631,6 +631,9 @@ accepts connections on the socket, so a Docker that you stop stays stopped. To
 keep it stopped across a restart of the agent too, stop `docker.socket`. A
 socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case.
 
+A container that stops keeps its name for 30 s more, so that its last events
+still carry it.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the
