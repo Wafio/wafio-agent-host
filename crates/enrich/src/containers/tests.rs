@@ -254,6 +254,7 @@ async fn a_cgroup_past_the_walk_budget_is_placed_by_its_process_and_not_taken_fo
     {
         let index = host.containers.shared.read();
         assert!(index.wants_walk(other) && index.wants_walk(sshd));
+        assert!(index.cut());
     }
 
     // The process 7002 sits in the cgroup of sshd, so it says nothing about `other`.

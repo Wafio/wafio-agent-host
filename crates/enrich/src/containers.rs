@@ -162,9 +162,13 @@ impl Shared {
     pub(crate) fn replace(&self, listed: Vec<Description>) {
         let _walk = self.walking();
         let containers: Vec<_> = listed.into_iter().map(|d| self.listed(d)).collect();
-        let below = cgroupfs::owners(&self.cgroup_mount, &index::roots_of(&containers)).0;
+        let (below, cut) = cgroupfs::owners(&self.cgroup_mount, &index::roots_of(&containers));
         // The maps before are dropped after the lock, which the ring threads wait for.
-        let _before = self.write().replace(containers, below);
+        let _before = {
+            let mut index = self.write();
+            index.set_cut(cut);
+            index.replace(containers, below)
+        };
     }
 
     /// A container whose inspect failed keeps the cgroup and privilege known before.
@@ -182,15 +186,18 @@ impl Shared {
     pub(crate) fn add(&self, description: Description) {
         let _walk = self.walking();
         let container = self.container(description);
-        let below = match &container.cgroup.root {
+        let (below, cut) = match &container.cgroup.root {
             Some(root) => {
                 let mut roots = self.read().roots().clone();
                 roots.insert(root.clone(), Arc::from(&*container.info.id));
                 cgroupfs::owned_below(&self.cgroup_mount, root, &roots)
             }
-            None => Vec::new(),
+            None => (Vec::new(), false),
         };
-        self.write().add(container, below);
+        let mut index = self.write();
+        let cut = cut || index.cut();
+        index.set_cut(cut);
+        index.add(container, below);
     }
 
     /// The runtime does not report cgroups: they come from the init process.
@@ -240,6 +247,7 @@ impl Shared {
         // Ids that are no container's unless `found` holds them.
         let mut outside = Vec::new();
         let mut unplaced = Vec::new();
+        let mut cut_walk = None;
         for (cgroup_id, pid) in missed {
             match self.cgroup_of(pid, cgroup_id) {
                 Some(path) => {
@@ -258,8 +266,13 @@ impl Shared {
             if !cut {
                 outside.append(&mut unplaced);
             }
+            cut_walk = Some(cut);
         }
-        self.write().settle(found, outside);
+        let mut index = self.write();
+        if let Some(cut) = cut_walk {
+            index.set_cut(cut);
+        }
+        index.settle(found, outside);
         true
     }
 
