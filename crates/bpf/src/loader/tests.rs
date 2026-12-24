@@ -72,8 +72,8 @@ fn a_sized_map_is_declared_at_its_largest_size() {
             assert_eq!(map.map_flags() & 1, 0, "{}", sized.name);
         }
     }
-    // Every row is in an object; the conntrack table is in two.
-    assert_eq!(found, sizes.maps.len() + 1);
+    // Every row is in an object; the two flow tables are in two.
+    assert_eq!(found, sizes.maps.len() + 2);
 }
 
 #[test]

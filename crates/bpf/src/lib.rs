@@ -43,5 +43,6 @@ pub use sizing::{
 };
 pub use trace_maps::{EnforceMaps, ProtectMaps, RuntimeMaps, TraceMaps};
 pub use trace_program::{
-    DroppedProgram, KprobeTwins, LoadReport, TraceAttachReport, TraceLinks, TraceProgram,
+    DemandReport, DroppedProgram, KprobeTwins, LoadReport, TraceAttachReport, TraceDemand,
+    TraceLinks, TraceProgram,
 };
