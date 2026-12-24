@@ -405,8 +405,9 @@ func TestKernelOpenedFileKills(t *testing.T) {
 
 // TestKernelProbesUnderLoad opens files and sends raw messages in more threads than the host
 // has CPUs, on a kernel that lets them take the CPU from each other anywhere. Every open
-// reaches its probe, and every message where that is a kprobe (trace_raw_sendmsg). The kernel runs no probe on a CPU where a thread waits inside an update of a BPF
-// map: the status counts those runs, from the Linux version on that does.
+// reaches its probe, and every message where that is a multi-kprobe (trace_raw_sendmsg_multi).
+// The kernel runs no probe on a CPU where a thread waits inside an update of a BPF map: the
+// status counts those runs, from the Linux version on that does.
 func TestKernelProbesUnderLoad(t *testing.T) {
 	tm, dir := openedFileLab(t, TraceManagerConfig{})
 	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "watched", Enabled: true, Action: "alert", EventTypes: []string{"openat"},

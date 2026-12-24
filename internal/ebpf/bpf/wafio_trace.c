@@ -593,7 +593,9 @@ struct {
 /* The connect, the accept4 or the sendto with an address that a thread is in, from its
  * entry probe to the function of the protocol. The probe there leaves out this one call,
  * which has its event, and records all else that arrives, as from io_uring. Threads whose
- * IDs share a slot at that moment cost one more event. */
+ * IDs share a slot at that moment cost one more event: a mark counts only in the call it
+ * names, as they can leave one of the other's call. A sendto or an accept4 that ends before
+ * that function leaves its mark to the next one of the thread. */
 struct trace_called {
     __u64 thread;
     __u64 nr;
@@ -3475,7 +3477,7 @@ static __always_inline int trace_tcp_connect(struct pt_regs *ctx, __u16 family)
     struct trace_sockaddr_in6 to;
     struct trace_running call;
     if (!trace_running_call(&call) || !trace_own_addr(&to, (const void *)ctx->si, family) ||
-        trace_call_arrives(TRACE_NR_CONNECT, 0) ||
+        (call.nr == TRACE_NR_CONNECT && trace_call_arrives(TRACE_NR_CONNECT, 0)) ||
         !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
         return 0;
 

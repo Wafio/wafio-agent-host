@@ -251,6 +251,17 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "connect through io_uring", do: func() {
 			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
+		{name: "connect through io_uring beside a mark of a connect", do: func() {
+			// What two threads that share a slot of the map can leave there.
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			tid := unix.Gettid()
+			mark := [5]uint64{uint64(os.Getpid())<<32 | uint64(tid), unix.SYS_CONNECT}
+			if err := coll.Maps["trace_called"].Put(uint32(tid)%4096, mark); err != nil {
+				t.Fatal(err)
+			}
+			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
 		{name: "connect in a worker of io_uring", do: func() {
 			_ = uringCall(uringConnect, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
