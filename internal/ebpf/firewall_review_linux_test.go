@@ -221,7 +221,7 @@ func TestKernelDHCPClientSurvivesDenyAll(t *testing.T) {
 		t.Fatalf("answering server not learned: %v", err)
 	}
 	var cv ConnVal
-	if err := xdp.Maps[mapConntrack].Lookup(udpConnKey(server, local, 67, 68), &cv); !errors.Is(err, cebpf.ErrKeyNotExist) {
+	if err := xdp.Maps[mapConntrackIn].Lookup(udpConnKey(server, local, 67, 68), &cv); !errors.Is(err, cebpf.ErrKeyNotExist) {
 		t.Fatalf("DHCP server reply tracked as an inbound flow: %+v %v", cv, err)
 	}
 	// RENEW to the learned server passes; to another address it does not.
@@ -248,7 +248,7 @@ func TestKernelDHCPClientSurvivesDenyAll(t *testing.T) {
 	if got := runPacket(t, xdp, udp6n(server6, client6, 547, 546, 16)); got != xdpPas {
 		t.Fatalf("DHCPv6 reply from a link-local server %d", got)
 	}
-	if err := xdp.Maps[mapConntrack].Lookup(udpConnKey(server6, client6, 547, 546), &cv); !errors.Is(err, cebpf.ErrKeyNotExist) {
+	if err := xdp.Maps[mapConntrackIn].Lookup(udpConnKey(server6, client6, 547, 546), &cv); !errors.Is(err, cebpf.ErrKeyNotExist) {
 		t.Fatalf("DHCPv6 server reply tracked as an inbound flow: %+v %v", cv, err)
 	}
 	if got := runTC(t, tc, udp6n(client6, server6, 546, 547, 16)); got != tcShot {

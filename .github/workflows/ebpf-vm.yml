@@ -228,9 +228,14 @@ jobs:
   # lsm=lockdown,yama,bpf in QEMU instead (scripts/kernel-lab/run.sh, the same
   # script as on a lab host).
   kernel-lab:
-    name: BPF-LSM in distribution kernels
+    name: BPF-LSM in distribution kernels (${{ matrix.kernel }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
+        kernel: ${{ fromJSON(inputs.all_kernels && '["debian11","ubuntu2204","debian12","ubuntu2404","debian13","ubuntu2604"]' || '["debian11","debian13"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -238,12 +243,10 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
-      - name: Boot the kernels
+      - name: Boot the kernel
         env:
-          ALL: ${{ inputs.all_kernels }}
-        run: |
-          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
-          if [ "$ALL" = true ]; then scripts/kernel-lab/run.sh; else scripts/kernel-lab/run.sh debian11 debian13; fi
+          KERNEL: ${{ matrix.kernel }}
+        run: scripts/kernel-lab/run.sh "$KERNEL"
       - name: Console logs
         if: failure()
         run: tail -n 200 build/kernel-lab/*.log || true

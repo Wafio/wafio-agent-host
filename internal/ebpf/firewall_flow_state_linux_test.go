@@ -3,8 +3,10 @@
 package ebpf
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	cebpf "github.com/cilium/ebpf"
@@ -152,7 +154,7 @@ func TestKernelHostClosesAcceptedConnection(t *testing.T) {
 			runPacket(t, xdp, in(0x02))
 			runTC(t, tcc, out(0x12))
 			runPacket(t, xdp, in(0x10))
-			runTC(t, tcc, out(0x18))
+			runTC(t, tcc, withData(out(0x18), 1))
 			state("accepted", 1)
 
 			runPacket(t, xdp, in(tc.peer))
@@ -524,6 +526,79 @@ func TestKernelSynPressureNeedsAcceptedFlow(t *testing.T) {
 			ConnVal{FirstSeenNs: 1, LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: tc.flags})
 		if got := runPacket(t, xdp, tcp4(remote, local, 40000, 443, 0x02)); got != tc.want {
 			t.Errorf("SYN on a connection %s: verdict %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// withData gives a frame of tcp4 or tcp6 size bytes of data.
+func withData(p []byte, size int) []byte {
+	if p[14]>>4 == 4 {
+		binary.BigEndian.PutUint16(p[16:18], uint16(len(p)-14+size))
+	}
+	return append(p, make([]byte, size)...)
+}
+
+// tcp4Options is tcp4 with four bytes of options in the IP header.
+func tcp4Options(src, dst string, sport, dport uint16, flags byte) []byte {
+	p := slices.Insert(tcp4(src, dst, sport, dport, flags), 34, 1, 1, 1, 0) // NOP, NOP, NOP, end
+	p[14] = 0x46
+	return withData(p, 0)
+}
+
+// A connection is accepted from the first segment that the host sends only after
+// the handshake. A half-open one sends a bare ACK of the client's SYN as well.
+// The frames are padded to 60 bytes, as the network card of a guest does it.
+func TestKernelAcceptedAfterHandshake(t *testing.T) {
+	type segment struct {
+		flags byte
+		ack   uint32
+		data  int
+		long  bool // too long for the length field of IPv4
+	}
+	bare := segment{flags: 0x10, ack: 101}
+	options := adoptFamily{name: "ipv4 with options", local: local, remote: remote, pkt: tcp4Options}
+	for _, fam := range append(slices.Clone(adoptFamilies), options) {
+		for _, tc := range []struct {
+			name string
+			host []segment
+			want uint32 // for a SYN on the same ports under SYN pressure
+		}{
+			{"bare ACK of the SYN", []segment{bare, bare}, xdpDrp},
+			{"ACK of data", []segment{{flags: 0x10, ack: 102}}, xdpPas},
+			{"data", []segment{{flags: 0x18, ack: 101, data: 1}}, xdpPas},
+			{"long packet of data", []segment{{flags: 0x18, ack: 101, data: 1, long: true}}, xdpPas},
+			{"FIN", []segment{{flags: 0x11, ack: 101}}, xdpPas},
+			{"bare ACK after a second SYN-ACK", []segment{{flags: 0x12, ack: 202}, {flags: 0x10, ack: 202}}, xdpDrp},
+			{"data after a bare ACK", []segment{bare, {flags: 0x18, ack: 101, data: 1}}, xdpPas},
+		} {
+			t.Run(fam.name+", "+tc.name, func(t *testing.T) {
+				xdp, tcc := packetPair(t)
+				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableSynflood: 1, EnableConntrack: 1})
+				in := func(flags byte) uint32 { return runPacket(t, xdp, fam.pkt(fam.remote, fam.local, 40000, 443, flags)) }
+				out := func(s segment) {
+					t.Helper()
+					p := fam.pkt(fam.local, fam.remote, 443, 40000, s.flags)
+					binary.BigEndian.PutUint32(p[len(p)-12:], s.ack)
+					p = withData(p, s.data)
+					if s.long && p[14]>>4 == 4 {
+						binary.BigEndian.PutUint16(p[16:18], 0)
+					}
+					p = append(p, make([]byte, max(0, 60-len(p)))...)
+					if got := runTC(t, tcc, p); got != tcOK {
+						t.Fatalf("host segment %+v: verdict %d", s, got)
+					}
+				}
+				in(0x02)
+				out(segment{flags: 0x12, ack: 101})
+				in(0x10)
+				for _, s := range tc.host {
+					out(s)
+				}
+				setSynPressure(t, xdp)
+				if got := in(0x02); got != tc.want {
+					t.Errorf("SYN under pressure: verdict %d, want %d", got, tc.want)
+				}
+			})
 		}
 	}
 }

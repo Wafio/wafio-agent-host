@@ -821,9 +821,9 @@ syn_pressure_active(struct rate_config *rcfg, __u64 now_ns) {
  * established (tcp_state 1) or closing (2: the host sent its FIN), TC verified
  * it (CONN_VERIFIED: the host answered the SYN with a SYN-ACK, or the kernel
  * holds the connection and a listener owns the port) and the host has since
- * sent a segment without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot
- * complete the handshake blind: the host resets the bad ACK and TC closes the
- * entry. Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom). */
+ * sent a segment that only an accepted connection sends (CONN_HOST_ACKED): the
+ * client finished the handshake. Out of line, key in wafio_xdp_ct_buf
+ * (TestXDPStackHeadroom). */
 static __noinline int
 tcp_flow_accepted(struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport) {
     __u32 zero = 0;
@@ -1212,7 +1212,9 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
     b->ck.dport = dport;
     b->ck.proto = proto;
 
-    struct conn_val *cv = bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    int in = conntrack_in(proto);
+    struct conn_val *cv = in ? conntrack_in_lookup(&b->ck)
+                             : bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
     if (cv) {
         /* Only TC writes the entry of a flow this host opened. An inbound
          * frame matches it when it carries the host's address as source. */
@@ -1252,16 +1254,17 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
             return 0;
         /* A TCP segment that opens no connection allocates only when the
          * kernel holds the connection: this LRU table is for real flows. Under
-         * SYN pressure nothing else allocates. Exempt: replies, and an
-         * allowlisted (trusted) source: TC exempts a connection's replies, its
-         * SYN-ACK included, only with the entry. */
+         * SYN pressure nothing else allocates in it. An inbound entry of the
+         * other table stays: without it TC would track the answer in this one.
+         * Exempt: replies, and an allowlisted (trusted) source: TC exempts a
+         * connection's replies, its SYN-ACK included, only with the entry. */
         if (!trusted && !mark) {
             if (proto == IPPROTO_TCP && (tcp_flags & 0x12) != 0x02) {
                 int state = xdp_socket_state(ctx, b, src, dst, sport, dport);
                 if (state < 0 || state == BPF_TCP_LISTEN || state == BPF_TCP_TIME_WAIT ||
                     state == BPF_TCP_CLOSE)
                     return 0;
-            } else if (syn_pressure_active(get_rate_config(), now_ns)) {
+            } else if (!in && syn_pressure_active(get_rate_config(), now_ns)) {
                 return 0;
             }
         }
@@ -1274,7 +1277,9 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
         /* A whole-value write: it replaces an entry TC adopted (already
          * CONN_VERIFIED) between the lookup above and here: the same lost
          * mark as the read-modify-write above. */
-        if (bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY) == 0) {
+        long err = in ? bpf_map_update_elem(&wafio_conntrack_in, &b->ck, &b->cv, BPF_ANY)
+                      : bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+        if (err == 0) {
             /* conntrack_entries counts entries created (both families, XDP
              * and TC), not packets. */
             struct metrics_val *cm = get_metrics();
@@ -1313,7 +1318,10 @@ note_l4_cut(struct ip_key *src, struct ip_key *dst, __u32 proto) {
     b->cv.first_seen_ns = bpf_ktime_get_ns();
     b->cv.last_seen_ns = b->cv.first_seen_ns;
     b->cv.packets = 1;
-    bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
+    if (conntrack_in_shared)
+        bpf_map_update_elem(&wafio_conntrack_in, &b->ck, &b->cv, BPF_ANY);
+    else
+        bpf_map_update_elem(&wafio_conntrack, &b->ck, &b->cv, BPF_ANY);
     return 0;
 }
 

@@ -72,6 +72,9 @@ static long bpf_sk_release(void *sk) { return 0; }
 struct metrics_val { __u64 conntrack_entries; };
 static struct metrics_val tc_metrics;
 static struct metrics_val *tc_get_metrics(void) { return &tc_metrics; }
+/* The table of the entries without a handshake holds no TCP. */
+static int conntrack_in(__u8 proto) { return proto != IPPROTO_TCP; }
+static struct conn_val *conntrack_in_lookup(struct conn_key *k) { return NULL; }
 ` + bpfSourceHelper(t, "wafio_common.h", "ct_fresh") + "\n" +
 		bpfSourceHelper(t, "wafio_tc.c", "tc_inbound_state") + "\n" +
 		bpfSourceHelper(t, "wafio_tc.c", "tc_adopt_lookup") + "\n" +
