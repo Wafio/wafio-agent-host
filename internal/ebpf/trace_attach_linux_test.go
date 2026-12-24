@@ -103,6 +103,50 @@ func TestDemandProbeNeededAgainStays(t *testing.T) {
 	}
 }
 
+// slowLink is one that the kernel takes a while to detach.
+type slowLink struct {
+	link.Link
+	closing, detached chan struct{}
+}
+
+func (l *slowLink) Close() error {
+	close(l.closing)
+	<-l.detached
+	return nil
+}
+
+// A policy that needs a probe while the kernel takes it off does not wait for that: the
+// probe is attached again when it is off.
+func TestDemandProbeNeededWhileItIsTakenOff(t *testing.T) {
+	l := &slowLink{closing: make(chan struct{}), detached: make(chan struct{})}
+	d := &demandProbe{link: l, progs: map[string]*cebpf.Program{}, missing: "attached again"} // it has no program
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		d.release()
+	}()
+	<-l.closing
+	answered := make(chan error)
+	go func() { answered <- d.need(true) }()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Errorf("attached while the kernel takes it off: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the policy waits for the detach")
+	}
+	var st TraceStatus
+	if d.report(&st); st.Probes != 1 || st.ExpectedProbes != 1 {
+		t.Errorf("until it is off: %d of %d probes", st.Probes, st.ExpectedProbes)
+	}
+	close(l.detached)
+	<-released
+	if d.err == nil || d.err.Error() != "attached again" {
+		t.Errorf("after the detach: %v, want another attach", d.err)
+	}
+}
+
 // checkProbesOnDemand waits until these probes on demand are attached and no other. It
 // leaves out one that this kernel, once it is attached, keeps.
 func checkProbesOnDemand(t *testing.T, tm *TraceManager, when string, want []string) {

@@ -109,6 +109,7 @@ type demandProbe struct {
 	openCtl *ebpf.Map
 	missing string // why progs has no program for the probe, when it has none
 	needed  bool
+	leaving bool // release takes it off and attaches it again if it is needed then
 	link    link.Link
 	err     error // why it is not attached although it is needed
 }
@@ -138,44 +139,63 @@ func (tm *TraceManager) readyDemandProbe(probe traceProbe, coll *ebpf.Collection
 }
 
 // need attaches the probe, before it returns, or has it taken off soon after: that can take
-// the kernel tenths of a second, and the caller holds the lock that the kills wait for.
+// the kernel tenths of a second, and the caller holds the lock that the kills wait for. When
+// the probe is on its way off, release attaches it again after that.
 func (d *demandProbe) need(needed bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.needed = needed
+	if needed {
+		d.attachLocked()
+		return d.err
+	}
+	d.err = nil
+	if d.link != nil {
+		go d.release()
+	}
+	return nil
+}
+
+func (d *demandProbe) attachLocked() {
 	switch {
-	case !needed:
-		d.err = nil
-		if d.link != nil {
-			go d.release()
-		}
-	case d.link == nil && d.progs != nil && d.progs[d.probe.funcName] == nil:
+	case d.link != nil || d.leaving || d.progs == nil:
+	case d.progs[d.probe.funcName] == nil:
 		d.err = errors.New(d.missing)
-	case d.link == nil && d.progs != nil:
+	default:
 		d.link, d.err = attachProbe(d.probe, d.progs)
 		if d.probe.mayBeAbsent && errors.Is(d.err, os.ErrNotExist) {
 			d.err = nil // this kernel was built without the function
 		}
 		if d.link != nil {
 			if err := d.turn(traceOpenFile); err != nil {
-				d.detachLocked()
-				d.err = err
+				go func(l link.Link) { _ = l.Close() }(d.link) // the caller does not wait for that either
+				d.link, d.err = nil, err
 			}
 		}
 	}
-	return d.err
 }
 
 // release takes the probe off unless it is needed again, or could not come back: then it
-// stays until stop.
+// stays until stop. The kernel detaches it with the lock free, and an fexit program can be
+// attached again only after that.
 func (d *demandProbe) release() {
 	if d.probe.group == "fexit" && !exitProbesComeBack() {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.needed {
-		d.detachLocked()
+	if d.needed || d.link == nil {
+		return
+	}
+	l := d.link
+	_ = d.turn(0) // as detachLocked
+	d.link, d.leaving = nil, true
+	d.mu.Unlock()
+	_ = l.Close()
+	d.mu.Lock()
+	d.leaving = false
+	if d.needed {
+		d.attachLocked()
 	}
 }
 
@@ -234,12 +254,12 @@ func (d *demandProbe) detachLocked() {
 	d.link, d.err = nil, nil
 }
 
-// report adds the probe to a status when a policy needs it.
+// report adds the probe to a status when a policy needs it, or when it is attached still.
 func (d *demandProbe) report(s *TraceStatus) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
-	case d.link != nil:
+	case d.link != nil || d.leaving:
 		s.ExpectedProbes++
 		s.Probes++
 		s.ProbeNames = append(s.ProbeNames, d.probe.label())
