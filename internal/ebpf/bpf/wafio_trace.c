@@ -590,6 +590,24 @@ struct {
     __uint(max_entries, 1024);
 } trace_send_rates SEC(".maps");
 
+/* The connect, the accept4 or the sendto with an address that a thread is in, from its
+ * entry probe to the function of the protocol, which leaves out the call that has an event
+ * already. The saved registers do not tell: a filter of the program can answer a call with
+ * the error that they hold while one runs, and io_uring reaches the same functions then.
+ * Threads whose IDs share a slot at that moment cost one more event. */
+struct trace_called {
+    __u64 thread;
+    __u64 nr;
+    __u64 to[3];
+};
+#define TRACE_CALLED_SLOTS 4096
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key,   __u32);
+    __type(value, struct trace_called);
+    __uint(max_entries, TRACE_CALLED_SLOTS);
+} trace_called SEC(".maps");
+
 /* tgid -> start time and exec count of a process already reported for a 32-bit or x32 call. */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -1664,8 +1682,8 @@ static __always_inline int trace_running_call(struct trace_running *c)
     c->nr = BPF_CORE_READ(regs, ax) == (unsigned long)-TRACE_ENOSYS ? BPF_CORE_READ(regs, orig_ax)
                                                                     : TRACE_NO_CALL;
     c->fd = TRACE_NO_FD;
-    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
-        c->nr == TRACE_NR_SENDMMSG)
+    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_ACCEPT4 || c->nr == TRACE_NR_SENDTO ||
+        c->nr == TRACE_NR_SENDMSG || c->nr == TRACE_NR_SENDMMSG)
         c->fd = (__u32)BPF_CORE_READ(regs, di);
     return 1;
 }
@@ -3106,7 +3124,7 @@ static __always_inline void trace_set_addr(struct wafio_event *evt, const struct
 
 /* The socket address at sa, into the event. An address that cannot be read marks
  * it TRACE_EVT_ARGS_UNREADABLE and leaves the family 0. */
-static __always_inline void trace_read_addr(struct wafio_event *evt, const void *sa)
+static __always_inline struct trace_sockaddr_in6 trace_read_addr(struct wafio_event *evt, const void *sa)
 {
     struct trace_sockaddr_in6 a = {};
     long bad = bpf_probe_read_user(&a.sin6_family, sizeof(a.sin6_family), sa);
@@ -3118,6 +3136,62 @@ static __always_inline void trace_read_addr(struct wafio_event *evt, const void 
         evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
     else
         trace_set_addr(evt, &a);
+    return a;
+}
+
+/* An address as struct trace_called has it. The kernel sends to an IPv4 address on an IPv6
+ * socket (::ffff:0:0/96) as to the IPv4 one. */
+static __always_inline void trace_addr_words(__u64 *to, const struct trace_sockaddr_in6 *a)
+{
+    const __u32 *w = (const __u32 *)a; /* family and port, IPv4 address, IPv6 address */
+    to[0] = w[0];
+    to[1] = w[1];
+    to[2] = 0;
+    if (a->sin6_family != 10)
+        return;
+    if (!w[2] && !w[3] && w[4] == 0xffff0000) {
+        to[0] = (w[0] & 0xffff0000) | 2;
+        to[1] = w[5];
+    } else {
+        to[1] = w[2] | (__u64)w[3] << 32;
+        to[2] = w[4] | (__u64)w[5] << 32;
+    }
+}
+
+static __always_inline struct trace_called *trace_called_slot(__u64 thread)
+{
+    __u32 slot = (__u32)thread & (TRACE_CALLED_SLOTS - 1);
+    return bpf_map_lookup_elem(&trace_called, &slot);
+}
+
+/* This thread enters a call that has an event. */
+static __always_inline void trace_call_enters(__u64 nr, const struct trace_sockaddr_in6 *a)
+{
+    __u64 thread = bpf_get_current_pid_tgid();
+    struct trace_called *c = trace_called_slot(thread);
+    if (!c)
+        return;
+    c->nr = nr;
+    if (a)
+        trace_addr_words(c->to, a);
+    c->thread = thread;
+}
+
+/* Whether this thread is in such a call, with that address when one is given: once for
+ * each call. */
+static __always_inline int trace_call_arrives(__u64 nr, const struct trace_sockaddr_in6 *a)
+{
+    __u64 thread = bpf_get_current_pid_tgid(), to[3];
+    struct trace_called *c = trace_called_slot(thread);
+    if (!c || c->thread != thread || c->nr != nr)
+        return 0;
+    if (a) {
+        trace_addr_words(to, a);
+        if (c->to[0] != to[0] || c->to[1] != to[1] || c->to[2] != to[2])
+            return 0;
+    }
+    c->thread = 0;
+    return 1;
 }
 
 /* ── connect(): outbound connection ──────────────────────────────────────── */
@@ -3150,6 +3224,7 @@ int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
 
     evt->detail = (__u32)ctx->args[0]; /* fd */
     trace_read_addr(evt, sa_ptr);
+    trace_call_enters(TRACE_NR_CONNECT, 0); /* until trace_sys_exit_connect */
     return trace_connect_submit(evt);
 }
 
@@ -3176,6 +3251,7 @@ SEC("tracepoint/syscalls/sys_enter_accept4")
 int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
 {
     /* args[0]=fd, args[1]=addr, args[2]=addrlen, args[3]=flags */
+    trace_call_enters(TRACE_NR_ACCEPT4, 0);
     return trace_accept(ctx->args[0], ctx->args[3], 0);
 }
 
@@ -3279,7 +3355,8 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
 
     evt->detail = (__u32)ctx->args[0]; /* fd */
     evt->flags  = (__u32)ctx->args[2]; /* datagram length (capped) */
-    trace_read_addr(evt, sa_ptr);
+    struct trace_sockaddr_in6 to = trace_read_addr(evt, sa_ptr);
+    trace_call_enters(TRACE_NR_SENDTO, &to);
 
     bump_stat(TRACE_EVENT_SENDTO);
     enforce_check(evt);
@@ -3311,11 +3388,26 @@ static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const vo
     return a->sin6_family == 10 && (w[0] || w[1] || w[2] != 0xffff0000 /* ::ffff:0:0/96 */);
 }
 
+/* The descriptor that the running call names, if that is the socket sk: io_uring has its
+ * socket from elsewhere. The TCP sockets of an MPTCP one are not known by a descriptor. */
+static __always_inline __u32 trace_call_fd(const struct trace_running *c, const struct sock *sk)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct fdtable *table = BPF_CORE_READ(task, files, fdt);
+    struct file *file = 0;
+    if (c->fd == TRACE_NO_FD || c->fd >= BPF_CORE_READ(table, max_fds))
+        return TRACE_NO_FD;
+    bpf_probe_read_kernel(&file, sizeof(file), BPF_CORE_READ(table, fd) + c->fd);
+    struct socket *socket = BPF_CORE_READ(file, private_data);
+    const struct sock *own = BPF_CORE_READ(socket, sk);
+    return own == sk || BPF_CORE_READ(own, sk_protocol) == IPPROTO_MPTCP ? c->fd : TRACE_NO_FD;
+}
+
 /* <protocol>_sendmsg(sk, msg, len). A send on a connected socket names no address
  * and stops at one read. A DNS or QUIC server names one in every reply:
  * TRACE_SENDMSG_PER_SEC of a process are recorded. */
 static __always_inline int
-trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family, __u32 scratch)
+trace_proto_send(const struct sock *sk, const struct msghdr *msg, __u32 len, __u16 family, __u32 scratch)
 {
     const void *sa = BPF_CORE_READ(msg, msg_name);
     if (!sa)
@@ -3323,7 +3415,8 @@ trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family, __u32 scratc
     struct trace_sockaddr_in6 to;
     struct trace_running call;
     if (!trace_own_addr(&to, sa, family) || !trace_running_call(&call) ||
-        call.nr == TRACE_NR_SENDTO /* trace_sys_enter_sendto has it */)
+        (call.nr == TRACE_NR_SENDTO && (trace_call_arrives(TRACE_NR_SENDTO, &to) ||
+                                        !should_trace(TRACE_EVENT_SENDTO, SEV_INFO))))
         return 0;
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;
     if (trace_rate_over(&trace_send_rates, &tgid, TRACE_SENDMSG_PER_SEC) ||
@@ -3334,7 +3427,7 @@ trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family, __u32 scratc
     if (!evt) return 0;
     init_event(evt, TRACE_EVENT_SENDTO, SEV_INFO);
 
-    evt->detail = call.fd;
+    evt->detail = trace_call_fd(&call, sk);
     evt->flags  = len;
     trace_mark_call(evt, TRACE_CALL_SENDMSG);
     trace_set_addr(evt, &to);
@@ -3348,7 +3441,7 @@ trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family, __u32 scratc
 SEC("kprobe/udp_sendmsg")
 int trace_ipv4_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
 }
 
 /* raw_sendmsg on a kernel that refuses the kprobe because a module has a function of
@@ -3356,13 +3449,13 @@ int trace_ipv4_sendmsg(struct pt_regs *ctx)
 SEC("fentry/raw_sendmsg")
 int trace_raw_sendmsg(__u64 *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx[1], (__u32)ctx[2], 2, 1);
+    return trace_proto_send((const struct sock *)ctx[0], (const struct msghdr *)ctx[1], (__u32)ctx[2], 2, 1);
 }
 
 SEC("kprobe/udpv6_sendmsg")
 int trace_ipv6_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 10, 0);
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 10, 0);
 }
 
 /* tcp_v4_connect and tcp_v6_connect(sk, address, length): a send with MSG_FASTOPEN,
@@ -3374,15 +3467,15 @@ static __always_inline int trace_tcp_connect(struct pt_regs *ctx, __u16 family)
     int fastopen = BPF_CORE_READ(tp, fastopen_req) != 0;
     struct trace_sockaddr_in6 to;
     struct trace_running call;
-    if (!trace_running_call(&call) || (call.nr == TRACE_NR_CONNECT && !fastopen) ||
-        !trace_own_addr(&to, (const void *)ctx->si, family) ||
+    if (!trace_running_call(&call) || !trace_own_addr(&to, (const void *)ctx->si, family) ||
+        trace_call_arrives(TRACE_NR_CONNECT, 0) ||
         !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
     if (!evt) return 0;
 
-    evt->detail = call.fd;
+    evt->detail = trace_call_fd(&call, (const struct sock *)ctx->di);
     trace_mark_call(evt, fastopen ? TRACE_CALL_FASTOPEN : TRACE_CALL_CONNECTED);
     trace_set_addr(evt, &to);
     return trace_connect_submit(evt);
@@ -3405,9 +3498,12 @@ SEC("kprobe/inet_csk_accept")
 int trace_inet_accept(struct pt_regs *ctx)
 {
     struct trace_running call;
-    if (!trace_running_call(&call) || call.nr == TRACE_NR_ACCEPT4)
+    if (!trace_running_call(&call))
         return 0;
-    return trace_accept(call.fd, 0, TRACE_CALL_ACCEPT);
+    __u32 fd = trace_call_fd(&call, (const struct sock *)ctx->di);
+    if (call.nr == TRACE_NR_ACCEPT4 && fd != TRACE_NO_FD && trace_call_arrives(TRACE_NR_ACCEPT4, 0))
+        return 0;
+    return trace_accept(fd, 0, TRACE_CALL_ACCEPT);
 }
 #endif
 
@@ -3486,6 +3582,7 @@ int trace_sys_exit_execve(struct syscall_exit_ctx *ctx)
 SEC("tracepoint/syscalls/sys_exit_connect")
 int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
 {
+    trace_call_arrives(TRACE_NR_CONNECT, 0); /* one of another protocol, or refused early */
     if (!should_trace(TRACE_EVENT_CONNECT_EXIT, SEV_INFO))
         return 0;
 

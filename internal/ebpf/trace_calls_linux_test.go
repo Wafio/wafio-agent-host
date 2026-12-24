@@ -230,9 +230,14 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "sendmsg on a raw socket", do: func() { _ = unix.Sendmsg(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendto", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto},
 		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto over IPv6 is not a sendmsg too", do: func() { _ = unix.Sendto(udp6, []byte{1}, 0, to6) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto to an IPv4 address on an IPv6 socket is not a sendmsg too", do: func() { _ = unix.Sendto(udp6, []byte{1}, 0, mapped) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto on a raw socket is not a sendmsg too", do: func() { _ = unix.Sendto(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, 0, to) }, typ: TraceSendto, call: 17, none: true},
 		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
 		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
 		{name: "connect is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect over IPv6 is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), to6) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect of an IPv6 socket to an IPv4 address is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), mapped) }, typ: TraceConnect, call: 24, none: true},
 		{name: "connect through io_uring", do: func() {
 			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
@@ -811,6 +816,105 @@ func TestKernelAttachFunction(t *testing.T) {
 	}
 	if err := l.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+// A call that a seccomp filter answers with the error of an unknown one did not run. What
+// io_uring does in the thread at that moment leaves an event of its own, which does not
+// name the descriptor of that call.
+func TestKernelAnsweredCalls(t *testing.T) {
+	coll, events := attachedTrace(t)
+	// Each answered connect leaves a result: more than the ring holds.
+	if err := coll.Maps["trace_config_map"].Put(uint32(0), [8]uint32{1, ^uint32(1 << (TraceConnExit - 1))}); err != nil {
+		t.Fatal(err)
+	}
+	socket := func(family, kind int) int {
+		fd, err := unix.Socket(family, kind|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fd
+	}
+	listen := func(fd int, at unix.Sockaddr) {
+		if err := errors.Join(unix.Bind(fd, at), unix.Listen(fd, 128)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, local, udp := socket(unix.AF_INET, unix.SOCK_STREAM), socket(unix.AF_UNIX, unix.SOCK_STREAM), socket(unix.AF_INET, unix.SOCK_DGRAM)
+	listen(listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	listen(local, &unix.SockaddrUnix{Name: "@" + t.TempDir()})
+	bound, err := unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := bound.(*unix.SockaddrInet4)
+	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
+	iov := unix.Iovec{Base: &payload[0], Len: 1}
+	message := unix.Msghdr{Iov: &iov, Iovlen: 1, Name: (*byte)(unsafe.Pointer(&sa)), Namelen: unix.SizeofSockaddrInet4}
+	connect := func() uringRequest {
+		return uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4}
+	}
+	accept := func() uringRequest {
+		_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) // a connection to accept
+		return uringRequest{op: uringAccept, fd: listener}
+	}
+	send := func() uringRequest {
+		return uringRequest{op: uringSendmsg, fd: udp, addr: unsafe.Pointer(&message), size: 1}
+	}
+	const rounds = 10
+	for _, tc := range []struct {
+		name      string
+		call      uint32
+		before    func() // in the same thread, before the filter
+		request   func() uringRequest
+		typ, mark uint32
+	}{
+		{"connect", unix.SYS_CONNECT, func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to); _ = unix.Connect(local, to) }, connect, TraceConnect, 24},
+		{"accept", unix.SYS_ACCEPT, func() {}, accept, TraceAccept, 18},
+		{"accept4", unix.SYS_ACCEPT4, func() { _, _, _ = unix.Accept4(listener, 0); _, _, _ = unix.Accept4(local, 0) }, accept, TraceAccept, 18},
+		{"sendto", unix.SYS_SENDTO, func() {
+			_ = unix.Sendto(udp, payload[:], 0, to)
+			_ = unix.Sendto(-1, payload[:], 0, &unix.SockaddrInet4{Port: to.Port, Addr: [4]byte{127, 0, 0, 2}})
+		}, send, TraceSendto, 17},
+		{"sendmsg", unix.SYS_SENDMSG, func() {}, send, TraceSendto, 17},
+		{"sendmmsg", unix.SYS_SENDMMSG, func() {}, send, TraceSendto, 17},
+	} {
+		time.Sleep(time.Second) // a process has 32 sends recorded in one
+		drainEvents(events)
+		done := make(chan error)
+		go func() {
+			runtime.LockOSThread() // for good: the thread ends with its filter
+			tc.before()
+			err := answerCall(tc.call, unix.SECCOMP_RET_ERRNO|uint32(unix.ENOSYS))
+			for i := 0; i < rounds && err == nil; i++ {
+				timeout := unix.Timespec{Nsec: 1e6}
+				var wait func() error
+				_, wait, err = uringSubmit(uringRequest{op: uringTimeout, flags: uringHardLink, fd: -1, addr: unsafe.Pointer(&timeout), size: 1}, tc.request())
+				if err != nil {
+					break
+				}
+				for end := time.Now().Add(3 * time.Millisecond); time.Now().Before(end); {
+					_, _, _ = unix.RawSyscall6(uintptr(tc.call), uintptr(local), 0, 0, 0, 0, 0)
+				}
+				_ = wait()
+			}
+			done <- err
+		}()
+		if err := <-done; err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		seen, named := 0, 0
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == tc.typ && e.call() == tc.mark {
+				seen++
+				if e.Detail != ^uint32(0) {
+					named++
+				}
+			}
+		}
+		if seen != rounds || named != 0 {
+			t.Errorf("%s: %d events of %d requests, %d with a descriptor", tc.name, seen, rounds, named)
+		}
 	}
 }
 

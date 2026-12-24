@@ -10,6 +10,8 @@ func TestTraceRunningCall(t *testing.T) {
 int main(void) {
   static const struct { const char *name; unsigned long cs, nr; long ax; int runs; __u64 call; __u32 fd; } cases[] = {
     { "64-bit sendmsg", 0x33, TRACE_NR_SENDMSG, -38, 1, TRACE_NR_SENDMSG, 5 },
+    { "64-bit accept4", 0x33, TRACE_NR_ACCEPT4, -38, 1, TRACE_NR_ACCEPT4, 5 },
+    { "64-bit connect", 0x33, TRACE_NR_CONNECT, -38, 1, TRACE_NR_CONNECT, TRACE_NO_FD },
     { "32-bit program", 0x23, 102, -38, 1, 102, TRACE_NO_FD },
     { "sendmsg that has its result", 0x33, TRACE_NR_SENDMSG, 1, 1, TRACE_NO_CALL, TRACE_NO_FD },
     { "sendmsg that failed", 0x33, TRACE_NR_SENDMSG, -11, 1, TRACE_NO_CALL, TRACE_NO_FD },
