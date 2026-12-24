@@ -9,6 +9,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // GetPortPolicyConfig reads the port policy global config from BPF map.
@@ -46,7 +47,36 @@ func portPolicyConfigToAPI(val PortPolicyConfig) PortPolicyConfigAPI {
 	if val.DefaultEgress == 1 {
 		api.DefaultEgress = "deny"
 	}
+	api.OtherProtocolsIngress = otherProtocolsName(val.Pad)
+	api.OtherProtocolsEgress = otherProtocolsName(val.Pad >> 8)
+	if val.Pad>>16&0xff == cpEgressAgents {
+		api.ControlPlaneEgress = hostpolicy.ControlPlaneEgressAgentsOnly
+	}
 	return api
+}
+
+// otherProtocolsMode is OTHER_PROTO_* of a mode for protocols without ports, allow
+// for one that is absent.
+func otherProtocolsMode(s string) uint32 {
+	switch s {
+	case hostpolicy.OtherProtocolsEssential:
+		return 1
+	case hostpolicy.OtherProtocolsDeny:
+		return 2
+	}
+	return 0
+}
+
+// otherProtocolsName spells the mode in the low byte of v, "" for allow, which is how
+// a configuration without the field reads.
+func otherProtocolsName(v uint32) string {
+	switch v & 0xff {
+	case 1:
+		return hostpolicy.OtherProtocolsEssential
+	case 2:
+		return hostpolicy.OtherProtocolsDeny
+	}
+	return ""
 }
 
 // portActionName spells a port policy action: 0 allow, 2 log, anything else
@@ -82,11 +112,22 @@ func (m *Manager) UpdatePortPolicyConfig(api PortPolicyConfigAPI) error {
 	if api.DefaultEgress == "deny" {
 		val.DefaultEgress = 1
 	}
+	val.Pad = otherProtocolsMode(api.OtherProtocolsIngress) | otherProtocolsMode(api.OtherProtocolsEgress)<<8
+	if val.Pad != 0 && !m.otherProtocolsSupportedLocked() {
+		m.log.Printf("WARN: the loaded eBPF objects do not apply the mode for protocols without ports: a default deny passes them all (update the objects with the agent)")
+	}
+	if api.ControlPlaneEgress == hostpolicy.ControlPlaneEgressAgentsOnly {
+		val.Pad |= cpEgressAgents << 16
+		if m.agentUIDsMap == nil {
+			m.log.Printf("WARN: the loaded eBPF objects let every process reach the control plane, the policy only the agents (update the objects with the agent)")
+		}
+	}
 	var key uint32
 	return m.portPolicyCfgMap.Update(key, &val, ebpf.UpdateAny)
 }
 
-// protoStringToNum converts "tcp"/"udp"/"any" → protocol number.
+// protoStringToNum converts "tcp"/"udp"/"any", or the protocol of a rule with
+// port 0, to its number.
 func protoStringToNum(s string) uint8 {
 	switch s {
 	case "tcp":
@@ -94,19 +135,22 @@ func protoStringToNum(s string) uint8 {
 	case "udp":
 		return 17
 	default:
-		return 0
+		n, _ := hostpolicy.RuleProtocolNumber(s)
+		return n
 	}
 }
 
-// protoNumToString converts protocol number → "tcp"/"udp"/"any".
+// protoNumToString is the reverse of protoStringToNum.
 func protoNumToString(p uint8) string {
 	switch p {
 	case 6:
 		return "tcp"
 	case 17:
 		return "udp"
-	default:
+	case 0:
 		return "any"
+	default:
+		return hostpolicy.RuleProtocolName(p)
 	}
 }
 
@@ -151,6 +195,7 @@ func (m *Manager) AddPortPolicy(api PortPolicyAPI) error {
 		Proto:     protoStringToNum(api.Proto),
 		Direction: directionStringToNum(api.Direction),
 	}
+	api.TTLMs = min(api.TTLMs, maxTTLMs)
 	// Expiry exactly as the lockout guard reads it (PortPolicyDeadline):
 	// expires_at is honoured, not only ttl_ms, and a rule
 	// already past it empties its slot instead of being written permanent.

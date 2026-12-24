@@ -272,8 +272,7 @@ func TestVMScenarioIngressDenyRestart(t *testing.T) {
 	pg.expectAlive(t, "state B")
 	env.sshAlive(t, "state B")
 
-	// Agent restart: Stop removes the pins, so conntrack starts empty; only
-	// the VM's mid-flow ACKs re-track the established flows.
+	// Agent restart: the sessions opened before it go on.
 	if err := fw.stop(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -814,7 +813,7 @@ func startLabFirewall(t *testing.T, n *labNet, sizes ebpf.MapSizes, tag string) 
 	if dir == "" {
 		t.Fatal("WAFIO_TEST_BPF_DIR required")
 	}
-	pin := fmt.Sprintf("/sys/fs/bpf/wafio-vmtest-%d-%s", os.Getpid(), tag)
+	pin := labPin(tag)
 	ctx, cancel := context.WithCancel(context.Background())
 	m := ebpf.NewManager(ebpf.ManagerConfig{
 		Interface:     n.hostIf,
@@ -822,7 +821,7 @@ func startLabFirewall(t *testing.T, n *labNet, sizes ebpf.MapSizes, tag string) 
 		TCObjectPath:  filepath.Join(dir, "wafio_tc.o"),
 		PinPath:       pin,
 		XDPMode:       ebpf.XDPModeSKB,
-		MetricsPollMs: 250,
+		MetricsPollMs: n.pollMs,
 		MapSizes:      sizes,
 	}, nil)
 	if err := m.Start(ctx); err != nil {
@@ -838,6 +837,11 @@ func startLabFirewall(t *testing.T, n *labNet, sizes ebpf.MapSizes, tag string) 
 		t.Fatalf("firewall attached incompletely: %+v", st)
 	}
 	return m
+}
+
+// labPin is the pin path of startLabFirewall for this tag.
+func labPin(tag string) string {
+	return fmt.Sprintf("/sys/fs/bpf/wafio-vmtest-%d-%s", os.Getpid(), tag)
 }
 
 func labCPUs(t *testing.T) int {
@@ -999,13 +1003,59 @@ func TestVMScenarioKilledAgentRestartAttachesTC(t *testing.T) {
 		t.Skip("TCX attaches TC on this kernel; the filters of a killed agent go with its links")
 	}
 	n := newLabNet(t)
-	cpus := labCPUs(t)
+	kill := startAgentChild(t, n, labPin("child"))
+	link, err := netlink.LinkByName(n.hostIf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wafioFilters := func(parent uint32) []*netlink.BpfFilter {
+		t.Helper()
+		filters, err := netlink.FilterList(link, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []*netlink.BpfFilter
+		for _, f := range filters {
+			if bf, ok := f.(*netlink.BpfFilter); ok && strings.HasPrefix(bf.Name, "wafio_") {
+				out = append(out, bf)
+			}
+		}
+		return out
+	}
+	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+		if got := wafioFilters(parent); len(got) != 1 {
+			t.Fatalf("the running agent has %d wafio filters on parent %#x, want 1", len(got), parent)
+		}
+	}
 
-	pin := fmt.Sprintf("/sys/fs/bpf/wafio-vmchild-%d", os.Getpid())
+	// The agent dies without detaching.
+	kill()
+	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+		if got := wafioFilters(parent); len(got) != 1 {
+			t.Fatalf("after the kill: %d wafio filters on parent %#x; the kernel is expected to keep the one of the dead agent", len(got), parent)
+		}
+	}
+
+	// The next start attaches TC again, and the stale filters are gone.
+	m := startLabFirewall(t, n, ebpf.ComputeMapSizes(0.001, labCPUs(t)), "restart")
+	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+		if got := wafioFilters(parent); len(got) != 1 {
+			t.Errorf("after the restart: %d wafio filters on parent %#x, want 1", len(got), parent)
+		}
+	}
+	if st := m.Status(); !st.TCIngress || !st.TCEgress {
+		t.Errorf("TC not attached after the restart: %+v", st)
+	}
+}
+
+// startAgentChild runs an agent on n in a process of its own and returns what
+// kills it without a chance to detach.
+func startAgentChild(t *testing.T, n *labNet, pin string) (kill func()) {
+	t.Helper()
 	t.Cleanup(func() { _ = os.RemoveAll(pin) })
 	child := exec.Command(os.Args[0], "-test.run=^TestVMAgentChild$", "-test.timeout=1h")
 	child.Env = append(os.Environ(), "WAFIO_VM_AGENT_CHILD=1", "WAFIO_VM_AGENT_IF="+n.hostIf, "WAFIO_VM_AGENT_PIN="+pin,
-		fmt.Sprintf("WAFIO_VM_AGENT_CPUS=%d", cpus))
+		fmt.Sprintf("WAFIO_VM_AGENT_CPUS=%d", labCPUs(t)))
 	out, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1034,55 +1084,17 @@ func TestVMScenarioKilledAgentRestartAttachesTC(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the agent child did not attach in 30 s")
 	}
-	link, err := netlink.LinkByName(n.hostIf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wafioFilters := func(parent uint32) []*netlink.BpfFilter {
+	return func() {
 		t.Helper()
-		filters, err := netlink.FilterList(link, parent)
-		if err != nil {
+		if err := child.Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		var out []*netlink.BpfFilter
-		for _, f := range filters {
-			if bf, ok := f.(*netlink.BpfFilter); ok && strings.HasPrefix(bf.Name, "wafio_") {
-				out = append(out, bf)
-			}
-		}
-		return out
-	}
-	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
-		if got := wafioFilters(parent); len(got) != 1 {
-			t.Fatalf("the running agent has %d wafio filters on parent %#x, want 1", len(got), parent)
-		}
-	}
-
-	// The agent dies without detaching.
-	if err := child.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = child.Wait()
-	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
-		if got := wafioFilters(parent); len(got) != 1 {
-			t.Fatalf("after the kill: %d wafio filters on parent %#x; the kernel is expected to keep the one of the dead agent", len(got), parent)
-		}
-	}
-
-	// The next start attaches TC again, and the stale filters are gone.
-	m := startLabFirewall(t, n, ebpf.ComputeMapSizes(0.001, cpus), "restart")
-	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
-		if got := wafioFilters(parent); len(got) != 1 {
-			t.Errorf("after the restart: %d wafio filters on parent %#x, want 1", len(got), parent)
-		}
-	}
-	if st := m.Status(); !st.TCIngress || !st.TCEgress {
-		t.Errorf("TC not attached after the restart: %+v", st)
+		_ = child.Wait()
 	}
 }
 
-// TestVMAgentChild is the agent of TestVMScenarioKilledAgentRestartAttachesTC:
-// the test binary run again, attached until it is killed.
+// TestVMAgentChild is the agent of startAgentChild: the test binary run again,
+// attached and with conntrack on until it is killed.
 func TestVMAgentChild(t *testing.T) {
 	if os.Getenv("WAFIO_VM_AGENT_CHILD") != "1" {
 		t.Skip("run by the kill scenario")
@@ -1100,6 +1112,10 @@ func TestVMAgentChild(t *testing.T) {
 	if err := m.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.UpdateGlobalConfig(ebpf.GlobalConfigAPI{Enabled: true, EnableConntrack: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.TakeOverForwarded(context.Background())
 	fmt.Println("AGENT attached")
 	select {} // until the parent kills this process
 }

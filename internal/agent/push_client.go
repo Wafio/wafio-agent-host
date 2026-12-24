@@ -5,10 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -33,6 +36,8 @@ type PushClient struct {
 	// registered host; it is sent as `X-Wafio-Host-Key`. Plumbed from
 	// HostConfig.HostKey.
 	HostKey string
+	// requireHTTPS refuses what checkPushURL does (HostConfig.ServerRequireHTTPS).
+	requireHTTPS bool
 	// AgentName labels this process on the server side when multiple
 	// agents of the same kind share a host (e.g. two WAF processes).
 	AgentName         string
@@ -90,6 +95,8 @@ type PushPayload struct {
 	// sees a full drain. The events it holds back before they are queued
 	// (admitTrace) never reach a batch and are not counted here.
 	traceFiltered int
+	// bytesCut: the byte bound stopped a drain.
+	bytesCut bool
 
 	BatchID               string            `json:"batch_id,omitempty"`
 	TelemetryDelivery     telemetryDelivery `json:"telemetry_delivery"`
@@ -127,23 +134,57 @@ func (p *PushPayload) hasTraceForwardHits() bool {
 	return p.TraceForward != nil && len(p.TraceForward.RuleHits) > 0
 }
 
+// checkPushURL accepts the URLs that keep the host key off the network in
+// clear: https, and http to a loopback address.
+func checkPushURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("server URL: %w", err)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if u.Hostname() == "localhost" {
+			return nil
+		}
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("server URL %q is not https or a loopback address: the host key is not encrypted on the way", u.Redacted())
+}
+
 func NewPushClient(serverURL, listenAddr string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager) *PushClient {
 	pc := &PushClient{
-		serverURL:  serverURL,
-		listenAddr: listenAddr,
-		ebpfMgr:    ebpfMgr,
-		traceMgr:   traceMgr,
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        5,
-				MaxIdleConnsPerHost: 5,
-				IdleConnTimeout:     60 * time.Second,
-			},
-		},
+		serverURL:       serverURL,
+		listenAddr:      listenAddr,
+		ebpfMgr:         ebpfMgr,
+		traceMgr:        traceMgr,
 		lastEventPush:   time.Now(),
 		lastTracePush:   time.Now(),
 		lastEnforcePush: time.Now(),
+	}
+	pc.httpClient = &http.Client{
+		Timeout: 10 * time.Second,
+		// A redirect carries the host key with it.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" && via[len(via)-1].URL.Scheme == "https" {
+				return errors.New("redirect from https to http refused")
+			}
+			if pc.requireHTTPS {
+				return checkPushURL(req.URL.String())
+			}
+			return nil
+		},
+		Transport: &http.Transport{
+			MaxIdleConns:        5,
+			MaxIdleConnsPerHost: 5,
+			IdleConnTimeout:     60 * time.Second,
+		},
 	}
 	// Start container enricher (no-op if Docker is not available on this host)
 	pc.containerEnricher = NewContainerEnricher()
@@ -223,10 +264,56 @@ func (pc *PushClient) collectFast(payload *PushPayload) { pc.collectFastBatch(pa
 // entries one collectFastBatch drains of each.
 const fastBatchLimit = 500
 
-// fullBatch reports whether any drained kind hit fastBatchLimit, i.e. more
-// may be waiting.
+// A batch is bounded in bytes too, the control plane refusing one over 8 MiB:
+// trace events and enforcement entries each stop at batchKindBytes, checked
+// every drainChunk entries, and the strings a process chooses are cut at
+// maxEventString. telemetryBatchReserve is what the retention keeps free for
+// such a batch.
+const (
+	batchKindBytes        = 2 << 20
+	drainChunk            = 16
+	maxEventString        = 2048
+	eventStringCut        = "...[cut]..."
+	telemetryBatchReserve = 6 << 20
+)
+
+// capEventStrings shortens the long strings of e, keeping the start and the
+// end of each: rules match on both.
+func capEventStrings(e *wafebpf.TraceEvent) {
+	for _, s := range []*string{&e.Cwd, &e.Filename, &e.Args, &e.Description} {
+		if len(*s) > maxEventString {
+			tail := maxEventString / 4
+			*s = strings.ToValidUTF8((*s)[:maxEventString-tail], "") + eventStringCut +
+				strings.ToValidUTF8((*s)[len(*s)-tail:], "")
+		}
+	}
+}
+
+// drainBatch takes up to fastBatchLimit queued entries, drainChunk at a time,
+// and stops once they reach batchKindBytes; the rest stays queued, in order.
+// add puts one entry into the batch and returns the bytes it took. cut: the
+// byte bound stopped the drain.
+func drainBatch[T any](drain func(limit int) []T, add func(*T) int) (cut bool) {
+	size := 0
+	for n := 0; n < fastBatchLimit; n += drainChunk {
+		if size >= batchKindBytes {
+			return true
+		}
+		entries := drain(min(drainChunk, fastBatchLimit-n))
+		if len(entries) == 0 {
+			break
+		}
+		for i := range entries {
+			size += add(&entries[i])
+		}
+	}
+	return false
+}
+
+// fullBatch reports whether a drained kind hit fastBatchLimit or the byte
+// bound, i.e. more may be waiting.
 func (p *PushPayload) fullBatch() bool {
-	return len(p.Events) >= fastBatchLimit || p.traceByClass[0]+p.traceByClass[1]+p.traceByClass[2]+p.traceUnencoded+p.traceFiltered >= fastBatchLimit || len(p.Enforcement) >= fastBatchLimit
+	return p.bytesCut || len(p.Events) >= fastBatchLimit || p.traceByClass[0]+p.traceByClass[1]+p.traceByClass[2]+p.traceUnencoded+p.traceFiltered >= fastBatchLimit || len(p.Enforcement) >= fastBatchLimit
 }
 
 // addTraceEvent encodes one drained trace event into the batch unless the
@@ -235,6 +322,7 @@ func (p *PushPayload) fullBatch() bool {
 // container enrichment detection rules may read. false: the event could
 // not be encoded (counted in traceUnencoded; the caller notes the loss).
 func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilter) bool {
+	capEventStrings(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		p.traceUnencoded++
@@ -287,20 +375,23 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	}
 
 	if pc.traceMgr != nil {
-		tevts := pc.traceMgr.DrainTraceBatch(fastBatchLimit)
-		if len(tevts) > 0 {
-			for i := range tevts {
-				if tevts[i].Encoded == nil && pc.containerEnricher != nil {
-					pc.enrichTraceEvent(&tevts[i].Event)
-				}
-				if !payload.addQueuedTrace(&tevts[i], fwd) {
-					// Drained but never sent: count it as delivery loss.
-					var lost [3]int
-					lost[tevts[i].Class]++
-					pc.traceMgr.NoteDeliveryLoss(lost)
-				}
+		cut := drainBatch(pc.traceMgr.DrainTraceBatch, func(q *wafebpf.QueuedTraceEvent) int {
+			if q.Encoded == nil && pc.containerEnricher != nil {
+				pc.enrichTraceEvent(&q.Event)
 			}
-		}
+			had := len(payload.TraceEvents)
+			if !payload.addQueuedTrace(q, fwd) {
+				// Drained but never sent: count it as delivery loss.
+				var lost [3]int
+				lost[q.Class]++
+				pc.traceMgr.NoteDeliveryLoss(lost)
+			}
+			if len(payload.TraceEvents) == had {
+				return 0 // kept back by the filter, or not encodable
+			}
+			return len(payload.TraceEvents[had])
+		})
+		payload.bytesCut = payload.bytesCut || cut
 		payload.TraceForward = fwd.report()
 	}
 
@@ -309,14 +400,16 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	// safety-net (migration 000026) for any retry path that may be
 	// added later.
 	if pc.traceMgr != nil {
-		elog := pc.traceMgr.DrainEnforcementLog(fastBatchLimit)
-		if len(elog) > 0 {
-			for _, e := range elog {
-				if b, err := json.Marshal(e); err == nil {
-					payload.Enforcement = append(payload.Enforcement, b)
-				}
+		cut := drainBatch(pc.traceMgr.DrainEnforcementLog, func(e *wafebpf.EnforcementLogEntry) int {
+			capEventStrings(&e.Event)
+			b, err := json.Marshal(e)
+			if err != nil {
+				return 0
 			}
-		}
+			payload.Enforcement = append(payload.Enforcement, b)
+			return len(b)
+		})
+		payload.bytesCut = payload.bytesCut || cut
 	}
 }
 
@@ -470,6 +563,7 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 		return
 	}
 	pc.httpAccepted.Add(1)
+	reapplyUnrelaxed() // the server is reached: close DNS again if the restore opened it
 }
 
 // admitTrace is the stream's TraceAdmit hook: with a filter in force it
@@ -488,6 +582,7 @@ func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
 		if !fwd.filtering() || !pc.enrichTraceCached(&evt) {
 			return nil, false
 		}
+		capEventStrings(&evt)
 		b, err := json.Marshal(&evt)
 		if err != nil {
 			return nil, false
@@ -506,7 +601,7 @@ func (pc *PushClient) enrichTraceEvent(e *wafebpf.TraceEvent) {
 	if pc.containerEnricher == nil || e.CgroupID == 0 {
 		return
 	}
-	pc.addContainerInfo(e, pc.containerEnricher.Enrich(e.CgroupID))
+	pc.addContainerInfo(e, pc.containerEnricher.EnrichProcess(e.CgroupID, e.PID))
 }
 
 // enrichTraceCached is enrichTraceEvent from the enricher's maps alone, with

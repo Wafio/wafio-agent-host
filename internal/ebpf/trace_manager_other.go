@@ -46,8 +46,11 @@ func (tm *TraceManager) DeletePolicy(_ uint32) error { return ErrTraceNotSupport
 func (tm *TraceManager) GetPolicy(_ uint32) (*EnforcementPolicy, error) {
 	return nil, ErrTraceNotSupported
 }
-func (tm *TraceManager) ListPolicies() []EnforcementPolicy               { return nil }
-func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry   { return nil }
+func (tm *TraceManager) ListPolicies() []EnforcementPolicy             { return nil }
+func (tm *TraceManager) GetEnforcementLog(_ int) []EnforcementLogEntry { return nil }
+func (tm *TraceManager) EnforcementLogSince(cursor uint64, _ int) ([]EnforcementLogEntry, uint64) {
+	return nil, cursor
+}
 func (tm *TraceManager) DrainEnforcementLog(_ int) []EnforcementLogEntry { return nil }
 func (tm *TraceManager) ReleaseOutcomeHold()                             {}
 func (tm *TraceManager) ClearEnforcementLog()                            {}
@@ -55,6 +58,7 @@ func (tm *TraceManager) ClearEnforcementLog()                            {}
 func (tm *TraceManager) ReplacePolicies(_ []EnforcementPolicy) error          { return ErrTraceNotSupported }
 func (tm *TraceManager) SetCorrelationRules(_ []*tracefilter.CorrelationRule) {}
 func (tm *TraceManager) SetCorrelationClassifier(_ CorrelationClassifier)     {}
+func (tm *TraceManager) SetKillBlocking(_ *bool)                              {}
 
 // Recent event stream stubs
 func (tm *TraceManager) RecentTraceEnd() uint64 { return 0 }

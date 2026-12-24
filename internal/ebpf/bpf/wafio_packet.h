@@ -6,6 +6,34 @@
 #define barrier_var(var) asm volatile("" : "+r"(var))
 #endif
 
+/* Set at load by an agent that gives TC the wafio_conntrack_in of XDP. While it
+ * is 0, both programs keep those entries in wafio_conntrack. */
+const volatile __u32 conntrack_in_shared = 0;
+
+/* Inbound entries that take no handshake: UDP, protocols without ports, frames
+ * whose ports XDP could not read. They never evict those of wafio_conntrack. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, MAX_CONNTRACK_IN_SIZE);
+    __type(key, struct conn_key);
+    __type(value, struct conn_val);
+} wafio_conntrack_in SEC(".maps");
+
+/* conntrack_in: which table holds the inbound entries of a protocol. */
+static __always_inline int
+conntrack_in(__u8 proto) {
+    return conntrack_in_shared && proto != IPPROTO_TCP;
+}
+
+/* conntrack_in_lookup: a call of its own. Merged with the lookup in
+ * wafio_conntrack it would lose the kernel's inlining of both. */
+static __always_inline struct conn_val *
+conntrack_in_lookup(struct conn_key *k) {
+    struct conn_val *v = bpf_map_lookup_elem(&wafio_conntrack_in, k);
+    barrier_var(v);
+    return v;
+}
+
 /* Supported: Ethernet + up to two VLAN tags, IPv4 options, IPv6 extension
  * chains (up to eight). Fragment reassembly is unavailable: every IP fragment
  * is -2. XDP and TC ingress reject them when the firewall is enabled; TC
@@ -97,8 +125,9 @@ parse_l4(void *data, void *data_end, __u32 l4_offset, __u32 end_offset, __u8 pro
  *   -3 TRUNCATED frame: header is valid but the RX buffer ends before the
  *      declared IP total length. virtio_net mergeable RX hands XDP only the
  *      first buffer, so full-size (1500B) data frames truncate here. Dropping
- *      these in enforce mode locks the whole host out; callers must treat -3
- *      as pass-with-visibility (TC later sees the full skb). */
+ *      these in enforce mode locks the whole host out; callers must not drop
+ *      for -3 itself. XDP leaves the port policy to TC ingress, which reads
+ *      the full skb (note_l4_cut). */
 static __noinline int
 parse_packet(void *data, void *data_end, struct packet_headers *h) {
     __builtin_memset(h, 0, sizeof(*h));
@@ -325,6 +354,54 @@ ipv6_nd_to_link(void *data, void *data_end, struct packet_headers *h) {
     __u8 d0 = ip6->daddr.in6_u.u6_addr8[0];
     __u8 d1 = ip6->daddr.in6_u.u6_addr8[1];
     return d0 == 0xff || (d0 == 0xfe && (d1 & 0xc0) == 0x80);
+}
+
+/* other_proto_mode: the OTHER_PROTO_* setting of one direction. */
+static __always_inline __u32
+other_proto_mode(struct port_policy_config *pcfg, int egress) {
+    __u32 mode = egress ? pcfg->other_proto >> 8 : pcfg->other_proto;
+    mode &= 0xff;
+    return mode > OTHER_PROTO_DENY ? OTHER_PROTO_ALLOW : mode;
+}
+
+/* other_proto_tracked: a protocol whose answers are found by a conntrack entry
+ * without ports. The ICMP answers are known by their type. */
+static __always_inline int
+other_proto_tracked(__u8 proto) {
+    return proto != IPPROTO_TCP && proto != IPPROTO_UDP &&
+           proto != IPPROTO_ICMP && proto != WAFIO_IPPROTO_ICMPV6;
+}
+
+/* icmp_essential: ICMP messages a default deny passes. type is
+ * ICMP_TYPE_UNREAD when the message was cut. aux is the code for ICMP and the
+ * IPv6 hop limit for ICMPv6. OTHER_PROTO_DENY keeps path MTU discovery,
+ * neighbour and router discovery (an advertisement goes to the global address
+ * that asked) and multicast listener reports (a snooping switch needs them to
+ * deliver neighbour discovery).
+ * OTHER_PROTO_ESSENTIAL follows RFC 4890 section 4.4.1 and the ufw defaults:
+ * errors and ping to this host. A ping the host starts needs a rule. */
+#define ICMP_TYPE_UNREAD 255
+static __always_inline int
+icmp_essential(__u32 mode, __u8 proto, __u8 type, __u8 aux, int egress) {
+    if (proto == IPPROTO_ICMP) {
+        if (type == 3 && aux == 4)
+            return 1;
+        if (mode == OTHER_PROTO_DENY)
+            return 0;
+        return type == 0 || type == 3 || type == 11 || type == 12 || (type == 8 && !egress);
+    }
+    if (proto != WAFIO_IPPROTO_ICMPV6)
+        return 0;
+    if (type == 2 || (aux == 255 && type >= 133 && type <= 137) ||
+        (aux == 1 && ((type >= 130 && type <= 132) || type == 143)))
+        return 1;
+    if (mode == OTHER_PROTO_DENY)
+        return 0;
+    if (type == 1 || type == 3 || type == 4 || type == 129 || (type == 128 && !egress))
+        return 1;
+    /* Inverse neighbour discovery, SEND, multicast router discovery. */
+    return (aux == 255 && (type == 141 || type == 142 || type == 148 || type == 149)) ||
+           (aux == 1 && type >= 151 && type <= 153);
 }
 
 /* DHCP message bounds (UDP length incl. its 8-byte header): DHCPv4 needs

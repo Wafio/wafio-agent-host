@@ -74,6 +74,10 @@ var ErrGeoDatasetUnreadable = errors.New("the GeoIP country database could not b
 // could not be read, so allow mode cannot tell its own subnets apart.
 var ErrGeoLocalSubnets = errors.New("the attached interface's subnets could not be read")
 
+// ErrGeoBlockNoDataset: block mode has no database to tell an address's
+// country, so no country is blocked.
+var ErrGeoBlockNoDataset = errors.New("no GeoIP country database is loaded on the host agent (security data geoip-country): the blocked countries are not blocked")
+
 // geoDegradedCode is the status code of a degraded geo apply.
 func geoDegradedCode(err error) string {
 	if errors.Is(err, ErrGeoDatasetUnreadable) {
@@ -81,6 +85,9 @@ func geoDegradedCode(err error) string {
 	}
 	if errors.Is(err, ErrGeoLocalSubnets) {
 		return "GEO_LOCAL_SUBNETS_UNREADABLE"
+	}
+	if errors.Is(err, ErrGeoBlockNoDataset) {
+		return "GEO_DATASET_MISSING"
 	}
 	if code, ok := wafebpf.FirewallErrorCode(err); ok {
 		return code
@@ -92,8 +99,9 @@ func geoDegradedCode(err error) string {
 // dataplane lacks the reply exemptions (older objects) or
 // wafio_geo_config, when no dataset is loaded, when the dataset has no
 // range for the allowed countries or cannot be read, or when the ranges
-// exceed the tries' capacity; block mode degrades on the last two. Geo
-// switched off always applies (it needs neither objects nor data).
+// exceed the tries' capacity; block mode degrades on the last two, and with
+// countries to block and no dataset. Geo switched off always applies (it
+// needs neither objects nor data).
 func planGeo(s *ebpfDesiredState, env firewallEnv, src geoRangeResolver) geoPlan {
 	enabled := s.Config == nil || s.Config.Global.EnableGeoblock
 	mode, ok := wafebpf.NormalizeGeoMode(s.GeoMode)
@@ -127,6 +135,10 @@ func planGeo(s *ebpfDesiredState, env firewallEnv, src geoRangeResolver) geoPlan
 	} else {
 		p.blocked = geoBlockedCodes(s.GeoBlocked)
 		p.codes = p.blocked
+		if src == nil && len(p.codes) > 0 {
+			p.degraded = ErrGeoBlockNoDataset
+			return p
+		}
 	}
 	if src != nil && len(p.codes) > 0 {
 		prefixes, err := src.ResolveGeoRanges(p.codes)
@@ -298,17 +310,12 @@ func geoBlockedCodes(entries []wafebpf.CountryEntry) []string {
 
 // attachedSubnets lists the subnets of ifName, the interface XDP is
 // attached to (wafio_geo_local4/6): the only private sources allow mode
-// admits for UDP and other protocols without a handshake. Subnets of other
-// interfaces (docker0, br-*, cni0, wg0, a second NIC) are never on-link for
-// packets XDP sees, so a source spoofed from them must not pass.
+// admits for UDP and other protocols without a handshake. The addresses of a
+// bond, bridge or VLAN above it count. Subnets of other interfaces (docker0,
+// br-*, cni0, wg0, a second NIC) are never on-link for packets XDP sees, so a
+// source spoofed from them must not pass.
 func attachedSubnets(ifName string) ([]netip.Prefix, error) {
-	return subnetsOf(ifName, func(name string) ([]net.Addr, error) {
-		ifc, err := net.InterfaceByName(name)
-		if err != nil {
-			return nil, err
-		}
-		return ifc.Addrs()
-	})
+	return subnetsOf(ifName, wafebpf.StackAddrs)
 }
 
 // attachedSubnetsOf binds attachedSubnets to the interface mgr's XDP

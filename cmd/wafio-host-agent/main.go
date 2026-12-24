@@ -33,6 +33,7 @@ const (
 	flagProtectedReplaceDefaults = "protected-replace-defaults"
 	flagMapScale                 = "ebpf-map-scale"
 	flagLSMDeny                  = "lsm-deny"
+	flagServerRequireHTTPS       = "server-require-https"
 )
 
 var rootCmd = &cobra.Command{
@@ -57,8 +58,8 @@ func init() {
 	// eBPF firewall (XDP/TC).
 	rootCmd.Flags().BoolVar(&cfg.EBPFEnabled, "ebpf", true, "enable eBPF kernel-level firewall (requires CAP_BPF)")
 	rootCmd.Flags().StringVar(&cfg.EBPFInterface, "interface", "eth0", "network interface for XDP/TC attachment")
-	rootCmd.Flags().StringVar(&cfg.EBPFXDPObject, "xdp-obj", "internal/ebpf/bpf/wafio_xdp.o", "path to compiled XDP BPF object")
-	rootCmd.Flags().StringVar(&cfg.EBPFTCObject, "tc-obj", "internal/ebpf/bpf/wafio_tc.o", "path to compiled TC BPF object")
+	rootCmd.Flags().StringVar(&cfg.EBPFXDPObject, "xdp-obj", "/etc/wafio/ebpf/wafio_xdp.o", "path to compiled XDP BPF object")
+	rootCmd.Flags().StringVar(&cfg.EBPFTCObject, "tc-obj", "/etc/wafio/ebpf/wafio_tc.o", "path to compiled TC BPF object")
 	rootCmd.Flags().StringVar(&cfg.EBPFPinPath, "pin-path", "/sys/fs/bpf/wafio", "bpffs pin path for eBPF maps")
 	rootCmd.Flags().StringVar(&cfg.EBPFXDPMode, "xdp-mode", "auto", "XDP attach mode: auto|skb|driver|hw")
 	rootCmd.Flags().StringVar(&cfg.EBPFMapScale, flagMapScale, "auto",
@@ -66,9 +67,9 @@ func init() {
 
 	// eBPF runtime security tracing.
 	rootCmd.Flags().BoolVar(&cfg.TraceEnabled, "trace", false, "enable eBPF runtime security tracing")
-	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "internal/ebpf/bpf/wafio_trace.o", "path to compiled trace BPF object")
+	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "/etc/wafio/ebpf/wafio_trace.o", "path to compiled trace BPF object")
 	rootCmd.Flags().BoolVar(&cfg.LSMDeny, flagLSMDeny, false,
-		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
+		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM; unset, the dashboard decides, =false keeps it off (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
 	// The flags of the old BPF-LSM blocklist stay accepted and do nothing, so a
 	// unit file that still passes one does not stop the agent, and with it the
 	// firewall. BPF-LSM denial now needs no flag: wafio_lsm.o next to the trace
@@ -96,12 +97,16 @@ func init() {
 	// Local API token: generated each start, required as Bearer on
 	// every local route except /healthz.
 	rootCmd.Flags().StringVar(&cfg.LocalAPITokenFile, "local-api-token-file", "",
-		"where the per-start local API token is written (default "+agentcore.DefaultLocalAPITokenFile+"; env "+agentcore.EnvLocalAPITokenFile+")")
+		"where the per-start local API token is written (default /run/wafio-host-agent/host-agent.token, or "+agentcore.DefaultLocalAPITokenFile+" with a group set by hand; env "+agentcore.EnvLocalAPITokenFile+")")
 	rootCmd.Flags().StringVar(&cfg.LocalAPITokenGroup, "local-api-token-group", "",
-		"group allowed to read the token file (mode 0640 instead of 0600), e.g. the WAF agent's service group for IP-jail pushes (env "+agentcore.EnvLocalAPITokenGroup+")")
+		"group allowed to read the token file (mode 0640 instead of 0600); wafio from the environment opens only the jail token (env "+agentcore.EnvLocalAPITokenGroup+")")
+	rootCmd.Flags().StringVar(&cfg.LocalAPIJailTokenGroup, "local-api-jail-token-group", "",
+		"group allowed to read the jail-push token, which authorizes the jail push alone, in "+agentcore.DefaultLocalAPITokenFile+" (default: --local-api-token-group; env "+agent.EnvLocalAPIJailTokenGroup+")")
 
 	// Control plane identity and the HTTP fallback transport.
 	rootCmd.Flags().StringVar(&cfg.ServerURL, "server-url", "", "WAFio control plane base URL (e.g. https://wafio.example.com) for the HTTP telemetry fallback; used only when the gRPC stream is not configured or cannot start, and needs --host-key")
+	rootCmd.Flags().BoolVar(&cfg.ServerRequireHTTPS, flagServerRequireHTTPS, false,
+		"push to --server-url only over https, or http to a loopback address (env "+agent.EnvServerRequireHTTPS+")")
 	rootCmd.Flags().StringVar(&cfg.HostKey, "host-key", "", "WAFio Host Key (wafh_...) issued in the web panel; identifies the host on the gRPC stream and in HTTP fallback pushes")
 	rootCmd.Flags().StringVar(&cfg.AgentAPIKey, "agent-api-key", "", "DEPRECATED: the control plane ignores it and accepts only --host-key; kept so old unit files still start; with no host key and no gRPC stream the agent starts and logs a warning, and its pushes are refused")
 	rootCmd.Flags().StringVar(&cfg.AgentName, "agent-name", "", "friendly process name shown in the control plane (defaults to hostname)")
@@ -143,6 +148,9 @@ func run(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if err := cfg.LoadLSMDeny(os.Getenv, flags.Changed(flagLSMDeny)); err != nil {
+		return err
+	}
+	if err := cfg.LoadServerRequireHTTPS(os.Getenv, flags.Changed(flagServerRequireHTTPS)); err != nil {
 		return err
 	}
 	if !cfg.EBPFEnabled && !cfg.TraceEnabled {
@@ -196,9 +204,10 @@ func applyEnvFallbacks() {
 	if cfg.LocalAPITokenFile == "" {
 		cfg.LocalAPITokenFile = os.Getenv(agentcore.EnvLocalAPITokenFile)
 	}
-	if cfg.LocalAPITokenFile == "" {
-		cfg.LocalAPITokenFile = agentcore.DefaultLocalAPITokenFile
+	if cfg.LocalAPIJailTokenGroup == "" {
+		cfg.LocalAPIJailTokenGroup = os.Getenv(agent.EnvLocalAPIJailTokenGroup)
 	}
+	cfg.LocalAPITokenGroupByFlag = cfg.LocalAPITokenGroup != ""
 	if cfg.LocalAPITokenGroup == "" {
 		cfg.LocalAPITokenGroup = os.Getenv(agentcore.EnvLocalAPITokenGroup)
 	}

@@ -15,14 +15,17 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 	"github.com/wafio/wafio-cp-backend/shared/agentcore"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"google.golang.org/grpc"
 	grpccreds "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 )
 
 type ebpfGRPCStreamConfig struct {
@@ -154,25 +157,13 @@ func EnableEBPFGRPCStream(serverAddr, serverName, certPath, keyPath, caPath, age
 }
 
 // StartEBPFGRPCStreamIfConfigured launches the reconnect loop if
-// EnableEBPFGRPCStream was called. Returns immediately; the stream lives in
-// a background goroutine that reconnects with exponential backoff on
-// disconnect.
+// EnableEBPFGRPCStream was called. The stream lives in a background goroutine
+// that reconnects with exponential backoff on disconnect.
 func StartEBPFGRPCStreamIfConfigured(ctx context.Context) {
-	ebpfGRPCMu.Lock()
-	cfg := ebpfGRPCCfg
-	ebpfGRPCMu.Unlock()
+	cfg := streamConfig()
 	if cfg == nil {
 		return
 	}
-	ebpfGRPCMu.Lock()
-	mgr := ebpfGRPCEBPFMgr
-	ebpfGRPCMu.Unlock()
-	if mgr != nil {
-		mgr.ExpectControlPlane()
-	}
-	// The host keeps its last good firewall policy across restarts: re-apply
-	// it before the stream exists, control plane pinned first.
-	restoreLastGoodFirewall(ctx, cfg.serverAddr)
 	done := make(chan struct{})
 	ebpfGRPCMu.Lock()
 	ebpfGRPCDone = done
@@ -199,6 +190,75 @@ func WaitEBPFGRPCStream(d time.Duration) {
 	}
 }
 
+// streamConfig is the gRPC stream set up by EnableEBPFGRPCStream, nil without.
+func streamConfig() *ebpfGRPCStreamConfig {
+	ebpfGRPCMu.Lock()
+	defer ebpfGRPCMu.Unlock()
+	return ebpfGRPCCfg
+}
+
+// runningFirewall is the firewall manager while it runs, nil otherwise.
+func runningFirewall() *wafebpf.Manager {
+	ebpfGRPCMu.Lock()
+	mgr := ebpfGRPCEBPFMgr
+	ebpfGRPCMu.Unlock()
+	if mgr == nil || !mgr.IsRunning() {
+		return nil
+	}
+	return mgr
+}
+
+// RestoreHostFirewall gives a firewall that has just started what it held
+// before: the saved policy, with the control plane pinned first, and the
+// connections the host forwards. It runs once a start, before the stream to the
+// control plane and whether or not one can be set up. serverAddr is the gRPC
+// address of the control plane, "" without one; mgr is nil when the firewall is
+// off and not running when it did not start. SetEBPFManagers comes first.
+func RestoreHostFirewall(ctx context.Context, serverAddr string, mgr *wafebpf.Manager) {
+	if serverAddr != "" {
+		hostControlPlane.Store(&serverAddr)
+		if mgr != nil {
+			mgr.ExpectControlPlane()
+		}
+		if mgr == nil || mgr.IsRunning() {
+			restoreLastGoodFirewall(ctx, serverAddr)
+		}
+	}
+	if mgr != nil {
+		mgr.TakeOverForwarded(ctx)
+	}
+}
+
+// ebpfGRPCResync ends the stream so that it connects again: the control plane
+// sends the current policy and trace set on every connect.
+var ebpfGRPCResync = make(chan struct{}, 1)
+
+func resyncEBPFGRPCStream() {
+	select {
+	case ebpfGRPCResync <- struct{}{}:
+	default:
+	}
+}
+
+// stopOnResync ends a stream when a resync is asked for. A stream that opens
+// now is already the one a request from before asks for.
+func stopOnResync(streamCtx context.Context, stop context.CancelFunc) (asked func() bool) {
+	select {
+	case <-ebpfGRPCResync:
+	default:
+	}
+	var resync atomic.Bool
+	go func() {
+		select {
+		case <-ebpfGRPCResync:
+			resync.Store(true)
+			stop()
+		case <-streamCtx.Done():
+		}
+	}()
+	return resync.Load
+}
+
 func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 	var backoff agentcore.ReconnectBackoff
 	for {
@@ -223,17 +283,17 @@ func runEBPFGRPCStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) {
 }
 
 func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) error {
-	creds, err := ebpfStreamCredentials(cfg)
-	if err != nil {
-		return err
-	}
-
 	// The dataplane must know the control plane before the stream
 	// exists, so egress Deny All or a blocklist can never cut it, and the
 	// stream dials exactly the endpoints the dataplane passes.
 	pinned := refreshControlPlaneEndpoints(ctx, cfg.serverAddr)
 	if len(pinned) > 0 {
 		reapplyUnrelaxed()
+	}
+	// After the pinning, which a certificate that cannot be read must not stop.
+	creds, err := ebpfStreamCredentials(cfg)
+	if err != nil {
+		return err
 	}
 	target, dialOpts := controlPlaneDialTarget(cfg.serverAddr, pinned)
 
@@ -251,6 +311,7 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 	defer stopStream()
 	stopEarly := context.AfterFunc(ctx, stopStream)
 	defer stopEarly()
+	resynced := stopOnResync(streamCtx, stopStream)
 
 	client := agentv1.NewAgentControlClient(conn)
 	stream, err := client.Stream(streamCtx)
@@ -321,7 +382,11 @@ func dialAndServeEBPFStream(ctx context.Context, cfg *ebpfGRPCStreamConfig) erro
 		}()
 	}
 
-	return receiveEBPFStream(stream, demand, forward, send)
+	if err := receiveEBPFStream(stream, demand, forward, send); !resynced() {
+		return err
+	}
+	log.Printf("[ebpf-grpc] connecting again for the current policy")
+	return nil
 }
 
 // ebpfStreamCredentials builds the mTLS client credentials of the stream.
@@ -512,6 +577,11 @@ func receiveEBPFStream(stream agentv1.AgentControl_StreamClient, demand *telemet
 			return err
 		}
 		if w := msg.GetWelcome(); w != nil {
+			// The welcome is the first thing only the real control plane can
+			// have sent: its address is proven.
+			if p, ok := peer.FromContext(stream.Context()); ok {
+				markControlPlaneProven(p.Addr)
+			}
 			log.Printf("[ebpf-grpc] welcome: agent_id=%s heartbeat=%ds",
 				w.GetAgentId(), w.GetHeartbeatSeconds())
 			// Report installed security-data components so the control plane can
@@ -565,7 +635,8 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 		return nil
 	}
 	// Host/eBPF agents receive BundleUpdate for two kinds of payloads:
-	//   - {"trace_policies": [...]}:      enforcement policy sync
+	//   - {"trace_policies": [...]}:      enforcement policy sync, with
+	//     "kill_blocking" beside it once somebody chose
 	//   - {"ebpf_state": {...}}:          desired eBPF state push
 	err := apply(bundle)
 	ack := &agentv1.CommandAck{CommandId: bundle.GetCommandId(), Ok: err == nil}
@@ -591,16 +662,26 @@ func currentGeoEnricher() *GeoIPEnricher {
 func collectHostInfo(kind string) agentcore.HostInfo {
 	info := agentcore.CollectHostInfo(kind, AgentVersion)
 	if kind == "ebpf" {
-		info.SSHPorts = wafebpf.DetectSSHDPorts()
+		info.SSHPorts = reportedSSHPorts()
 		info.FirewallFeatures = firewallFeatures()
 	}
 	return info
 }
 
+func reportedSSHPorts() []uint16 {
+	mgr := runningFirewall()
+	if mgr == nil {
+		return wafebpf.DetectSSHDPorts()
+	}
+	return mgr.ReportedSSHPorts()
+}
+
 // firewallFeatures lists the optional firewall capabilities this host agent
 // reports in host_info.firewall_features: "geo_allow" when its XDP object
 // and GeoIP dataset can enforce geo allow mode, "allowlist_ports" when its
-// XDP object matches allowlist port scopes (the loaded object decides, not
+// XDP object matches allowlist port scopes, "other_protocols" when both objects
+// apply the mode for protocols without ports, "control_plane_egress" when its TC
+// object can limit the control plane to the agents (the loaded object decides, not
 // the agent version).
 func firewallFeatures() []string {
 	ebpfGRPCMu.Lock()
@@ -616,6 +697,12 @@ func firewallFeatures() []string {
 	}
 	if mgr.AllowlistPortsSupported() {
 		out = append(out, wafebpf.AllowlistFeaturePorts)
+	}
+	if mgr.OtherProtocolsSupported() {
+		out = append(out, hostpolicy.PortPolicyFeatureOtherProtocols)
+	}
+	if mgr.ControlPlaneEgressSupported() {
+		out = append(out, hostpolicy.PortPolicyFeatureControlPlaneEgress)
 	}
 	return out
 }

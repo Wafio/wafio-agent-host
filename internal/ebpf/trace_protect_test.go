@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // NewProtectedProcessSet merges DefaultProtectedProcessNames with the extra
@@ -288,7 +289,7 @@ func fakeProc(t *testing.T, entries map[uint32]fakeProcEntry) string {
 			if e.kthread {
 				flags = pfKthread
 			}
-			write(filepath.Join(dir, "stat"), string(statLineFlags(e.comm, e.start, flags)))
+			write(filepath.Join(dir, "stat"), string(statLineEnv(e.comm, e.start, flags, len(e.env))))
 		}
 	}
 	orig := hostExeCheck
@@ -308,6 +309,21 @@ const hostNS = "mnt:[4026531840]"
 // hostDaemon is a verified root host process in the host mount namespace.
 func hostDaemon(exe, comm string, start uint64) fakeProcEntry {
 	return fakeProcEntry{exe: exe, comm: comm, uid: "0", mntns: hostNS, hostExe: true, start: start}
+}
+
+// A process whose environment the agent may not read stays protected.
+func TestUnreadableEnvironmentIsStillProtected(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	proc := fakeProc(t, map[uint32]fakeProcEntry{200: hostDaemon("/usr/sbin/sshd", "sshd", 500)})
+	if err := os.Chmod(filepath.Join(proc, "200", "environ"), 0); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSet(nil, nil)
+	if ok, _ := s.matchIdentity(s.readProcIdentity(proc, 200)); !ok {
+		t.Error("a process whose environment cannot be read is not protected")
+	}
 }
 
 func TestProtectedPIDReasonGuards(t *testing.T) {
@@ -349,6 +365,106 @@ func TestProtectedPIDReasonGuards(t *testing.T) {
 	}
 }
 
+// A process that runs another program while it is read is judged by the new one,
+// not by a mix of both, and one that never stops doing so ends the reads.
+func TestIdentityOfAProcessThatRunsAnotherProgramMeanwhile(t *testing.T) {
+	const from, to, foreign = "/opt/svc/launcher", "/opt/svc/daemon", "/opt/svc/tool"
+	s := NewProtectedProcessSet(nil, []string{from, to})
+	for _, tc := range []struct {
+		name  string
+		execs []string // what it runs after each check
+		want  string
+		reads int
+	}{
+		{"none", nil, "protected executable " + from, 1},
+		{"a protected one", []string{to}, "protected executable " + to, 2},
+		{"a foreign one", []string{foreign}, "", 1},
+		{"one after the other", []string{to, from, to, from, to}, "", identityReads},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeProc(t, map[uint32]fakeProcEntry{
+				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
+				300: hostDaemon(from, "launcher", 500),
+			})
+			reads, execs := 0, tc.execs
+			hostExeCheck = func(_, dir, link string, _ *exeWalk) (tri, string, os.FileInfo) {
+				reads++
+				exe := filepath.Join(dir, "exe")
+				if len(execs) > 0 {
+					if err := errors.Join(os.Remove(exe), os.Symlink(execs[0], exe)); err != nil {
+						t.Fatal(err)
+					}
+					execs = execs[1:]
+				}
+				now, err := os.Readlink(exe)
+				return triOf(err == nil && now == link), "", nil
+			}
+			if got := s.protectedPIDReason(root, 300, 1, ""); got != tc.want || reads != tc.reads {
+				t.Errorf("%q after %d reads, want %q after %d", got, reads, tc.want, tc.reads)
+			}
+		})
+	}
+}
+
+// A program that the kernel is still loading is waited for, however many reads
+// that takes, up to identityLoadWait; after that the other checks decide.
+func TestIdentityOfAProgramStillBeingLoaded(t *testing.T) {
+	const exe = "/opt/svc/daemon"
+	s := NewProtectedProcessSet(nil, []string{exe})
+	for _, tc := range []struct {
+		name  string
+		loads int    // reads until the program is loaded, 0 for never
+		env   string // its environment once loaded
+		want  bool
+	}{
+		{"loaded after 8 reads", 8, "A=1\x00", true},
+		{"loaded after 8 reads with a loader variable", 8, "LD_PRELOAD=/tmp/x.so\x00", false},
+		{"never loaded", 0, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := hostDaemon(exe, "daemon", 500)
+			entry.env = tc.env // the size the stat record describes
+			root := fakeProc(t, map[uint32]fakeProcEntry{
+				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
+				300: entry,
+			})
+			environ := filepath.Join(root, "300", "environ")
+			if err := os.WriteFile(environ, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stat := filepath.Join(root, "300", "stat")
+			loaded, err := os.ReadFile(stat)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The record of a program whose code has no start yet.
+			fields := strings.Fields(string(loaded))
+			fields[25] = "0"
+			if err := os.WriteFile(stat, []byte(strings.Join(fields, " ")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			hostExeCheck = func(_, _, _ string, _ *exeWalk) (tri, string, os.FileInfo) {
+				if reads++; reads == tc.loads {
+					if err := errors.Join(os.WriteFile(environ, []byte(tc.env), 0o644), os.WriteFile(stat, loaded, 0o644)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return triYes, "", nil
+			}
+			start := time.Now()
+			ok, _ := s.matchIdentity(s.readProcIdentity(root, 300))
+			took := time.Since(start)
+			if ok != tc.want || reads < tc.loads {
+				t.Errorf("protected %t after %d reads in %s", ok, reads, took)
+			}
+			if tc.loads == 0 && (took < identityLoadWait || took > 4*identityLoadWait) {
+				t.Errorf("a program that is never loaded was waited for %s, want %s", took, identityLoadWait)
+			}
+		})
+	}
+}
+
 func TestScanProtectedTGIDs(t *testing.T) {
 	const self = 300
 	root := fakeProc(t, map[uint32]fakeProcEntry{
@@ -379,7 +495,7 @@ func TestScanProtectedTGIDs(t *testing.T) {
 		120: {exe: "/usr/sbin/sshd", comm: "sshd", uid: "0", mntns: hostNS, start: 1120, untrusted: "/usr/sbin", env: "LD_PRELOAD=/tmp/x.so\x00"},
 		121: {exe: "/usr/local/bin/wafio-waf-agent", comm: "wafio-waf-agent", uid: "999", mntns: hostNS, start: 1121, untrusted: "/usr/local/bin/wafio-waf-agent", cgroup: "0::/user.slice/user-1000.slice/session-3.scope\n"},
 	})
-	got, untrusted, err := NewProtectedProcessSet(nil, nil).scanProtectedTGIDs(root, self)
+	got, notes, err := NewProtectedProcessSet(nil, nil).scanProtectedTGIDs(root, self)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,8 +509,8 @@ func TestScanProtectedTGIDs(t *testing.T) {
 	want := []protectedTGID{
 		{tgid: 100, startTicks: 1100, name: "sshd"},
 		{tgid: 104, startTicks: 1104, name: "dockerd"},
-		{tgid: 108, startTicks: 1108, configured: true, unit: wafUnit},
-		{tgid: 114, startTicks: 1114, configured: true, unit: wafUnit},
+		{tgid: 108, startTicks: 1108, configured: true, unit: wafUnit, path: "/usr/local/bin/wafio-waf-agent"},
+		{tgid: 114, startTicks: 1114, configured: true, unit: wafUnit, path: "/opt/wafio/wafio-waf-agent"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("protected tgids %v, want %v", got, want)
@@ -402,8 +518,8 @@ func TestScanProtectedTGIDs(t *testing.T) {
 	// 116 to 118 would be protected but for the owner or mode: the path is listed
 	// once for both kubelets. A non-root sshd, a preloaded one and the agent
 	// outside its unit are not protected anyway.
-	if want := []string{"/usr/local/bin/kubelet", "/usr/sbin"}; !slices.Equal(untrusted, want) {
-		t.Fatalf("untrusted paths %v, want %v", untrusted, want)
+	if want := []string{"/usr/local/bin/kubelet", "/usr/sbin"}; !slices.Equal(notes.untrusted, want) {
+		t.Fatalf("untrusted paths %v, want %v", notes.untrusted, want)
 	}
 	if _, _, err := NewProtectedProcessSet(nil, nil).scanProtectedTGIDs(filepath.Join(root, "missing"), self); err == nil {
 		t.Fatal("missing proc root not reported")
@@ -577,8 +693,8 @@ func TestLoaderInjectionAndRootUIDs(t *testing.T) {
 		if err := os.WriteFile(env, []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := loaderInjection(env); got != want {
-			t.Errorf("loaderInjection(%q) = %v, want %v", data, got, want)
+		if got, size, err := loaderInjection(env); got != want || size != len(data) || err != nil {
+			t.Errorf("loaderInjection(%q) = %v %d %v, want %v", data, got, size, err, want)
 		}
 	}
 	status := filepath.Join(dir, "status")
@@ -610,6 +726,12 @@ func statLine(comm string, starttime uint64) []byte {
 
 // statLineFlags is statLine with field 9 (flags) set.
 func statLineFlags(comm string, starttime, flags uint64) []byte {
+	return statLineEnv(comm, starttime, flags, 0)
+}
+
+// statLineEnv is the record of a loaded program whose initial environment is
+// env bytes long.
+func statLineEnv(comm string, starttime, flags uint64, env int) []byte {
 	fields := []string{"S"}
 	for i := 4; i <= 21; i++ {
 		if i == 9 {
@@ -619,6 +741,10 @@ func statLineFlags(comm string, starttime, flags uint64) []byte {
 		fields = append(fields, strconv.Itoa(i))
 	}
 	fields = append(fields, strconv.FormatUint(starttime, 10), "1000", "200")
+	for i := 25; i <= 49; i++ {
+		fields = append(fields, strconv.Itoa(i))
+	}
+	fields = append(fields, "5000", strconv.Itoa(5000+env), "0")
 	return []byte("4321 (" + comm + ") " + strings.Join(fields, " ") + "\n")
 }
 
@@ -656,5 +782,34 @@ func TestVerifyStartTime(t *testing.T) {
 	}
 	if err := verifyStartTime([]byte("garbage"), ticks*10_000_000); err == nil {
 		t.Error("malformed stat verified")
+	}
+}
+
+func TestKernelSetCapLeavesEveryPathItsPlace(t *testing.T) {
+	var all []protectedTGID
+	for i := range uint32(1100) {
+		all = append(all, protectedTGID{tgid: 10000 + i, startTicks: uint64(5000 + i), configured: true, path: "/opt/many"})
+	}
+	all = append(all,
+		protectedTGID{tgid: 20000, startTicks: 900000, configured: true, path: "/opt/db"},
+		protectedTGID{tgid: 20001, startTicks: 900001, configured: true, path: "/opt/db"},
+		protectedTGID{tgid: 30000, startTicks: 999999, name: "sshd"})
+	kept := map[uint32]bool{}
+	for _, p := range keepImportant(all, maxProtectedTGIDs) {
+		kept[p.tgid] = true
+	}
+	if len(kept) != maxProtectedTGIDs {
+		t.Fatalf("kept %d entries", len(kept))
+	}
+	for _, tgid := range []uint32{30000, 20000, 20001, 10000} {
+		if !kept[tgid] {
+			t.Errorf("tgid %d lost its place", tgid)
+		}
+	}
+	if kept[11099] {
+		t.Error("the newest process of the crowded path was kept")
+	}
+	if all[0].tgid != 10000 {
+		t.Error("the input was reordered")
 	}
 }

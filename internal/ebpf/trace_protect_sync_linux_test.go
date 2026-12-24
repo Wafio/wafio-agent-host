@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -535,50 +537,166 @@ func TestRefreshOnChangeWatchesWhereARetargetedSymlinkLeads(t *testing.T) {
 // once per rename, and the image of the last file is in the map when it ends.
 func TestProtectedRefreshLoopLimitsChangeRefreshes(t *testing.T) {
 	asTrustedOwner(t)
+	prevTick := protectedTickEvery
+	protectedTickEvery = time.Hour // only changes refresh
+	t.Cleanup(func() { protectedTickEvery = prevTick })
 	dir := imageTestDir(t)
 	agent := writeFile(t, filepath.Join(dir, "agentd"), "agent", 0o755)
 	const renames = 20
 	for i := range renames {
 		writeFile(t, fmt.Sprintf("%s.%d", agent, i), fmt.Sprintf("agent %d", i), 0o755)
 	}
-	set := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{agent}, ReplaceDefaults: true})
+	config := ProtectedProcessConfig{ExePaths: []string{agent}, ReplaceDefaults: true}
 	proc := selfProc(t)
-	var ops []string
-	images := newFakeKernelMap("images", uint32(len(protectedImage{}.Unit))+8, &ops)
+	var ops, mapOps []string
+	images := &lockedKernelMap{m: newFakeKernelMap("images", uint32(len(protectedImage{}.Unit))+8, &ops)}
 	tm := &TraceManager{
 		log:                log.New(io.Discard, "", 0),
-		protected:          set,
+		protected:          NewProtectedProcessSetFromConfig(config),
 		procRoot:           proc,
 		execKeep:           true,
-		protectedMap:       newFakeKernelMap("tgids", 8, &ops),
+		protectedMap:       newFakeKernelMap("tgids", 8, &mapOps),
 		protectedImagesMap: images,
-		protectedBudgetMap: newFakeKernelMap("budget", 8, &ops),
+		protectedBudgetMap: newFakeKernelMap("budget", 8, &mapOps),
+	}
+	// applied waits for the image of the file now at the path.
+	applied := func(within time.Duration) bool {
+		t.Helper()
+		want := NewProtectedProcessSetFromConfig(config).kernelImages(proc, nil)
+		if len(want) != 1 {
+			t.Fatalf("the file at the path has %d images, want 1", len(want))
+		}
+		for deadline := time.Now().Add(within); ; time.Sleep(10 * time.Millisecond) {
+			held := false
+			for key := range want {
+				held = images.holds(key)
+			}
+			if held || time.Now().After(deadline) {
+				return held
+			}
+		}
+	}
+	replace := func(from string) {
+		if err := os.Rename(from, agent); err != nil {
+			t.Fatal(err)
+		}
 	}
 	done := make(chan struct{})
 	tm.wg.Add(1)
 	go tm.protectedRefreshLoop(done)
-	time.Sleep(100 * time.Millisecond) // the loop arms its watch first
-	for i := range renames {
-		if err := os.Rename(fmt.Sprintf("%s.%d", agent, i), agent); err != nil {
-			t.Fatal(err)
+	defer func() {
+		close(done)
+		tm.wg.Wait()
+	}()
+	// Replace the file until a change is seen: the loop has armed its watch.
+	for i := 0; ; i++ {
+		replace(writeFile(t, fmt.Sprintf("%s.probe%d", agent, i), fmt.Sprintf("probe %d", i), 0o755))
+		if applied(3 * time.Second) {
+			break
 		}
+		if i == 10 {
+			t.Fatal("no change to the file was applied")
+		}
+	}
+
+	start := time.Now() // before the count, so the time covers every refresh counted
+	before := images.iterated()
+	for i := range renames {
+		replace(fmt.Sprintf("%s.%d", agent, i))
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(1500 * time.Millisecond)
-	close(done)
-	tm.wg.Wait()
+	if !applied(30 * time.Second) {
+		t.Fatalf("the image of the last file is not in the map after %d refreshes", images.iterated()-before)
+	}
+	got, most := images.iterated()-before, 1+int(time.Since(start)/protectedChangeGap)
+	if got > most {
+		t.Errorf("%d refreshes for %d renames, want at most one per %v (%d)", got, renames, protectedChangeGap, most)
+	}
+}
 
-	if images.iterations > 3 {
-		t.Errorf("%d refreshes for %d renames in 200 ms, want at most 3", images.iterations, renames)
+// lockedKernelMap lets a test read a fake map while the loop writes it.
+type lockedKernelMap struct {
+	mu sync.Mutex
+	m  *fakeKernelMap
+}
+
+func (l *lockedKernelMap) ValueSize() uint32  { return l.m.valueSize }
+func (l *lockedKernelMap) MaxEntries() uint32 { return l.m.maxEntries }
+
+func (l *lockedKernelMap) Update(key, value any, flags ebpf.MapUpdateFlags) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.Update(key, value, flags)
+}
+
+func (l *lockedKernelMap) Delete(key any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.Delete(key)
+}
+
+func (l *lockedKernelMap) Lookup(key, valueOut any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.Lookup(key, valueOut)
+}
+
+func (l *lockedKernelMap) Iterate() mapIterator {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.Iterate()
+}
+
+func (l *lockedKernelMap) holds(key any) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.m.data[key]
+	return ok
+}
+
+func (l *lockedKernelMap) iterated() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.iterations
+}
+
+// The refresh keeps the entry of a process it cannot read to the end, and adds
+// none for one that has no entry.
+func TestSyncProtectedTGIDsKeepsTheEntryOfAnUnsettledProcess(t *testing.T) {
+	asTrustedOwner(t)
+	agent := writeFile(t, filepath.Join(imageTestDir(t), "agentd"), "agent", 0o755)
+	entry := func(start uint64) fakeProcEntry {
+		return fakeProcEntry{exe: agent, comm: "agentd", uid: "999", mntns: hostNS, hostExe: true, start: start}
 	}
-	want := set.kernelImages(proc, nil)
-	if len(want) != 1 {
-		t.Fatalf("the last file has %d images, want 1", len(want))
+	proc := fakeProc(t, map[uint32]fakeProcEntry{700: entry(1234), 701: entry(1235)})
+	reportRunningImage(t)
+	var ops []string
+	kernel := newFakeKernelMap("tgids", 8, &ops)
+	tm := &TraceManager{
+		log: log.New(io.Discard, "", 0), procRoot: proc, protectedMap: kernel,
+		protected: NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{agent}, ReplaceDefaults: true}),
 	}
-	for key := range want {
-		if _, ok := images.data[key]; !ok {
-			t.Errorf("the image of the last file is not in the map after %d refreshes: %v", images.iterations, images.data)
+	entries := func() []uint32 {
+		t.Helper()
+		if _, err := tm.syncProtectedTGIDs(); err != nil {
+			t.Fatal(err)
 		}
+		return slices.Sorted(maps.Keys(tm.protectedTGIDs))
+	}
+	// An environment shorter than the process's own reads as not settled.
+	short := func(pid string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(proc, pid, "environ"), []byte("A=1\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	short("701")
+	if got := entries(); !slices.Equal(got, []uint32{700}) {
+		t.Fatalf("entries %v, want 700 alone", got)
+	}
+	short("700")
+	if got := entries(); !slices.Equal(got, []uint32{700}) || kernel.data[uint32(700)] != uint64(1234) {
+		t.Fatalf("entries %v (%v) while 700 is unsettled, want its entry kept", got, kernel.data[uint32(700)])
 	}
 }
 

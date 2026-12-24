@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -20,7 +21,6 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
-	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -49,6 +49,8 @@ type TraceManager struct {
 	eventPrefix string
 	cfg         TraceManagerConfig
 	log         *log.Logger
+	// processLines limits the lines logProcess writes.
+	processLines repeatFilter
 
 	coll *ebpf.Collection
 
@@ -95,13 +97,18 @@ type TraceManager struct {
 	procRoot string
 	// pidfdOK: pidfd_open + pidfd_send_signal usable → immediate verified kill.
 	pidfdOK bool
+	// checks runs what the ring readers must not wait for.
+	checks boundedChecks
 
 	links         []link.Link
 	linkNames     []string
 	probeFailures map[string]string
-	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks, and
-	// maintenance probes the object lacks (not expected, not failures).
+	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks,
+	// maintenance probes the object lacks and the probes on demand (not expected,
+	// not failures).
 	probesAbsent int
+	// demand are the probes on demand, the same ones for the life of the manager.
+	demand []*demandProbe
 
 	reader *ringbuf.Reader
 
@@ -112,9 +119,9 @@ type TraceManager struct {
 	// connect blocklist). priorityNameKeys is owned by that callback.
 	priorityReader *ringbuf.Reader
 	priorityMaps   atomic.Pointer[priorityMaps]
-	// correlation: the kill chains the agent runs (trace_correlation*.go),
-	// nil for none; the counters feed the status.
-	correlation       atomic.Pointer[tracefilter.CorrelationEngine]
+	// correlation: the kill chains the agent ran, from each change on, the last
+	// in force (trace_correlation*.go); the counters feed the status.
+	correlation       atomic.Pointer[[]chainSet] // never changed in place
 	correlationView   atomic.Pointer[CorrelationClassifier]
 	correlationMu     sync.Mutex // SetCorrelationRules; guards correlationDigest
 	correlationDigest string
@@ -122,11 +129,16 @@ type TraceManager struct {
 	correlationRules  atomic.Int32
 	correlationKilled atomic.Uint64
 	correlationArmed  atomic.Uint64
-	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached;
-	// lsmState is the LSMState* value Status reports.
-	lsm              atomic.Pointer[lsmMaps]
-	lsmState         string
-	priorityNameKeys map[uint64]struct{}
+	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached; stored and closed
+	// with mu held for writing. lsmState is the LSMState* value Status reports, lsmPlan
+	// what the kernel allows, killBlocking the control plane's choice (nil: none).
+	lsm          atomic.Pointer[lsmMaps]
+	lsmState     string
+	lsmPlan      lsmPlan
+	killBlocking *bool
+	// lsmCandidates: the Kill policies the LSM tables can hold (writeKillRoutes).
+	lsmCandidates    atomic.Pointer[[]uint32]
+	priorityNameKeys map[uint64]uint8
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
 	// written whether or not the priority ring is read (the kernel's shed
@@ -189,12 +201,18 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	}
 	events := newTraceEventStore(5000, 1000, tracePushQueueCap)
 	events.admitBacklog = traceAdmitBacklog
+	policies := NewPolicyEngine()
+	policies.clock = func() uint64 {
+		now, _ := monotonicNow() // CLOCK_MONOTONIC, as bpf_ktime_get_ns
+		return now
+	}
 	return &TraceManager{
 		cfg:          cfg,
 		log:          logger,
 		events:       events,
-		policyEngine: NewPolicyEngine(),
+		policyEngine: policies,
 		protected:    NewProtectedProcessSetFromConfig(cfg.ProtectedConfig()),
+		demand:       newDemandProbes(),
 	}
 }
 
@@ -246,9 +264,10 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.armOpenResult()
 
 	// BPF-LSM denial, before the first kill-route write fills its tables.
-	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
+	tm.startLSM()
 
 	tm.startPriorityRing(coll)
+	tm.dropUnwrittenLSM(tm.lsm.Load())
 	tm.logProtectedSelfCheck()
 	tm.startLoops(ctx)
 	return nil
@@ -406,10 +425,15 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 		if sym, ok := kprobeSyms[probe.name]; ok {
 			if kl, ok := tm.attachKprobeTwin(coll, probe, sym, droppedReason); ok {
 				tm.links = append(tm.links, kl)
-				tm.linkNames = append(tm.linkNames, probe.name)
+				tm.linkNames = append(tm.linkNames, probe.label())
 				tm.kprobeNames = append(tm.kprobeNames, probe.name)
 				continue
 			}
+		}
+		if probe.onDemand != nil {
+			tm.probesAbsent++
+			tm.readyDemandProbe(probe, coll, missingProgram(probe, droppedReason))
+			continue
 		}
 		prog := coll.Programs[probe.funcName]
 		if prog == nil {
@@ -417,28 +441,23 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 			continue
 		}
 
-		var tp link.Link
-		var err error
-		if probe.raw {
-			tp, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: prog})
-		} else {
-			tp, err = link.Tracepoint(probe.group, probe.name, prog, nil)
-		}
+		tp, err := attachProbe(probe, coll.Programs)
 		if err != nil {
 			if probe.mayBeAbsent && errors.Is(err, os.ErrNotExist) {
 				// A legacy syscall this architecture/kernel does not have
-				// (open/creat/... on arm64, fchmodat2 before 6.6): nothing
-				// to trace, not a capture gap.
+				// (open/creat/... on arm64, fchmodat2 before 6.6) or a
+				// function it was built without: nothing to trace, not a
+				// capture gap.
 				tm.probesAbsent++
-				tm.log.Printf("tracepoint %s/%s absent on this kernel, skipping", probe.group, probe.name)
+				tm.log.Printf("%s/%s absent on this kernel, skipping", probe.group, probe.name)
 				continue
 			}
-			tm.probeFailures[probe.name] = err.Error()
+			tm.probeFailures[probe.label()] = err.Error()
 			tm.log.Printf("attach %s/%s failed: %v, skipping", probe.group, probe.name, err)
 			continue
 		}
 		tm.links = append(tm.links, tp)
-		tm.linkNames = append(tm.linkNames, probe.name)
+		tm.linkNames = append(tm.linkNames, probe.label())
 	}
 
 	if len(tm.links) == 0 {
@@ -460,7 +479,7 @@ func (tm *TraceManager) startPriorityRing(coll *ebpf.Collection) {
 	tm.priorityStatsMap = coll.Maps[traceMapPriorityStats]
 	tm.shedStatsMap = coll.Maps[traceMapShedStats]
 	tm.priorityReader = nil
-	tm.priorityNameKeys = make(map[uint64]struct{})
+	tm.priorityNameKeys = make(map[uint64]uint8)
 	tm.keepNameKeys = make(map[uint64]uint8)
 	tm.keepMap.Store(coll.Maps[traceMapKeepNames])
 	pm := &priorityMaps{
@@ -498,6 +517,9 @@ func (tm *TraceManager) logProtectedSelfCheck() {
 	tm.protected.refreshExeLeads(tm.proc()) // the warning below names a symlink by the file it leads to
 	if w := tm.protected.RiskyWarning(); w != "" {
 		tm.log.Print(w)
+	}
+	if hint := tm.protected.UnboundHint(); hint != "" {
+		tm.log.Print(hint)
 	}
 	selfCheck := tm.runProtectedSelfCheck()
 	tm.log.Print(selfCheck.String())
@@ -576,6 +598,9 @@ func (tm *TraceManager) closeLinks() {
 	}
 	tm.links = nil
 	tm.linkNames = nil
+	for _, d := range tm.demand {
+		d.stop()
+	}
 }
 
 func (tm *TraceManager) IsRunning() bool {
@@ -588,7 +613,7 @@ func (tm *TraceManager) IsRunning() bool {
 // kill-candidate priority ring in its own goroutine.
 func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader) {
 	defer tm.wg.Done()
-	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.log.Printf}
+	usEffects := userspaceActionEffects{kill: tm.userspaceKill, logf: tm.logProcess}
 	// One record buffer for the reader's lifetime (ReadInto): Read allocated
 	// a fresh 1.4 KiB sample per event.
 	var record ringbuf.Record
@@ -627,15 +652,33 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 		// identity-verified pidfd SIGKILL, else a deferred kernel request; the
 		// outcome lands in the enforcement log. Simulate never delivers a
 		// signal: it's a dry run (trace_userspace_action.go).
-		applyUserspacePolicy(&evt, tm.policyEngine, usEffects)
-		// Kill chains of the control plane's correlation rules.
-		tm.correlate(&evt)
+		tm.applyStored(record.RawSample, &evt, usEffects)
 
 		// Recent and per-category rings, and the at-most-once push queue
 		// (overflow and send failure can lose data) unless the stream's
 		// filter holds the event back.
 		tm.events.record(evt, traceEventCategory(evt.EventType))
 	}
+}
+
+// applyStored runs the userspace policies and the kill chains of the control plane's
+// correlation rules on what they see of an event (policyView), puts the outcome on
+// evt and then sets the severity it is reported with.
+func (tm *TraceManager) applyStored(sample []byte, evt *TraceEvent, fx userspaceActionEffects) {
+	view, marks := policyView(sample, evt), eventMarks(sample)
+	applyUserspacePolicy(evt, view, marks, tm.policyEngine, fx)
+	if view != nil {
+		copyOutcome(view, evt)
+		tm.correlate(view, marks.at(view))
+		copyOutcome(evt, view)
+	}
+	reportNoHostRight(evt, marks)
+}
+
+// copyOutcome puts what was done about the event from on to.
+func copyOutcome(to, from *TraceEvent) {
+	to.Action, to.ActionName, to.PolicyID = from.Action, from.ActionName, from.PolicyID
+	to.SignalOutcome, to.SignalError = from.SignalOutcome, from.SignalError
 }
 
 // RecordEvent stores evt as a trace ring reader does: in the query rings and,
@@ -848,6 +891,12 @@ func (tm *TraceManager) GetEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.GetEnforcementLog(limit)
 }
 
+// EnforcementLogSince is the enforcement log for a stream client at cursor
+// (PolicyEngine.EnforcementLogSince).
+func (tm *TraceManager) EnforcementLogSince(cursor uint64, limit int) ([]EnforcementLogEntry, uint64) {
+	return tm.policyEngine.EnforcementLogSince(cursor, limit)
+}
+
 func (tm *TraceManager) DrainEnforcementLog(limit int) []EnforcementLogEntry {
 	return tm.policyEngine.DrainEnforcementLog(limit)
 }
@@ -862,21 +911,23 @@ func (tm *TraceManager) ClearEnforcementLog() {
 	tm.policyEngine.ClearEnforcementLog()
 }
 
+// missingProgram says why the loaded object does not have the program of the probe.
+func missingProgram(probe traceProbe, droppedReason map[string]string) string {
+	return cmp.Or(droppedReason[probe.funcName], "program missing from BPF object")
+}
+
 // noteMissingProgram records a probe whose program the loaded object does not
 // have. It is a failed probe, except for a maintenance program that an object of
 // an earlier release lacks: that loses no event, so it is neither expected nor
 // failed. A program the verifier rejected is always a failure.
 func (tm *TraceManager) noteMissingProgram(probe traceProbe, droppedReason map[string]string) {
-	reason, rejected := droppedReason[probe.funcName]
-	if probe.maintenance && !rejected {
+	reason := missingProgram(probe, droppedReason)
+	if probe.maintenance && droppedReason[probe.funcName] == "" {
 		tm.probesAbsent++
 		tm.log.Printf("trace program %q is not in the BPF object, skipping", probe.funcName)
 		return
 	}
-	if !rejected {
-		reason = "program missing from BPF object"
-	}
-	tm.probeFailures[probe.name] = reason
+	tm.probeFailures[probe.label()] = reason
 	tm.log.Printf("trace program %q not available (%s), skipping", probe.funcName, reason)
 }
 
@@ -911,7 +962,14 @@ func (tm *TraceManager) Status() TraceStatus {
 	}
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
 	s.LSMState = tm.lsmState
+	s.LSMHostOff = tm.cfg.LSMHostOff
+	if ids := tm.lsmCandidates.Load(); ids != nil {
+		s.LSMCandidateIDs = *ids
+	}
 	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled, s.LSMDeniedArmed = tm.lsmStatus()
+	if l := tm.lsm.Load(); l != nil {
+		s.LSMUnsure = sumPerCPU(l.stats, lsmStatUnsure)
+	}
 	s.CorrelationRules = int(tm.correlationRules.Load())
 	s.CorrelationKills, s.CorrelationArms = tm.correlationKilled.Load(), tm.correlationArmed.Load()
 	s.LSMPolicies = len(s.LSMPolicyIDs)
@@ -921,6 +979,16 @@ func (tm *TraceManager) Status() TraceStatus {
 	copy(s.ProbeNames, tm.linkNames)
 	for name, reason := range tm.probeFailures {
 		s.MissingProbes[name] = reason
+	}
+	if tm.coll != nil {
+		for _, prog := range tm.coll.Programs {
+			if stats, err := prog.Stats(); err == nil {
+				s.KernelRunsSkipped += stats.RecursionMisses
+			}
+		}
+	}
+	for _, d := range tm.demand {
+		d.report(&s)
 	}
 	if tm.statsMap != nil {
 		var vals []uint64

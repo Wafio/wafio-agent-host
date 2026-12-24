@@ -10,8 +10,10 @@ import (
 // TestBPFTraceVerifierBudget: TestBPFFirewallVerifierBudget for
 // wafio_trace.o. The open programs carry two path scans, the kill-candidate name
 // route (trace_open_name_candidate) and the shed exemption
-// (trace_open_keep), and so do the exit programs, for an open held for its path;
-// every program must stay under verifierInsnBudget, and the
+// (trace_open_keep), and so do the exit programs, for an open held for its path.
+// The highest count is 114,125, for the kprobe on openat2 on Ubuntu 5.15.0-72
+// (docs/lab.md has the table).
+// Every program must stay under verifierInsnBudget, and the
 // exec program and the three UID call programs under their own small cap: each
 // reads one file identity through five pointer hops, compares a cgroup name
 // with the unit of a unit-bound image (three cgroup hops, two name reads and a

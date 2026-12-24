@@ -84,21 +84,30 @@ func newEventDrain(t *testing.T, c *cebpf.Collection) *eventDrain {
 	return &eventDrain{t: t, rd: rd}
 }
 
-// drain returns the events read since the last call.
+// drain returns how many events were written since the last call.
 func (d *eventDrain) drain() int {
 	d.t.Helper()
-	n := 0
+	return len(d.events())
+}
+
+// events returns the events written since the last call.
+func (d *eventDrain) events() (evs []PerfEventData) {
+	d.t.Helper()
 	for {
 		d.rd.SetDeadline(time.Now().Add(30 * time.Millisecond))
 		rec, err := d.rd.Read()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return n
+			return evs
 		}
 		if err != nil {
 			d.t.Fatalf("read events: %v", err)
 		}
 		if rec.LostSamples == 0 {
-			n++
+			ev, err := ParsePerfEvent(rec.RawSample)
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			evs = append(evs, ev)
 		}
 	}
 }
@@ -118,6 +127,7 @@ func bareManager(t *testing.T, sizes MapSizes, xdp, tc *cebpf.Collection) (*Mana
 		rateStateMap:       xdp.Maps[mapRateState],
 		synStateMap:        xdp.Maps[mapSynState],
 		conntrackMap:       xdp.Maps[mapConntrack],
+		conntrackInMap:     xdp.Maps[mapConntrackIn],
 		geoipMap:           xdp.Maps[mapGeoIP],
 		portscanMap:        xdp.Maps[mapPortscan],
 		portscanCfgMap:     xdp.Maps[mapPortscanCfg],
@@ -366,7 +376,7 @@ func TestKernelMapFullSynKeepsEstablishedFlows(t *testing.T) {
 	// not track.
 	estab := mfAddr(capacity + 1000)
 	putPacketMap(t, c, mapConntrack, ConnKey{Src: mfKey(estab), Dst: mfKey(mfLocal), Sport: ntohs(40000), Dport: ntohs(443), Proto: 6},
-		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10})
+		ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: 0x10 | ConnVerified | ConnHostAcked})
 	if got := runPacket(t, c, mfTCP(estab, 40000, 443, 0x10)); got != xdpPas {
 		t.Errorf("ACK of an established flow: verdict %d, want pass", got)
 	}
@@ -432,33 +442,34 @@ func TestKernelMapFullConntrackSocketProof(t *testing.T) {
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedTCP, Proto: 6, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 	putPacketMap(t, c, mapPortPolicy, PortPolicyKey{Port: allowedUDP, Proto: 17, Direction: PortDirIngress}, PortPolicyVal{Action: 0})
 
-	// Twice the capacity in distinct spoofed ACK and UDP flows to allowed
-	// ports. All pass, and the table stays at its size.
-	for n := 0; n < capacity; n++ {
+	// Twice the capacity in distinct spoofed SYN and UDP flows to allowed
+	// ports. All pass, and the tables stay at their size.
+	for n := 0; n < 2*capacity; n++ {
 		src := mfAddr(n)
-		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x10)); got != xdpPas {
-			t.Fatalf("spoofed ACK %d to an allowed port: verdict %d, want pass", n, got)
+		if got := runPacket(t, c, mfTCP(src, 40000, allowedTCP, 0x02)); got != xdpPas {
+			t.Fatalf("spoofed SYN %d to an allowed port: verdict %d, want pass", n, got)
 		}
 		if got := runPacket(t, c, mfUDP(src, 40000, allowedUDP)); got != xdpPas {
 			t.Fatalf("spoofed UDP %d to an allowed port: verdict %d, want pass", n, got)
 		}
 	}
-	entries := countEntries(t, c.Maps[mapConntrack])
-	margin := uint64(2 * mapLRUFreeNodesPerCPU * sizes.CPUs)
-	if entries > uint64(capacity) || entries+margin < uint64(capacity) {
-		t.Fatalf("conntrack holds %d entries after %d flows, want about its size %d", entries, 2*capacity, capacity)
-	}
-
-	// The flows of the flood are fresh: the sampler finds the table full of
-	// live flows, names it in the warning and reports no refused inserts.
+	// The flows of the flood are fresh: the sampler finds the tables full of
+	// live flows, names them in the warning and reports no refused inserts.
 	now := time.Now()
 	mgr.sampleMaps(now)
 	status := mgr.mapSizingStatus()
-	if ct := mapSizingEntry(t, status, mapConntrack); ct.FullCount != nil || ct.LastFullAt == nil || ct.Entries == nil || *ct.Entries+margin < uint64(capacity) {
-		t.Errorf("conntrack sample %+v: want about %d fresh entries and last_full_at, no full_count", ct, capacity)
-	}
-	if w := mapFullWarning(status, now); !strings.Contains(w, mapConntrack) {
-		t.Errorf("coverage warning %q does not name %s", w, mapConntrack)
+	margin := uint64(2 * mapLRUFreeNodesPerCPU * sizes.CPUs)
+	for _, name := range []string{mapConntrack, mapConntrackIn} {
+		size := uint64(c.Maps[name].MaxEntries())
+		if n := countEntries(t, c.Maps[name]); n > size || n+margin < size {
+			t.Fatalf("%s holds %d entries after %d flows, want about its size %d", name, n, 2*capacity, size)
+		}
+		if ct := mapSizingEntry(t, status, name); ct.FullCount != nil || ct.LastFullAt == nil || ct.Entries == nil || *ct.Entries+margin < size {
+			t.Errorf("%s sample %+v: want about %d fresh entries and last_full_at, no full_count", name, ct, size)
+		}
+		if w := mapFullWarning(status, now); !strings.Contains(w, name+",") && !strings.Contains(w, name+".") {
+			t.Errorf("coverage warning %q does not name %s", w, name)
+		}
 	}
 
 	for _, fam := range adoptFamilies {
@@ -638,8 +649,8 @@ func TestKernelMapFullReplyProofAtDrops(t *testing.T) {
 	}
 }
 
-// The jail is a HASH map: a full jail refuses a new address, frees the entries
-// past their TTL first, and never evicts a live one.
+// The jail is a HASH map: a full jail frees the entries past their TTL first,
+// then refuses a new address of the full token, and evicts no live entry for it.
 func TestKernelMapFullJail(t *testing.T) {
 	sizes := floorSizes(t)
 	c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
@@ -723,6 +734,84 @@ func TestKernelMapFullJail(t *testing.T) {
 			if got := runPacket(t, c, mfTCP(mfAddr(n), 40000, 443, 0x10)); got != xdpDrp {
 				t.Errorf("jailed source %d: verdict %d, want drop", n, got)
 			}
+		}
+	})
+}
+
+// In a full jail a push with the jail token takes the place of the entries that
+// token pushed longest ago. Entries of the full token stay, and it evicts none.
+func TestKernelMapFullJailPushMakesRoom(t *testing.T) {
+	sizes := floorSizes(t)
+	c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
+	mgr, _ := bareManager(t, sizes, c, nil)
+	capacity := int(c.Maps[mapJail].MaxEntries())
+	batch := capacity / 64
+	jailed := func(n int) string { a := mfAddr(n); return net.IP(a[:]).String() }
+	held := func(n int) bool {
+		var v IPListVal
+		return c.Maps[mapJail].Lookup(mfKey(mfAddr(n)), &v) == nil
+	}
+	push := func(n int) {
+		t.Helper()
+		if err := mgr.PushToJail(jailed(n), time.Hour); err != nil {
+			t.Fatalf("push %d: %v", n, err)
+		}
+	}
+	const kept = 10 // of the full token, the oldest entries of all
+	for n := range kept {
+		if err := mgr.AddToJail(jailed(n), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := kept; n < capacity; n++ {
+		ttl := 100 * 365 * 24 * time.Hour // the oldest go first, whatever their time
+		if err := mgr.PushToJail(jailed(n), ttl); err != nil {
+			t.Fatalf("push %d: %v", n, err)
+		}
+	}
+	if err := mgr.AddToJail(jailed(capacity), time.Hour); !errors.Is(err, ErrJailFull) {
+		t.Fatalf("the full token into a full jail: %v, want ErrJailFull", err)
+	}
+	push(capacity)
+	if got := countEntries(t, c.Maps[mapJail]); got != uint64(capacity-batch+1) {
+		t.Errorf("jail holds %d entries, want %d", got, capacity-batch+1)
+	}
+	for n := range kept {
+		if !held(n) {
+			t.Errorf("entry %d of the full token was evicted", n)
+		}
+	}
+	if held(kept) || held(kept+batch-1) || !held(kept+batch) || !held(capacity-1) {
+		t.Error("not the pushes made longest ago went")
+	}
+	// Room for more than one, also within the second, and the earlier ones stay.
+	for i := 1; i <= 3*batch; i++ {
+		push(capacity + i)
+	}
+	for i := range 3*batch + 1 {
+		if !held(capacity + i) {
+			t.Fatalf("push %d of the last ones was evicted", i)
+		}
+	}
+	if got := mgr.jailFull.Load(); got != 1 {
+		t.Errorf("jail full counter %d, want 1", got)
+	}
+
+	t.Run("nothing to evict", func(t *testing.T) {
+		c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
+		mgr, _ := bareManager(t, sizes, c, nil)
+		for n := range capacity {
+			if err := mgr.AddToJail(jailed(n), time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mgr.PushToJail(jailed(capacity), time.Hour); !errors.Is(err, ErrJailFull) {
+			t.Fatalf("push into a jail of the full token: %v, want ErrJailFull", err)
+		}
+		// Within the second the next push does not sweep: a slot that a sweep would free stays taken.
+		putPacketMap(t, c, mapJail, mfKey(mfAddr(0)), IPListVal{AddedNs: 1, ExpiresNs: 1, RuleType: ruleBlocklist})
+		if err := mgr.PushToJail(jailed(capacity+1), time.Hour); !errors.Is(err, ErrJailFull) {
+			t.Fatalf("a second push within the second: %v, want ErrJailFull", err)
 		}
 	})
 }
@@ -821,6 +910,7 @@ func TestKernelMapFullLRUEvict(t *testing.T) {
 	})
 
 	t.Run("geoip", func(t *testing.T) {
+		pinToOneCPU(t) // an entry still pending on another CPU is never evicted
 		c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
 		mgr, _ := bareManager(t, sizes, c, nil)
 		capacity := int(c.Maps[mapGeoIP].MaxEntries())
@@ -949,7 +1039,7 @@ func TestKernelMapFullTCLoads(t *testing.T) {
 				sized = ComputeMapSizes(1, cpus) // the sizes the objects declare
 			}
 			est := (sized.EstimatedBytes() - uint64(sized.Entries[traceMapEvents]) -
-				uint64(sized.Entries[traceMapOpenPending])*1512) >> 20
+				uint64(sized.Entries[traceMapOpenPending])*1768) >> 20
 			total, inSized := mapMemlockMiB(t, m, sized)
 			t.Logf("loaded the firewall objects: the kernel charges %d MiB to their maps, %d MiB of it to the sized ones (estimated %d MiB)", total, inSized, est)
 			if m.egressBlocklistMap.Flags()&bpfFNoPrealloc == 0 {

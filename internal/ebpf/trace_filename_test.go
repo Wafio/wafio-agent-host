@@ -32,7 +32,8 @@ func TestEventCarriesFilenameMatchesBPF(t *testing.T) {
 	src := string(source)
 	writes := map[uint32]bool{}
 	seen := map[uint32]bool{}
-	writeRe := regexp.MustCompile(`\(&?evt->filename,`)
+	writeRe := regexp.MustCompile(`\(&?evt->filename,|trace_read_(path|exec_path|name|rename)\(evt,`)
+	endRe := regexp.MustCompile(`submit_event|trace_path_submit`)
 	for _, loc := range regexp.MustCompile(`new_event\(TRACE_EVENT_(\w+)`).FindAllStringSubmatchIndex(src, -1) {
 		name := src[loc[2]:loc[3]]
 		id, ok := ids[name]
@@ -40,8 +41,8 @@ func TestEventCarriesFilenameMatchesBPF(t *testing.T) {
 			t.Fatalf("unknown event %s", name)
 		}
 		body := src[loc[1]:]
-		if end := strings.Index(body, "submit_event"); end >= 0 {
-			body = body[:end]
+		if end := endRe.FindStringIndex(body); end != nil {
+			body = body[:end[0]]
 		}
 		seen[id] = true
 		if writeRe.MatchString(body) {
@@ -56,7 +57,7 @@ func TestEventCarriesFilenameMatchesBPF(t *testing.T) {
 			t.Errorf("event type %d: hook writes filename=%v, eventCarriesFilename=%v", id, writes[id], eventCarriesFilename(id))
 		}
 	}
-	newEvent := regexp.MustCompile(`(?s)new_event\(__u32 event_type, __u32 severity\)\n\{.*?\n\}`).FindString(src)
+	newEvent := regexp.MustCompile(`(?s)init_event\(struct wafio_event \*evt, __u32 event_type, __u32 severity\)\n\{.*?\n\}`).FindString(src)
 	if !strings.Contains(newEvent, "evt->filename[0] = 0;") {
 		t.Error("new_event does not clear the per-CPU filename")
 	}

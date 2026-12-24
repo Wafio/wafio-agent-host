@@ -10,7 +10,7 @@ runs where.
 - Linux x86_64, kernel 5.10 or later with BTF (`ls /sys/kernel/btf/vmlinux`).
 - Root, for loading BPF programs and attaching XDP and TC hooks.
 - `clang`, `llvm` and `libbpf-dev` to build the objects natively, or Docker
-  (`scripts/build-ebpf.sh` falls back to an `ubuntu:24.04` container).
+  (`scripts/build-ebpf.sh` falls back to a pinned `ubuntu:24.04` container).
 - A disposable machine or VM for the firewall scenarios: they change the
   firewall of the machine they run on.
 
@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), and `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path); about three minutes for all six with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), `TestKernelTrace*` (the event of every recorded call, 32-bit and x32 calls, the calls of root in a user namespace, a package unpacked there, an exec from untouched pages), `TestKernelAnsweredCalls` (io_uring in a thread whose seccomp filter answers a call keeps its own events), `TestKernelKillBlocking*` (Kill blocking turned on and off while the agent runs, a failed attach or table write, and an agent that ends while it is on), `TestKernelConnect*` (the event has the address that the kernel took when another thread changes it, and there is one event when a cgroup program sends the connection elsewhere), `TestKernelRefused*` (a connect, a send, an open, an unlink, a rename and a link, as system calls, through io_uring and of 32-bit code, leave one event and one kill when nothing refuses them, when Kill blocking does and when another security module does, a refused new file that a Kill policy names goes to the ring of the kill candidates, an open leaves its event whatever the thread was refused before, an unlink and a rename that Kill blocking refuses for a policy with standard coverage leave one and no kill, and the probe for refused sends comes and goes with Kill blocking), `TestKernelDemandProbesFollowThePolicies` (the probes that wait for a policy, each time one needs them), `TestKernelOpenedFile*` (a policy with full coverage on a directory and the opens that reach a file in it by a link, io_uring in whatever call runs its work, a file handle, a 32-bit call or through an overlay, from working directories of any depth), `TestKernelProbesUnderLoad` (no open and no raw message is missed while more threads than CPUs make them with full preemption, and the status counts the runs that the kernel leaves out beside updates of BPF maps), `TestKernelUnitCapabilities` (the objects load and every probe attaches with the capabilities of the shipped unit and `can_raw` loaded), `TestKernelFlowPolicyMatchesPrograms` (the agent and the packet programs decide alike about random connections under random policies) `TestKernelTakeOverForwarded` (what the start copies from the kernel's table) and `TestKernelImages*` (the program files the kernel recognises, on ext4); then the connection and restart scenarios below on a veth pair and `TestVMScenarioAgentKills` (the agent program with trace policies from a stand-in control plane: which opens it kills, and that it spares itself, the WAF agent, sshd and dockerd, also when they load from a slow disk) and `TestVMScenarioAgentLSMDeny` (the same agent with denial on: which calls fail, none for a protected process or for what no policy names, none once the agent stops, is killed or is turned off; on a kernel without `bpf` in its list, `LAB_LSM=lockdown,yama`, that it kills and refuses nothing); `LAB_TESTS` and `LAB_SCENARIOS` choose others; a test without a result or a skipped scenario fails the kernel; about three minutes a kernel with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -103,7 +103,7 @@ its capacity with distinct sources:
   new abuser is tracked and dropped; under SYN pressure the untracked SYNs drop
   and an established flow passes; replies to host-opened flows never reach the
   full rate map.
-- Conntrack: twice the floor in spoofed ACK and UDP flows to an allowed port under
+- Conntrack: twice the floor in spoofed SYN and UDP flows to an allowed port under
   ingress Deny All; then the reply of a real host-opened connection (IPv4 and
   IPv6) passes by socket proof and its entry comes back, an ACK to a denied
   listening port stays dropped, an ACK with no socket stays dropped.
@@ -147,10 +147,72 @@ the primary interface:
 - `TestVMScenarioLastGoodEgressListAtFloorScale`: 100000 egress entries apply at the
   smallest scale.
 
+Two scenarios in `firewall_protocols_linux_test.go` use the pair too:
+
+- `TestVMScenarioOtherProtocols`: under a default deny in both directions, ping, GRE
+  and an ICMP port unreachable pass or drop as each mode for protocols without ports
+  says, protocol rules win, and requests to an allowed port work in every mode.
+- `TestVMScenarioForgedScanSparesPeer`: a port scan that carries the address of a peer
+  is counted and dropped, and the connection open with that peer keeps its data.
+
+The scenarios in `firewall_connections_linux_test.go` make real connections under a
+default deny in one direction. The container is a second pair that reaches the first
+through the host, without address translation unless a scenario says so. A `FORWARD`
+drop policy of the machine stops it, so run them in a VM or a network namespace.
+
+- `TestVMScenarioLostConnectionIsReset`: a client that uses a connection the host
+  lost gets the host's reset under egress Deny All.
+- `TestVMScenarioTimeWaitPortsReused`: the host closed first, and a client takes the
+  ports with an older sequence number: the ACK of the TIME_WAIT socket gets out, and
+  the client connects.
+- `TestVMScenarioIPv6Neighbours`: each side finds the other over IPv6 with an empty
+  neighbour table, in every mode for protocols without ports.
+- `TestVMScenarioResetsReachClients`: a refused connection and one the server lost
+  fail at once under ingress Deny All, on the host and in a container.
+- `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
+  gets the whole answer, on the host and in a container.
+- `TestVMScenarioAcceptedConnections`: under a default deny in both directions and SYN
+  pressure, the packet limit spares an upload to the host and to a published port, and
+  the download of a container.
+
+The scenarios in `firewall_restart_linux_test.go` start the firewall as the agent does
+(attach, saved policy, forwarded connections, control plane), with `nft` translating
+addresses as a container runtime does and Deny All in both directions:
+
+- `TestVMScenarioContainerFlowsSurviveRestart`: a download of a container, a published
+  port and a routed container go on through a restart, quiet or in the middle of a
+  transfer, on an interface alone and as a member of a bridge or a bond.
+- `TestVMScenarioContainerFlowsSurviveKill`: the first two go on when the agent was
+  killed.
+- `TestVMScenarioRestartKeepsThePolicy`: a connection opened before the restart, while no
+  agent ran, or before the policy was back goes on when the policy allows it and ends when
+  a port rule, the blocklist or the country refuses it. A client's connection from the time
+  without an agent goes on only when its answers may leave.
+- `TestVMScenarioTakeOverSparesOpenSessions`: a session on the host and one to a
+  container that are open when geo allow mode is set go on after the connections are
+  taken over once more under the running agent, also when XDP was detached and put back,
+  and a new one from there does not open.
+- `TestVMScenarioRestartWithoutControlPlane`: an open connection to a container goes on
+  when the agent, which has no control plane, restarts and the local API sets the default
+  deny again.
+- `TestVMScenarioRestartUnderStreams`: the same for eight connections on which the
+  container sends all the while, over IPv4 and IPv6, with refused ones under egress
+  allow.
+
+`TestVMScenarioControlPlaneForAgents` (`firewall_agents_linux_test.go`) limits the
+control plane to the agents under egress Deny All. Root and the user of a service it
+starts in the cgroup of `wafio-waf-agent.service` connect, also right after a restart
+of the service, and another user needs a rule. In
+`TestVMScenarioControlPlaneForContainers` a routed container connects as any user, one on
+the bridge of the interface or with a macvlan of it as root only. Root counts as such
+inside a user namespace of the container's own too.
+
 ### Running them in QEMU
 
-The distribution kernels build veth, `sch_ingress` and `cls_bpf` as modules, and the
-guest is a busybox initramfs with no module tree. Extract those three modules from the
+`scripts/kernel-lab/run.sh` does this for the connection and restart scenarios
+(`LAB_SCENARIOS='^TestVMScenarioMapScale'` names others). By hand: the distribution
+kernels build veth, `sch_ingress`, `cls_bpf`, address translation, bridge, bond and macvlan as modules,
+and the guest is a busybox initramfs with no module tree. Extract those that `run.sh` names from the
 kernel package (`linux-modules-*` on Ubuntu, `linux-image-*` on Debian), decompress
 them, put them in the initramfs in dependency order and `insmod` them in `init`, with
 `ip link set lo up` for the loopback sockets of the socket proof tests and
@@ -184,15 +246,39 @@ counts include its tests. "Kernel tests" is `TestBPF*` and `TestKernel*` of
 The skips are tests that need a newer kernel feature, and the kill scenario on 6.8.
 The XDP verifier accepts `bpf_sk_lookup_tcp` and the TC verifier accepts the
 allocate-on-insert egress map on all four kernels. The verifier log counts these
-processed instructions (limit 1,000,000):
+processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns at
+600,000, a tenth above the highest):
 
 | Kernel | `wafio_xdp_v4` | `wafio_xdp_v6` | `wafio_tc_egress` |
 |---|---|---|---|
-| 5.10, 6.1 | 314757 | 336770 | 484335 |
-| 5.15 | 434834 | 356124 | 584082 |
-| 6.8 | 192923 | 217738 | 382594 |
+| 5.10.0-43 and -46, 6.1 | 357241 | 306835 | 479122 |
+| 5.10.0-30, 5.15.0-91 and later | 465083 | 322447 | 450891 |
+| 5.15.0-25 | 442616 | 374444 | 485654 |
+| 5.15.0-72 | 483151 | 414257 | 548371 |
+| 6.8 | 202307 | 268352 | 362519 |
+| 6.12 | 206863 | 202246 | 249725 |
+| 6.17 | 225893 | 205508 | 295889 |
+| 7.0 | 241903 | 214861 | 331948 |
 
 The same tests also pass on kernel 6.17 (the build host, as root).
+
+The verifier counts these processed instructions for the open, openat, openat2 and creat
+programs of `wafio_trace.o`, the highest of each kind, and for `trace_opened_file` (the
+tests allow 500,000). `trace_refused_create` takes up to 122,000, the two programs for
+32-bit calls up to 25,000, the four for file calls through io_uring up to 13,000, every
+other program of that file up to 5,800, and the largest of `wafio_lsm.o`,
+`wafio_lsm_rename`, up to 93,000.
+
+| Kernel | Exit | Tracepoint entry | Kprobe entry | `trace_opened_file` |
+|---|---|---|---|---|
+| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 110296 | 111716 | 114405 | 123612 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89408 | 90752 | 93155 | 100667 |
+| 5.15.0-25 | 110841 | 111981 | 114485 | 123013 |
+| 5.15.0-72 | 110841 | 112316 | 114961 | 126780 |
+| 6.8.0-163 | 88629 | 90130 | 91831 | 100438 |
+| 6.12.122 | 104715 | 106283 | 107984 | 116591 |
+| 6.17 | 104837 | 106541 | 108042 | 116724 |
+| 7.0.0-56 | 104863 | 106559 | 108058 | 116736 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused
@@ -214,8 +300,8 @@ sized ones, then all of them), against the estimate of the sized ones:
 Kernels 5.15 and 6.1 report 11 and 83 MiB for the sized maps: the per-map figure of
 those kernels is an approximation that leaves out part of the preallocated
 elements. On 5.10 the allocate-on-insert maps are charged at their full capacity,
-which is why its total is larger. The trace maps add 4.8 MiB at the smallest scale
-and 19 MiB at full scale (the ring and `trace_open_pending`). The README table
+which is why its total is larger. The trace maps add 4.9 MiB at the smallest scale
+and 19.5 MiB at full scale (the ring and `trace_open_pending`). The README table
 lists the totals by host memory.
 
 ## The agent on each kernel

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 func newLSMBootLab(t *testing.T, kernelList string) (LSMBoot, *[]string) {
@@ -29,7 +32,10 @@ func newLSMBootLab(t *testing.T, kernelList string) (LSMBoot, *[]string) {
 	}
 	var runs []string
 	b.LookPath = func(name string) (string, error) { return "/usr/sbin/" + name, nil }
-	b.Run = func(name string, _ ...string) error { runs = append(runs, name); return nil }
+	b.Run = func(name string, args ...string) error {
+		runs = append(runs, strings.Join(append([]string{name}, args...), " "))
+		return nil
+	}
 	return b, &runs
 }
 
@@ -63,7 +69,7 @@ func TestLSMBootEnableAddsBPFToTheKernelList(t *testing.T) {
 	if st, _ := os.Stat(b.EnvFile); st.Mode().Perm() != 0o640 {
 		t.Errorf("env file mode %v, want 0640 kept", st.Mode().Perm())
 	}
-	if !strings.Contains(out.String(), "Reboot") {
+	if !strings.Contains(out.String(), "Reboot") || !strings.Contains(out.String(), "turn it on there") {
 		t.Errorf("output: %s", out.String())
 	}
 
@@ -77,8 +83,8 @@ func TestLSMBootEnableAddsBPFToTheKernelList(t *testing.T) {
 	if env, _ := os.ReadFile(b.EnvFile); string(env) != "WAFIO_INTERFACE=ens3\nWAFIO_LSM_DENY=0\n" {
 		t.Errorf("env file after disable:\n%s", env)
 	}
-	if len(*runs) != 2 {
-		t.Errorf("update-grub runs = %v, want 2", *runs)
+	if len(*runs) != 3 {
+		t.Errorf("runs = %v, want update-grub, the restart and update-grub", *runs)
 	}
 }
 
@@ -100,6 +106,22 @@ func TestLSMBootEnableOnAKernelWithBPF(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "systemctl restart wafio-host-agent.service") {
 		t.Errorf("output: %s", out.String())
+	}
+}
+
+// Without update-grub, disable says that the boot configuration is unchanged.
+func TestLSMBootDisableWithoutUpdateGrub(t *testing.T) {
+	b, runs := newLSMBootLab(t, "lockdown,yama")
+	if err := b.Enable(&bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	b.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+	var out bytes.Buffer
+	if err := b.Disable(&out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "ran update-grub") || !strings.Contains(out.String(), "run update-grub") || len(*runs) != 1 {
+		t.Errorf("update-grub runs %v, output: %s", *runs, out.String())
 	}
 }
 
@@ -131,17 +153,80 @@ func TestLSMBootEnableRefuses(t *testing.T) {
 	}
 }
 
+// disable stops a running agent from denying at once: it restarts it after the env file
+// and before update-grub, which can fail, and goes on without systemd.
+func TestLSMBootDisableRestartsTheAgent(t *testing.T) {
+	const grub, restart = "/usr/sbin/update-grub", "/usr/sbin/systemctl try-restart wafio-host-agent.service"
+	for name, tc := range map[string]struct {
+		missing, failing string
+		runs             []string
+		out, err         string
+	}{
+		"restart first":     {runs: []string{restart, grub}, out: "Kills pause"},
+		"without systemd":   {missing: "systemctl", runs: []string{grub}, out: "restart the agent yourself"},
+		"update-grub fails": {failing: grub, runs: []string{restart, grub}, out: "Kills pause", err: "update-grub failed"},
+		"restart fails":     {failing: "/usr/sbin/systemctl", runs: []string{restart, grub}, out: "Removed", err: "restart it yourself"},
+	} {
+		b, runs := newLSMBootLab(t, "lockdown,yama")
+		if err := b.Enable(&bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		*runs = nil
+		lookPath, run := b.LookPath, b.Run
+		b.LookPath = func(n string) (string, error) {
+			if n == tc.missing {
+				return "", errors.New("not found")
+			}
+			return lookPath(n)
+		}
+		b.Run = func(n string, args ...string) error {
+			if v, _ := envValue(b.EnvFile, EnvLSMDeny); v != "0" {
+				t.Errorf("%s: %s ran with %s=%q", name, n, EnvLSMDeny, v)
+			}
+			_ = run(n, args...)
+			if n == tc.failing {
+				return errors.New("exit status 1")
+			}
+			return nil
+		}
+		var out bytes.Buffer
+		err := b.Disable(&out)
+		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: error %v, want %q", name, err, tc.err)
+		}
+		if !slices.Equal(*runs, tc.runs) || !strings.Contains(out.String(), tc.out) {
+			t.Errorf("%s: runs %q, output %s", name, *runs, out.String())
+		}
+	}
+}
+
+// Who decides Kill blocking: the dashboard's choice over the host's own setting, except
+// that a host set to off takes no "on".
 func TestLoadLSMDeny(t *testing.T) {
-	env := func(v string) func(string) string { return func(string) string { return v } }
+	on, off := true, false
+	for _, tc := range []struct {
+		env, flag                     string // flag: --lsm-deny as given, "" when not
+		unchosen, chosenOn, chosenOff bool
+	}{
+		{env: "", unchosen: false, chosenOn: true, chosenOff: false},
+		{env: "1", unchosen: true, chosenOn: true, chosenOff: false},
+		{env: "0", unchosen: false, chosenOn: false, chosenOff: false},
+		{env: "true", unchosen: true, chosenOn: true, chosenOff: false},
+		{env: "0", flag: "true", unchosen: true, chosenOn: true, chosenOff: false},
+		{env: "1", flag: "false", unchosen: false, chosenOn: false, chosenOff: false},
+	} {
+		c := HostConfig{LSMDeny: tc.flag == "true"}
+		if err := c.LoadLSMDeny(func(string) string { return tc.env }, tc.flag != ""); err != nil {
+			t.Fatal(err)
+		}
+		m := hostTraceConfig(c, wafebpf.MapSizes{})
+		got := []bool{m.KillBlockingWanted(nil), m.KillBlockingWanted(&on), m.KillBlockingWanted(&off)}
+		if want := []bool{tc.unchosen, tc.chosenOn, tc.chosenOff}; !slices.Equal(got, want) {
+			t.Errorf("env %q flag %q: unchosen, on, off = %v, want %v", tc.env, tc.flag, got, want)
+		}
+	}
 	var c HostConfig
-	if err := c.LoadLSMDeny(env("true"), false); err != nil || !c.LSMDeny {
-		t.Errorf("env true: %v %t", err, c.LSMDeny)
-	}
-	c = HostConfig{}
-	if err := c.LoadLSMDeny(env("true"), true); err != nil || c.LSMDeny {
-		t.Errorf("flag given wins: %v %t", err, c.LSMDeny)
-	}
-	if err := c.LoadLSMDeny(env("maybe"), false); err == nil {
+	if err := c.LoadLSMDeny(func(string) string { return "maybe" }, false); err == nil {
 		t.Error("invalid boolean accepted")
 	}
 }

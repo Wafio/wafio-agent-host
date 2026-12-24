@@ -3,12 +3,14 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const testContainerID = "4f1c2a9b8e7d6c5b4a3928171615141312111009080706050403020100ffeedd"
@@ -270,8 +272,8 @@ func TestEnrichRescansOnMiss(t *testing.T) {
 	}
 }
 
-// Evicting a container drops every cgroup ID mapped to it, including the
-// sub-cgroups found by the walk.
+// An evicted container keeps every cgroup ID mapped to it for a while,
+// including the sub-cgroups found by the walk, and then loses all of them.
 func TestEvictDropsSubCgroups(t *testing.T) {
 	e, fsRoot, info := fakeCgroupEnricher(t)
 	sibling := dirIno(t, filepath.Join(fsRoot, info.CgroupRoot, "system.slice/nginx.service"))
@@ -279,6 +281,14 @@ func TestEvictDropsSubCgroups(t *testing.T) {
 		t.Fatal("setup: sibling not mapped")
 	}
 	e.evictContainer(testContainerID)
+	e.applySnapshot(nil)
+	if e.Enrich(sibling) != info {
+		t.Fatal("the sub-cgroup lost the container at once")
+	}
+	e.mu.Lock()
+	info.removedAt = time.Now().Add(-removedContainerKept)
+	e.mu.Unlock()
+	e.applySnapshot(nil)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	for id, c := range e.byCgroupID {
@@ -301,5 +311,47 @@ func TestWalkCgroupSubtreeStaysInside(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("a path with .. was walked: %v", got)
+	}
+}
+
+// A container with more cgroups than the walk budget: the ones the walk left
+// out are attributed through the process of the event, host cgroups stay host.
+func TestEnrichProcessPastTheWalkBudget(t *testing.T) {
+	e, fsRoot, info := fakeCgroupEnricher(t)
+	for i := range cgroupWalkBudget {
+		mkdirs(t, fsRoot, fmt.Sprintf("%s/a%05d", info.CgroupRoot, i))
+	}
+	late := info.CgroupRoot + "/zz-late"
+	mkdirs(t, fsRoot, late)
+	e.applySnapshot([]*ContainerInfo{info})
+	procs := map[int]string{7: late, 8: "/system.slice/sshd.service"}
+	e.readCgroup = func(pid int) (string, uint64) {
+		if dir, ok := procs[pid]; ok {
+			return dir, dirIno(t, filepath.Join(fsRoot, dir))
+		}
+		return "", 0
+	}
+	id := dirIno(t, filepath.Join(fsRoot, late))
+	if got := e.Enrich(id); got != nil {
+		t.Fatalf("the walk reached the cgroup, the test proves nothing: %v", got)
+	}
+	if got := e.EnrichProcess(id, 9); got != nil {
+		t.Fatalf("an exited process cannot name the container: %v", got)
+	}
+	if got := e.EnrichProcess(id, 8); got != nil {
+		t.Fatalf("a process now in another cgroup named a container: %v", got)
+	}
+	if got := e.EnrichProcess(id, 7); got != info {
+		t.Fatalf("not attributed through its process: %v", got)
+	}
+	if got, known := e.EnrichCached(id); got != info || !known {
+		t.Fatalf("not remembered: %v %t", got, known)
+	}
+	host := dirIno(t, filepath.Join(fsRoot, "/system.slice/sshd.service"))
+	if got := e.EnrichProcess(host, 8); got != nil {
+		t.Fatalf("host process mapped to a container: %v", got)
+	}
+	if _, known := e.EnrichCached(dirIno(t, filepath.Join(fsRoot, "/system.slice"))); known {
+		t.Fatal("an unchecked cgroup counts as outside every container after a truncated walk")
 	}
 }

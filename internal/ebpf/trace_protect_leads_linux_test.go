@@ -4,7 +4,6 @@ package ebpf
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -52,12 +51,7 @@ func TestConfiguredPathThroughSymlinkProtectsTheProcess(t *testing.T) {
 			c.point(t, dir, "rel2")
 			configured := c.path(dir)
 
-			child := exec.Command(filepath.Join(dir, "rel2", "agentd"), "30")
-			child.Env = []string{"PATH=" + os.Getenv("PATH")} // no loader variable of the test environment
-			if err := child.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+			child := startChild(t, filepath.Join(dir, "rel2", "agentd"))
 			proc := selfProc(t)
 			pid := child.Process.Pid
 			if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {

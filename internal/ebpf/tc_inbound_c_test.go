@@ -72,6 +72,9 @@ static long bpf_sk_release(void *sk) { return 0; }
 struct metrics_val { __u64 conntrack_entries; };
 static struct metrics_val tc_metrics;
 static struct metrics_val *tc_get_metrics(void) { return &tc_metrics; }
+/* The table of the entries without a handshake holds no TCP. */
+static int conntrack_in(__u8 proto) { return proto != IPPROTO_TCP; }
+static struct conn_val *conntrack_in_lookup(struct conn_key *k) { return NULL; }
 ` + bpfSourceHelper(t, "wafio_common.h", "ct_fresh") + "\n" +
 		bpfSourceHelper(t, "wafio_tc.c", "tc_inbound_state") + "\n" +
 		bpfSourceHelper(t, "wafio_tc.c", "tc_adopt_lookup") + "\n" +
@@ -118,7 +121,7 @@ static int tuple_ok(int i, __be16 sport) {
 /* TC's next look at the flow: the state tc_inbound_state gives it. */
 static void report(const char *name, int state) {
   struct conn_val *e = bpf_map_lookup_elem(&wafio_conntrack, &in), *iv = NULL;
-  int next = tc_inbound_state(&L, &R, out.sport, out.dport, IPPROTO_TCP, now, &iv);
+  int next = tc_inbound_state(&L, &R, out.sport, out.dport, IPPROTO_TCP, 0x18, now, &iv);
   printf("%s state=%d flags=%08x tcp_state=%u lookups=%d tuples=%d%d next=%d\n", name, state,
          e ? (unsigned)e->flags_seen : 0u, e ? (unsigned)e->tcp_state : 0u, lookups,
          lookups > 0 ? tuple_ok(0, out.dport) : 9, lookups > 1 ? tuple_ok(1, 0) : 9, next);
@@ -126,7 +129,7 @@ static void report(const char *name, int state) {
 static void verify(const char *name, int v6, __u32 xdp_flags, __u32 tcp_flags, int socks, __u32 conn_state) {
   setup(v6, socks, conn_state);
   struct conn_val *iv = xdp_saw(xdp_flags);
-  report(name, tc_confirm_inbound(&skb, &out, iv, tcp_flags, now));
+  report(name, tc_confirm_inbound(&skb, &out, iv, tcp_flags | INBOUND_FRESH << 8, now));
 }
 static void adopt(const char *name, int socks, __u32 conn_state) {
   setup(0, socks, conn_state);
@@ -160,9 +163,9 @@ int main(void) {
   verify("syn_accepted", 0, 0x12, 0x10, BOTH, BPF_TCP_ESTABLISHED);
   /* Without the scratch value only the SYN-ACK verifies; nothing is adopted. */
   setup(0, BOTH, BPF_TCP_ESTABLISHED); no_scratch = 1;
-  report("no_scratch_accepted", tc_confirm_inbound(&skb, &out, xdp_saw(0x18), 0x18, now));
+  report("no_scratch_accepted", tc_confirm_inbound(&skb, &out, xdp_saw(0x18), 0x18 | INBOUND_FRESH << 8, now));
   setup(0, NONE, 0); no_scratch = 1;
-  report("no_scratch_syn_answered", tc_confirm_inbound(&skb, &out, xdp_saw(0x02), 0x12, now));
+  report("no_scratch_syn_answered", tc_confirm_inbound(&skb, &out, xdp_saw(0x02), 0x12 | INBOUND_FRESH << 8, now));
   setup(0, BOTH, BPF_TCP_ESTABLISHED); no_scratch = 1;
   report("no_scratch_adopt", tc_confirm_inbound(&skb, &out, NULL, 0x18, now));
   /* No entry in either direction (adoption): the entry it writes is

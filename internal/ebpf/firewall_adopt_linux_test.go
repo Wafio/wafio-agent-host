@@ -277,29 +277,27 @@ func TestKernelMidFlowWithoutListenerIsHostOpened(t *testing.T) {
 }
 
 // Only a plain ACK is adopted: SYN-ACK, FIN and RST of a mid-flow packet keep
-// their handling, a connection and listener or not.
+// their handling, a connection and listener or not. The reset passes without
+// an entry (TestKernelResetOfUnknownConnection).
 func TestKernelListenerAdoptsOnlyPlainAck(t *testing.T) {
 	lc := establishedLoopback(t, "tcp4")
 	for _, tc := range []struct {
 		name  string
 		flags byte
+		want  uint32
 		entry bool
 	}{
-		{"psh-ack", 0x18, true},
-		{"syn-ack", 0x12, false},
-		{"fin-ack", 0x11, false},
-		{"rst-ack", 0x14, false},
+		{"psh-ack", 0x18, tcOK, true},
+		{"syn-ack", 0x12, tcShot, false},
+		{"fin-ack", 0x11, tcShot, false},
+		{"rst-ack", 0x14, tcOK, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			xdp, c := packetPair(t)
 			putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
 			putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultEgress: 1})
-			want := uint32(tcShot)
-			if tc.entry {
-				want = tcOK
-			}
-			if got := runTC(t, c, tcp4(lc.host, lc.host, lc.srvPort, lc.cliPort, tc.flags)); got != want {
-				t.Fatalf("verdict %d want %d", got, want)
+			if got := runTC(t, c, tcp4(lc.host, lc.host, lc.srvPort, lc.cliPort, tc.flags)); got != tc.want {
+				t.Fatalf("verdict %d want %d", got, tc.want)
 			}
 			var in ConnVal
 			err := xdp.Maps[mapConntrack].Lookup(connKey4(lc.host, lc.host, lc.cliPort, lc.srvPort), &in)
@@ -336,8 +334,7 @@ func TestKernelFutureTimestampToleratedForOneSecond(t *testing.T) {
 			name  string
 			ahead uint64
 			want  uint32
-			kept  bool
-		}{{"500 ms ahead", skew, xdpPas, true}, {"5 s ahead", 5_000_000_000, xdpDrp, false}} {
+		}{{"500 ms ahead", skew, xdpPas}, {"5 s ahead", 5_000_000_000, xdpDrp}} {
 			t.Run(tc.name, func(t *testing.T) {
 				xdp, _ := packetPair(t)
 				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
@@ -347,9 +344,8 @@ func TestKernelFutureTimestampToleratedForOneSecond(t *testing.T) {
 				if got := runPacket(t, xdp, tcp4(remote, local, 443, 40000, 0x10)); got != tc.want {
 					t.Fatalf("verdict %d want %d", got, tc.want)
 				}
-				var cv ConnVal
-				if err := xdp.Maps[mapConntrack].Lookup(key, &cv); (err == nil) != tc.kept {
-					t.Fatalf("entry kept=%v want %v (%v)", err == nil, tc.kept, err)
+				if flowEntry(t, xdp, key) == nil {
+					t.Fatal("the entry of a host flow is gone")
 				}
 			})
 		}

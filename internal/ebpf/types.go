@@ -20,6 +20,9 @@ import (
 
 // BPF map key and value types. They must match the C structs in wafio_common.h.
 
+// HookXDP is how Repair and LostHooks name the XDP hook.
+const HookXDP = "XDP"
+
 // IPKey mirrors struct ip_key (20 bytes, packed).
 type IPKey struct {
 	Family uint8    // AF_INET=2, AF_INET6=10
@@ -54,6 +57,7 @@ func (k IPKey) IsWildcard() bool { return k.Family == 0xFD || k.Family == 0xFE }
 // HostFirewallEnv is what the lockout guard needs from the running host.
 type HostFirewallEnv struct {
 	SSHPorts         []uint16 // detected SSH listeners; empty = 22 assumed
+	NamedSSHPorts    []uint16 // every port a process named sshd or dropbear listens on
 	ControlPlanePort uint16   // port of the configured control plane; 0 = 9090
 	Exemptions       bool     // attached objects carry the reply and control-plane exemptions
 	// ControlPlaneUnpinned: a control plane is configured but the dataplane
@@ -232,8 +236,9 @@ const (
 	ConnOutbound uint32 = 1 << 31 // CONN_OUTBOUND: TC entry of a flow this host opened
 	ConnReply    uint32 = 1 << 30 // CONN_REPLY: XDP entry of the remote side of such a flow
 	ConnVerified uint32 = 1 << 29 // CONN_VERIFIED: XDP entry TC confirmed as an inbound connection
-	// ConnHostAcked: CONN_HOST_ACKED, the host sent a segment without SYN or
-	// RST on the inbound connection (the rate-limit exemption).
+	// ConnHostAcked: CONN_HOST_ACKED, the host sent a segment on the inbound
+	// connection that only an accepted one sends (the rate-limit exemption).
+	// Bits 8 to 27 are CONN_SYN_ACKED.
 	ConnHostAcked uint32 = 1 << 28
 )
 
@@ -442,25 +447,29 @@ type ManagerConfig struct {
 
 // Status reports the runtime state of the eBPF subsystem.
 type Status struct {
-	PerfLostSamples     uint64                `json:"perf_lost_samples"`
-	DecodeFailures      uint64                `json:"decode_failures"`
-	QueueDropped        uint64                `json:"queue_dropped"`
-	QueueDepth          int                   `json:"queue_depth"`
-	EgressIPv6Supported bool                  `json:"egress_ipv6_supported"`
-	CoverageWarnings    []string              `json:"coverage_warnings"`
-	Running             bool                  `json:"running"`
-	Interface           string                `json:"interface,omitempty"`
-	InterfaceIdx        int                   `json:"interface_idx,omitempty"`
-	XDPAttached         bool                  `json:"xdp_attached"`
-	TCIngress           bool                  `json:"tc_ingress_attached"`
-	TCEgress            bool                  `json:"tc_egress_attached"`
-	XDPMode             string                `json:"xdp_mode,omitempty"`
-	StartedAt           time.Time             `json:"started_at,omitempty"`
-	UptimeSeconds       float64               `json:"uptime_seconds,omitempty"`
-	PinPath             string                `json:"pin_path,omitempty"`
-	KernelVersion       string                `json:"kernel_version,omitempty"`
-	Config              *FullConfigAPI        `json:"config,omitempty"`
-	PortPolicies        *PortPoliciesSnapshot `json:"port_policies,omitempty"`
+	PerfLostSamples     uint64    `json:"perf_lost_samples"`
+	DecodeFailures      uint64    `json:"decode_failures"`
+	QueueDropped        uint64    `json:"queue_dropped"`
+	QueueDepth          int       `json:"queue_depth"`
+	EgressIPv6Supported bool      `json:"egress_ipv6_supported"`
+	CoverageWarnings    []string  `json:"coverage_warnings"`
+	Running             bool      `json:"running"`
+	Interface           string    `json:"interface,omitempty"`
+	InterfaceIdx        int       `json:"interface_idx,omitempty"`
+	XDPAttached         bool      `json:"xdp_attached"`
+	TCIngress           bool      `json:"tc_ingress_attached"`
+	TCEgress            bool      `json:"tc_egress_attached"`
+	XDPMode             string    `json:"xdp_mode,omitempty"`
+	StartedAt           time.Time `json:"started_at,omitempty"`
+	UptimeSeconds       float64   `json:"uptime_seconds,omitempty"`
+	PinPath             string    `json:"pin_path,omitempty"`
+	KernelVersion       string    `json:"kernel_version,omitempty"`
+	// DownReason says why the firewall, or a part of it, is not in place, and
+	// NextRetryAt when it is tried again.
+	DownReason   string                `json:"down_reason,omitempty"`
+	NextRetryAt  time.Time             `json:"next_retry_at,omitzero"`
+	Config       *FullConfigAPI        `json:"config,omitempty"`
+	PortPolicies *PortPoliciesSnapshot `json:"port_policies,omitempty"`
 	// MapSizing: the scale the firewall maps were sized with and how full each
 	// one is. Absent when the maps were not sized.
 	MapSizing *MapSizing `json:"map_sizing,omitempty"`
@@ -550,6 +559,7 @@ type Event struct {
 	Action    string    `json:"action"`
 	Reason    string    `json:"reason"`
 	TCPFlags  string    `json:"tcp_flags,omitempty"`
+	ICMPType  *uint8    `json:"icmp_type,omitempty"` // a pointer: type 0 is echo reply
 	PktLen    uint32    `json:"pkt_len"`
 	RuleID    uint32    `json:"rule_id,omitempty"`
 	// GeoMode names the geo mode that dropped a geoblock event ("block" or
@@ -733,6 +743,11 @@ func (ev *PerfEventData) ToEvent() Event {
 	}
 	if ev.Proto == 6 { // TCP
 		e.TCPFlags = tcpFlagsString(ev.TCPFlags)
+	}
+	// Only these events carry the type, 255 (ICMP_TYPE_UNREAD) when it was cut off.
+	if ev.Reason == EventReasonPortPolicy && (ev.Proto == 1 || ev.Proto == 58) && ev.TCPFlags != 255 {
+		icmpType := ev.TCPFlags
+		e.ICMPType = &icmpType
 	}
 	if ev.Reason == EventReasonGeoblock {
 		switch ev.RuleID {

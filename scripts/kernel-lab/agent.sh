@@ -19,7 +19,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/agent-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-image=wafio-kernel-lab:1
+image=wafio-kernel-lab:5
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
@@ -57,7 +57,6 @@ docker build -q -t "$image" "$lab" >/dev/null
 [ -c /dev/kvm ] || { echo "kernel-lab: the scenarios are timed and need /dev/kvm" >&2; exit 1; }
 for k in "${kernels[@]}"; do
   fetch "$k"
-  fetch_modules "$k"
   userland "$k"
 done
 # LAB_PREPARE=1 stops here, so that only the VMs have to run under a lock.

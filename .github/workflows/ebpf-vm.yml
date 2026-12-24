@@ -37,7 +37,7 @@ jobs:
           cache-dependency-path: go.sum
       # The script pins -mcpu=v1, so the objects also load on kernels before 5.12.
       - name: Build BPF objects
-        run: ./scripts/build-ebpf.sh
+        run: BPF_DOCKER=1 ./scripts/build-ebpf.sh
       - name: Check every object was produced
         run: |
           for o in wafio_xdp.o wafio_tc.o wafio_trace.o; do
@@ -120,6 +120,9 @@ jobs:
           # Every scenario opens sockets, BPF maps and objects: the default 1024
           # ran out across scenarios ("too many open files" loading the object).
           ulimit -n 65536
+          # An agent that looks for containers would start Docker through its socket
+          # unit, and Docker drops the forwarded packets of the scenarios.
+          systemctl stop docker.socket docker.service 2>/dev/null || true
           cd /host
           # /host is a 9p mount served by the QEMU process on the runner, whose
           # own descriptor limit the slirp port-forward connections share: read
@@ -128,9 +131,10 @@ jobs:
           cp -r /host/build/ebpf /tmp/wafio-bpf/
           WAFIO_TEST_BPF_DIR=/tmp/wafio-bpf/ebpf ./build/ebpf-kernel.test -test.count=1 -test.v -test.run '^TestBPFObjectsPassVerifier$'
           # The protected image tests name a file by its inode generation, which
-          # the tmpfs on /tmp does not report; the root disk is ext4.
-          mkdir -p /root/wafio-images
-          WAFIO_TEST_IMAGE_DIR=/root/wafio-images \
+          # the tmpfs on /tmp does not report; the root disk is ext4. The root of
+          # a user namespace has to reach them, so they are not under /root.
+          mkdir -p /srv/wafio-images
+          WAFIO_TEST_IMAGE_DIR=/srv/wafio-images \
           WAFIO_TEST_BPF_DIR=/tmp/wafio-bpf/ebpf WAFIO_TRACE_FORK_TEST_OBJECT=/tmp/wafio-bpf/ebpf/wafio_trace.o \
             ./build/ebpf-kernel.test -test.count=1 -test.v -test.run 'TestKernel|TestForkTracepointKernelABI'
           # Lockout and Kill scenarios. They run over this SSH session: if one
@@ -225,9 +229,14 @@ jobs:
   # lsm=lockdown,yama,bpf in QEMU instead (scripts/kernel-lab/run.sh, the same
   # script as on a lab host).
   kernel-lab:
-    name: BPF-LSM in distribution kernels
+    name: BPF-LSM in distribution kernels (${{ matrix.kernel }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
+        kernel: ${{ fromJSON(inputs.all_kernels && '["debian11","ubuntu2204","debian12","ubuntu2404","debian13","ubuntu2604"]' || '["debian11","debian13"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -235,12 +244,10 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
-      - name: Boot the kernels
+      - name: Boot the kernel
         env:
-          ALL: ${{ inputs.all_kernels }}
-        run: |
-          # Default Debian 11 (5.10, the oldest) and Debian 13 (6.12); all six with all_kernels.
-          if [ "$ALL" = true ]; then scripts/kernel-lab/run.sh; else scripts/kernel-lab/run.sh debian11 debian13; fi
+          KERNEL: ${{ matrix.kernel }}
+        run: scripts/kernel-lab/run.sh "$KERNEL"
       - name: Console logs
         if: failure()
         run: tail -n 200 build/kernel-lab/*.log || true

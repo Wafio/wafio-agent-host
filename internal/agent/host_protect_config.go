@@ -32,18 +32,41 @@ const EnvEBPFMapScale = "WAFIO_EBPF_MAP_SCALE"
 // when the flag was not given.
 const EnvLSMDeny = "WAFIO_LSM_DENY"
 
-// LoadLSMDeny resolves whether Kill policies deny through BPF-LSM: the flag
-// when it was given, else the environment. An invalid value stops the agent.
+// LoadLSMDeny resolves the host's own setting for Kill blocking: the flag
+// when it was given, else the environment. Off set by either also keeps the
+// control plane from turning it on. An invalid value stops the agent.
 func (c *HostConfig) LoadLSMDeny(getenv func(string) string, flagSet bool) error {
-	if flagSet {
-		return nil
-	}
-	if v := strings.TrimSpace(getenv(EnvLSMDeny)); v != "" {
+	if !flagSet {
+		v := strings.TrimSpace(getenv(EnvLSMDeny))
+		if v == "" {
+			return nil
+		}
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return fmt.Errorf("%s: invalid boolean %q", EnvLSMDeny, v)
 		}
 		c.LSMDeny = b
+	}
+	c.LSMHostOff = !c.LSMDeny
+	return nil
+}
+
+// EnvServerRequireHTTPS refuses the HTTP push over plain http to a host that is
+// not this one's loopback.
+const EnvServerRequireHTTPS = "WAFIO_SERVER_REQUIRE_HTTPS"
+
+// LoadServerRequireHTTPS resolves ServerRequireHTTPS: the flag when it was
+// given, else the environment.
+func (c *HostConfig) LoadServerRequireHTTPS(getenv func(string) string, flagSet bool) error {
+	if flagSet {
+		return nil
+	}
+	if v := strings.TrimSpace(getenv(EnvServerRequireHTTPS)); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("%s: invalid boolean %q", EnvServerRequireHTTPS, v)
+		}
+		c.ServerRequireHTTPS = b
 	}
 	return nil
 }

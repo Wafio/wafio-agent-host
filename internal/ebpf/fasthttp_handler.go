@@ -8,11 +8,13 @@ import (
 	"log"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/valyala/fasthttp"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 var errInvalidJSON = errors.New("body is not valid JSON (expected object or array)")
@@ -269,7 +271,7 @@ func (h *FastHTTPHandler) addBlocklist(ctx *fasthttp.RequestCtx) {
 			return
 		}
 	}
-	if !h.requireRunning(ctx) {
+	if refuseHugeTTL(ctx, req.Entries...) || !h.requireRunning(ctx) {
 		return
 	}
 	if req.Origin == "jail" {
@@ -307,8 +309,12 @@ func (h *FastHTTPHandler) addBlocklist(ctx *fasthttp.RequestCtx) {
 // addJail jails single addresses for their TTL. The jail map is not part
 // of the desired state, so no lockout check applies: an address the
 // allowlist names passes despite a jail entry, and a single address never
-// trips the family-wide guard.
+// trips the family-wide guard. A push with the jail token goes through PushToJail.
 func (h *FastHTTPHandler) addJail(ctx *fasthttp.RequestCtx, entries []IPEntry) {
+	add := h.Manager.AddToJail
+	if JailTokenPush(ctx) {
+		add = h.Manager.PushToJail
+	}
 	var errs []string
 	added := 0
 	full := false
@@ -317,7 +323,7 @@ func (h *FastHTTPHandler) addJail(ctx *fasthttp.RequestCtx, entries []IPEntry) {
 			errs = append(errs, entry.IP+": a jail entry needs ttl_ms")
 			continue
 		}
-		if err := h.Manager.AddToJail(entry.IP, time.Duration(entry.TTLMs)*time.Millisecond); err != nil {
+		if err := add(entry.IP, time.Duration(entry.TTLMs)*time.Millisecond); err != nil {
 			errs = append(errs, entry.IP+": "+err.Error())
 			full = full || errors.Is(err, ErrIPListCapacity)
 		} else {
@@ -336,37 +342,33 @@ func (h *FastHTTPHandler) addJail(ctx *fasthttp.RequestCtx, entries []IPEntry) {
 	writeJSON(ctx, fasthttp.StatusOK, resp)
 }
 
-// blocklistEntryIsLocal reports whether an ingress blocklist entry (single IP
-// or CIDR) names, or covers, loopback or the unspecified address. A /0 prefix
-// (any spelling of the 0.0.0.0/0 and ::/0 wildcards) is a distinct, validated
-// feature and stays accepted; any other prefix is refused when it overlaps
-// 127.0.0.0/8 or ::1 or has an unspecified base address.
-func blocklistEntryIsLocal(entry string) bool {
-	entry = strings.TrimSpace(entry)
-	if strings.Contains(entry, "/") {
-		p, err := netip.ParsePrefix(entry)
-		if err != nil {
-			return false // the manager reports malformed entries
-		}
-		if p.Bits() == 0 {
-			return false
-		}
-		if p.Addr().Is4In6() && p.Bits() >= 96 {
-			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-			if p.Bits() == 0 {
-				return false
-			}
-		}
-		return p.Addr().IsUnspecified() ||
-			p.Overlaps(netip.MustParsePrefix("127.0.0.0/8")) ||
-			p.Overlaps(netip.MustParsePrefix("::1/128"))
-	}
-	a, err := netip.ParseAddr(entry)
-	if err != nil {
+// refuseHugeTTL answers 400 when an entry's ttl_ms is above maxTTLMs.
+func refuseHugeTTL(ctx *fasthttp.RequestCtx, entries ...IPEntry) bool {
+	if !slices.ContainsFunc(entries, func(e IPEntry) bool { return e.TTLMs > maxTTLMs }) {
 		return false
 	}
-	a = a.Unmap()
-	return a.IsLoopback() || a.IsUnspecified()
+	writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{
+		"error": "ttl_ms is above 100 years; leave it out for an entry without expiry",
+		"code":  "TTL_TOO_LARGE",
+	})
+	return true
+}
+
+// blocklistEntryIsLocal reports whether an ingress blocklist entry (address,
+// CIDR or range) names, or covers, loopback or the unspecified address. A /0
+// prefix (any spelling of the 0.0.0.0/0 and ::/0 wildcards) is a distinct,
+// validated feature and stays accepted; any other prefix is refused when it
+// overlaps 127.0.0.0/8 or ::1 or has an unspecified base address.
+func blocklistEntryIsLocal(entry string) bool {
+	prefixes, err := IPListPrefixes(entry)
+	if err != nil {
+		return false // the manager reports malformed entries
+	}
+	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool {
+		return p.Bits() != 0 && (p.Addr().IsUnspecified() ||
+			p.Overlaps(netip.MustParsePrefix("127.0.0.0/8")) ||
+			p.Overlaps(netip.MustParsePrefix("::1/128")))
+	})
 }
 
 func (h *FastHTTPHandler) deleteBlocklist(ctx *fasthttp.RequestCtx) {
@@ -414,6 +416,9 @@ func (h *FastHTTPHandler) addAllowlist(ctx *fasthttp.RequestCtx) {
 	}
 	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	if refuseHugeTTL(ctx, req.Entries...) {
 		return
 	}
 	// Ports: normalised here, refused when the attached object
@@ -641,13 +646,18 @@ func (h *FastHTTPHandler) addPortPolicy(ctx *fasthttp.RequestCtx) {
 		})
 		return
 	}
+	for _, req := range policies {
+		if refuseHugeTTL(ctx, IPEntry{TTLMs: req.TTLMs}) {
+			return
+		}
+	}
 	var (
 		added int
 		errs  []string
 		valid []PortPolicyAPI
 	)
 	for _, req := range policies {
-		if req.Port == 0 {
+		if _, ok := hostpolicy.RuleProtocolNumber(req.Proto); req.Port == 0 && !ok {
 			errs = append(errs, "port is required")
 			continue
 		}
@@ -747,7 +757,7 @@ func (h *FastHTTPHandler) deletePortPolicy(ctx *fasthttp.RequestCtx) {
 	if req.Direction == "" {
 		req.Direction = string(ctx.QueryArgs().Peek("direction"))
 	}
-	if req.Port == 0 {
+	if _, ok := hostpolicy.RuleProtocolNumber(req.Proto); req.Port == 0 && !ok {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{
 			"error": "port is required (via JSON body or ?port=<n>)",
 		})
@@ -842,6 +852,9 @@ func (h *FastHTTPHandler) addEgressBlocklist(ctx *fasthttp.RequestCtx) {
 	}
 	if req.IP == "" {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "ip is required"})
+		return
+	}
+	if refuseHugeTTL(ctx, IPEntry{TTLMs: req.TTLMs}) {
 		return
 	}
 	defer LockFirewallWrites()()

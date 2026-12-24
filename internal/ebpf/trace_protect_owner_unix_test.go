@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -147,19 +148,59 @@ func TestHostExeCheckRefusesWhatOthersCanWrite(t *testing.T) {
 
 	// A replaced image has no file at the path to compare with: it is the
 	// running inode itself that must be root's alone, on the filesystem of the
-	// directory its path names. The file now at the path is not looked at.
+	// directory its path names. The file now at the path is not looked at. It
+	// has no name left: the process still runs it, as /proc/self/fd says it.
 	deleted := exe + " (deleted)"
-	run(other)
+	gone := filepath.Join(dir, "gone")
+	if err := os.WriteFile(gone, []byte("g"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	image := fmt.Sprintf("/proc/self/fd/%d", held.Fd())
+	run(image)
+	// A file that still has a name is not a replaced image, whatever the link
+	// of the process says.
+	for _, name := range []string{gone, filepath.Join(dir, "gone.bak")} {
+		if name != gone {
+			if err := os.Rename(gone, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, path := check(deleted); got != triNo || path != "" {
+			t.Errorf("a running file still named %s: %v %q, want no and silent", filepath.Base(name), got, path)
+		}
+	}
+	// The name dpkg keeps it under while it unpacks the package is the exception.
+	if err := os.Link(filepath.Join(dir, "gone.bak"), file+".dpkg-tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if got, path := check(deleted); got != triYes || path != "" {
+		t.Errorf("the old file of a dpkg unpack: %v %q, want yes", got, path)
+	}
+	// Once the last name is gone the answer is yes again, with no restart.
+	for _, name := range []string{file + ".dpkg-tmp", filepath.Join(dir, "gone.bak")} {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got, path := check(deleted); got != triYes || path != "" {
 		t.Fatalf("a replaced image only its owner can write: %v %q, want yes", got, path)
 	}
 	for _, mode := range []os.FileMode{0o775, 0o757, 0o777} {
-		set(other, mode)
+		if err := held.Chmod(mode); err != nil {
+			t.Fatal(err)
+		}
 		if got, path := check(deleted); got != triNo || path != deleted {
 			t.Errorf("a replaced image with mode %o: %v %q, want no naming %s", mode, got, path, deleted)
 		}
 	}
-	set(other, 0o755)
+	if err := held.Chmod(0o755); err != nil {
+		t.Fatal(err)
+	}
 	trustedUID = uint32(os.Getuid()) + 1
 	if got, path := check(deleted); got != triNo || path != deleted {
 		t.Errorf("a replaced image of another owner than the trusted one: %v %q, want no naming %s", got, path, deleted)
@@ -173,6 +214,42 @@ func TestHostExeCheckRefusesWhatOthersCanWrite(t *testing.T) {
 	if got, _ := check("/opt/missing/agentd (deleted)"); got != triNo {
 		t.Errorf("a replaced image whose directory is not on the host: %v, want no", got)
 	}
+	// A file that carries the suffix in its name was not replaced, whether the
+	// name is the host's or only in the process's own view, and not either when
+	// the process later covers the name.
+	view := filepath.Join(base, "view")
+	own := filepath.Join(view, deleted)
+	if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, own); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(view, filepath.Join(pidDir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	run(other)
+	if got, _ := check(deleted); got != triNo {
+		t.Errorf("a file named like a replaced image in the process's view: %v, want no", got)
+	}
+	if err := os.Remove(own); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := check(deleted); got != triNo {
+		t.Errorf("a file whose name the process's view no longer shows: %v, want no", got)
+	}
+	if err := os.Remove(filepath.Join(pidDir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	named := file + " (deleted)"
+	if err := os.WriteFile(named, []byte("z"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(named)
+	if got, _ := check(deleted); got != triNo {
+		t.Errorf("a file named like a replaced image: %v, want no", got)
+	}
+	run(image)
 	// An image on another filesystem than its directory is another file whatever
 	// its owner: a copy a container or a mount put there.
 	if st, err := os.Stat("/proc/self/status"); err == nil {

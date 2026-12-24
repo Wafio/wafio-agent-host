@@ -9,10 +9,19 @@ import (
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
+// rearmXDP and setKillBlocking are replaced in tests.
+var (
+	rearmXDP        = (*wafebpf.Manager).RearmXDP
+	setKillBlocking = (*wafebpf.TraceManager).SetKillBlocking
+)
+
 // applyEBPFBundle is the single dispatcher for all BundleUpdate payloads
 // received by the eBPF/host agent. It routes to the appropriate handler
 // based on which top-level keys are present.
 func applyEBPFBundle(bundleJSON []byte, generation int64) error {
+	// A firewall that is starting late gets its saved policy first.
+	firewallStartMu.Lock()
+	defer firewallStartMu.Unlock()
 	return applyEBPFBundleWith(bundleJSON, generation, true)
 }
 
@@ -27,6 +36,19 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 	var state *ebpfDesiredState
 	scopedSkipped := 0
 	policyRaw, hasPolicies := keys["trace_policies"]
+	// The choice goes in first, so that a refused policy set does not hold back an
+	// "off". Policies pushed without it mean that nobody chose.
+	if raw, ok := keys["kill_blocking"]; ok || hasPolicies {
+		var choice *bool
+		if ok {
+			if err := json.Unmarshal(raw, &choice); err != nil || choice == nil {
+				return fmt.Errorf("kill_blocking must be true or false")
+			}
+		}
+		if ebpfGRPCTraceMgr != nil {
+			setKillBlocking(ebpfGRPCTraceMgr, choice)
+		}
+	}
 	if hasPolicies {
 		if policies, err = parseBundlePolicies(policyRaw); err != nil {
 			return err
@@ -36,7 +58,11 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 	}
 	if raw, ok := keys["ebpf_state"]; ok {
-		if state, scopedSkipped, err = parseBundleState(raw); err != nil {
+		if state, scopedSkipped, err = parseBundleState(raw, !save); err != nil {
+			// A refused firewall part does not take the trace policies with it.
+			if hasPolicies {
+				err = errors.Join(err, applyTracePoliciesFromBundle(policies))
+			}
 			return err
 		}
 	}
@@ -63,6 +89,7 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 		}
 		if mgr := ebpfGRPCEBPFMgr; mgr != nil {
 			mgr.SetAllowlistScopedSkipped(scopedSkipped)
+			rearmXDP(mgr)
 		}
 		if save {
 			saveLastGoodFirewall(keys["ebpf_state"], generation)
@@ -84,7 +111,7 @@ func parseHostBundleSections(bundleJSON []byte) (map[string]json.RawMessage, err
 		return nil, fmt.Errorf("empty host bundle")
 	}
 	for kind := range keys {
-		if kind != "trace_policies" && kind != "ebpf_state" {
+		if kind != "trace_policies" && kind != "kill_blocking" && kind != "ebpf_state" {
 			return nil, fmt.Errorf("unsupported host bundle section %q", kind)
 		}
 	}
@@ -124,8 +151,8 @@ func parseBundlePolicies(raw json.RawMessage) ([]wafebpf.EnforcementPolicy, erro
 
 // parseBundleState decodes and validates the ebpf_state section before
 // anything is applied. skipped counts the port-scoped allowlist entries this
-// agent leaves out.
-func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int, err error) {
+// agent leaves out. restoring: the section is the saved policy.
+func parseBundleState(raw json.RawMessage, restoring bool) (state *ebpfDesiredState, skipped int, err error) {
 	if string(raw) == "null" {
 		return nil, 0, fmt.Errorf("ebpf_state must be an object")
 	}
@@ -139,6 +166,7 @@ func parseBundleState(raw json.RawMessage) (state *ebpfDesiredState, skipped int
 	// the lockout check, so an entry this agent never enforces cannot
 	// count as an escape hatch.
 	skipped = mergeScopedAllowlist(state, allowlistPortsSupported())
+	state.saved = restoring
 	if err := validateEBPFState(state); err != nil {
 		return nil, 0, refuseApply(err)
 	}
@@ -153,7 +181,7 @@ func captureHostRollback(state *ebpfDesiredState, hasPolicies bool) (func() erro
 	var previousConfig *wafebpf.TraceConfigAPI
 	var previousPolicies []wafebpf.EnforcementPolicy
 	var err error
-	if state != nil && ebpfGRPCEBPFMgr != nil {
+	if state != nil && runningFirewall() != nil {
 		if firewall, err = ebpfGRPCEBPFMgr.CaptureFirewallState(); err != nil {
 			return nil, err
 		}

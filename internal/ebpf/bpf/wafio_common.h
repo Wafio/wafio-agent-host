@@ -27,6 +27,7 @@
 #define RULE_BLOCKLIST  1  /* IP is in block list → drop */
 #define RULE_ALLOWLIST  2  /* IP is in allow list → always pass */
 #define RULE_RATELIMIT  3  /* IP is being rate-limited */
+#define RULE_JAIL_PUSH  4  /* wafio_jail: added with the jail-push token */
 
 /* ── Maximum sizes ───────────────────────────────────────────────────────── */
 
@@ -34,6 +35,7 @@
 #define MAX_ALLOWLIST_SIZE    10000    /* up to 10k IPs in allowlist */
 #define MAX_RATELIMIT_SIZE    100000   /* per-IP rate counters */
 #define MAX_CONNTRACK_SIZE    500000   /* connection tracking entries */
+#define MAX_CONNTRACK_IN_SIZE 100000   /* inbound flows without a handshake */
 #define MAX_METRICS_SIZE      1024     /* per-interface/per-port metrics */
 #define MAX_CONFIG_ENTRIES    64       /* runtime config key-value pairs */
 #define MAX_GEO_ENTRIES       100000   /* IP→country mappings for geo-block */
@@ -148,9 +150,10 @@ struct allow_val {      /* 88 bytes (ebpf.AllowVal) */
 /* Jail: single addresses the WAF agent jails after repeated L7 blocks,
  * kept apart from the operator lists in wafio_jail
  * (ip_key -> ip_list_val, expiry always set). A control-plane push never
- * touches it, so a jail keeps its TTL. It is a HASH table: a full jail
- * refuses a new entry (the agent reports it) and never evicts one, so a jailed
- * address stays jailed until its TTL ends. */
+ * touches it, so a jail keeps its TTL. It is a HASH table: the kernel never
+ * evicts an entry. In a full jail the agent makes room for a push of the jail
+ * token by removing RULE_JAIL_PUSH entries; other entries stay until their
+ * TTL ends. */
 #define MAX_JAIL_SIZE 65536
 
 struct block_val {      /* 40 bytes (ebpf.BlockVal) */
@@ -187,8 +190,8 @@ struct rate_config {
     __u32 action;          /* what to do when limit exceeded: ACTION_DROP or ACTION_LOG */
     __u32 syn_pressure_pps; /* GLOBAL SYN rate triggering pressure mode; 0 = off.
                              * Under pressure: no new state allocation (protects
-                             * LRU tables), SYNs only pass for flows already
-                             * established in conntrack. */
+                             * LRU tables) but in wafio_conntrack_in, SYNs only
+                             * pass for flows already established in conntrack. */
 };
 
 /* ── Connection tracking entry ───────────────────────────────────────────── */
@@ -198,7 +201,7 @@ struct conn_key {
     struct ip_key dst;
     __be16 sport;
     __be16 dport;
-    __u8   proto;         /* IPPROTO_TCP or IPPROTO_UDP */
+    __u8   proto;         /* other than TCP and UDP: both ports are 0 */
     __u8   pad[3];
 } __attribute__((packed));
 
@@ -221,11 +224,15 @@ struct conn_key {
 #define CONN_REPLY    (1U << 30)
 #define CONN_VERIFIED (1U << 29)
 /* CONN_HOST_ACKED: XDP ingress entry of an inbound TCP connection on which
- * TC saw the host send a segment without SYN or RST after the handshake (an
- * ACK or data). Together with CONN_VERIFIED and tcp_state 1 it exempts the
- * connection from the per-IP rate limit; a blind spoofed handshake
- * gets a reset from the host instead (TC then sets tcp_state 3). */
+ * TC saw the host send a segment that only an accepted connection sends
+ * (tc_host_segment). Together with CONN_VERIFIED and tcp_state 1 or 2 it exempts
+ * the connection from the per-IP rate limit. Only the
+ * host closes a CONN_VERIFIED entry, with its FIN or RST, and only its SYN-ACK
+ * starts a new connection on it. */
 #define CONN_HOST_ACKED (1U << 28)
+/* CONN_SYN_ACKED: the low 20 bits of the acknowledgement number of the host's
+ * SYN-ACK. The client's first window is smaller, so an ACK of its data differs. */
+#define CONN_SYN_ACKED 0x0fffff00U
 #define CONN_TCP_TTL_NS 300000000000ULL
 /* Established inbound TCP connections (tcp_state 1) keep their egress reply
  * exemption this long without traffic (the netfilter default for
@@ -233,6 +240,8 @@ struct conn_key {
  * speaks first after five quiet minutes. */
 #define CONN_TCP_EST_TTL_NS 432000000000000ULL
 #define CONN_UDP_TTL_NS 30000000000ULL
+/* How long TC ingress checks frames after XDP could not read their ports. */
+#define L4_CUT_TTL_NS 1000000000ULL
 
 /* ct_fresh: a conntrack entry last seen at `last` is fresh at `now` when it is
  * younger than ttl. A timestamp up to 1 s in the future also counts as fresh:
@@ -284,7 +293,7 @@ struct perf_event_data {
     __u8   proto;
     __u8   action;          /* ACTION_ALLOW/DROP/LOG */
     __u8   reason;          /* see EVENT_REASON_* below */
-    __u8   tcp_flags;
+    __u8   tcp_flags;       /* ICMP and ICMPv6: the message type */
     __u32  pkt_len;
     __u32  rule_id;         /* which rule triggered (for audit) */
 } __attribute__((packed));
@@ -412,8 +421,20 @@ struct port_policy_config {
     __u32 enabled;           /* master enable for port policies */
     __u32 default_ingress;   /* 0=allow-all, 1=deny-all (allowlist mode) */
     __u32 default_egress;    /* 0=allow-all, 1=deny-all (allowlist mode) */
-    __u32 pad;
+    __u32 other_proto;       /* OTHER_PROTO_*: bits 0-7 ingress, 8-15 egress;
+                              * CP_EGRESS_AGENTS in bits 16-23 */
 };
+
+/* Only root and the users in wafio_agent_uids open connections to the control
+ * plane past the egress policy. Any other value lets every process. */
+#define CP_EGRESS_AGENTS      1
+
+/* What a default deny does with a protocol other than TCP and UDP that no
+ * rule names. A protocol rule is a port rule with port 0 and the protocol
+ * number. An unknown value means OTHER_PROTO_ALLOW. */
+#define OTHER_PROTO_ALLOW     0
+#define OTHER_PROTO_ESSENTIAL 1
+#define OTHER_PROTO_DENY      2
 
 /* Maximum entries for port policy maps */
 #define MAX_PORT_POLICIES     4096

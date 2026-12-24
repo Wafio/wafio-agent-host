@@ -15,8 +15,8 @@
 # scripts/release.sh of wafio-release takes the directory (--host-agent), adds the installer, packs the bundle and
 # signs it. Nothing here is signed or uploaded. Bundle layout: deploy/BUNDLE.md of wafio-release.
 #
-# Needs: the Go toolchain named in go.mod, and clang or Docker (BPF objects). With --rust, Docker instead of Go; the
-# crates are kept in WAFIO_CACHE_DIR, default ~/.cache/wafio-dist.
+# Needs: the Go toolchain named in go.mod, and Docker (BPF objects). With --rust, Docker instead of Go; the crates
+# are kept in WAFIO_CACHE_DIR, default ~/.cache/wafio-dist.
 set -euo pipefail
 
 usage="usage: scripts/build-dist.sh [--rust] vX.Y.Z"
@@ -62,7 +62,8 @@ echo "[1/3] eBPF objects"
 # A release always builds the default objects into build/ebpf at -mcpu=v1. BPF_OUT_DIR or BPF_EXTRA_CFLAGS left in the
 # environment would otherwise write them elsewhere, or build objects that older kernels reject, while this script copies
 # from the fixed build/ebpf.
-env -u BPF_OUT_DIR -u BPF_EXTRA_CFLAGS "$root/scripts/build-ebpf.sh"
+# BPF_DOCKER=1: a release is built with the compiler and headers build-ebpf.sh pins, not the ones of this machine.
+env -u BPF_OUT_DIR -u BPF_EXTRA_CFLAGS BPF_DOCKER=1 "$root/scripts/build-ebpf.sh"
 
 echo "[2/3] wafio-host-agent $version (linux/amd64)"
 rm -rf "$out"

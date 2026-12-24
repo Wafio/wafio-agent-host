@@ -140,8 +140,10 @@ func (q *telemetryRetention) snapshot() telemetryDelivery {
 	s.PendingBatches = len(q.batches)
 	return s
 }
+
+// hasCapacity gates the drain: add must not refuse the batch drained next.
 func (q *telemetryRetention) hasCapacity() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.batches) < q.maxBatches && q.stats.PendingBytes < q.maxBytes-(1<<20)
+	return len(q.batches) < q.maxBatches && q.stats.PendingBytes < q.maxBytes-telemetryBatchReserve
 }

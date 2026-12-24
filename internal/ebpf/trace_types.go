@@ -11,9 +11,12 @@ import (
 
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
-	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
-	// the operation where the kernel runs BPF-LSM. Off: Kill only kills.
+	// LSMDeny: the host's own setting for Kill blocking, in force while the control plane
+	// sent no choice. Blocking loads wafio_lsm.o (next to ObjectPath), so Kill policies
+	// deny the operation where the kernel runs BPF-LSM. Off: Kill only kills.
 	LSMDeny bool
+	// LSMHostOff: the host set blocking off, so the control plane cannot turn it on.
+	LSMHostOff bool
 
 	// Protected processes are never killed by enforcement. Names are added to
 	// DefaultProtectedProcessNames and match the executable basename in a
@@ -28,6 +31,16 @@ type TraceManagerConfig struct {
 	// ComputeMapSizes). The zero value leaves them at the sizes the object
 	// declares.
 	MapSizes MapSizes
+}
+
+// KillBlockingWanted reports whether Kill policies are to deny on this host: by the
+// choice of the control plane, or by the host's own setting while nobody chose (nil). A
+// host set to off takes no "on".
+func (c TraceManagerConfig) KillBlockingWanted(choice *bool) bool {
+	if choice == nil {
+		return c.LSMDeny
+	}
+	return *choice && !c.LSMHostOff
 }
 
 // ProtectedConfig returns the protected-process part of the configuration.
@@ -58,10 +71,11 @@ const traceProcProtected uint32 = 1
 
 // proc_flags bits 8+ describe the event (zero from older
 // objects, which also leave Aux zero):
-//   - traceEvtArgsUnreadable (TRACE_EVT_ARGS_UNREADABLE): openat2's open_how
-//     could not be read at the tracepoint; the kernel recorded O_RDWR.
+//   - traceEvtArgsUnreadable (TRACE_EVT_ARGS_UNREADABLE): an argument could not
+//     be read at the tracepoint. On an open it is openat2's open_how, recorded
+//     as O_RDWR; on any other event a path or an address, left empty.
 //   - traceEvtDirfds (TRACE_EVT_DIRFDS): a rename event carries its old
-//     dirfd in Detail and its new dirfd in Aux.
+//     dirfd in Detail and its new dirfd in Aux; a chown event its dirfd in Aux.
 //   - traceEvtOpenResult (TRACE_EVT_OPEN_RESULT): an open event whose RetVal
 //     is the result of the open (a descriptor or a negative errno). Without
 //     it the result was not recorded: an older object, an exit probe that is
@@ -70,11 +84,13 @@ const traceProcProtected uint32 = 1
 //     left the kernel before it returned. An open held for its path is
 //     judged, enforced and routed at exit, so it may carry the result as a
 //     kill candidate or after a kernel Kill.
-//   - traceEvtPathLate (TRACE_EVT_PATH_LATE): an open whose path the entry
+//   - traceEvtPathLate (TRACE_EVT_PATH_LATE): an event whose path the entry
 //     probe could not read. With an empty Filename the path was lost (the
-//     open could not wait for its exit probe, or left before it ran); with
+//     event could not wait for its exit probe, or left before it ran); with
 //     one it was read at exit, from memory another thread may have rewritten
-//     since the kernel copied the path.
+//     since the kernel copied the path. An exec has the kernel's copy.
+//
+// The others are in trace_event_marks.go.
 const (
 	traceEvtArgsUnreadable uint32 = 1 << 8
 	traceEvtDirfds         uint32 = 1 << 9
@@ -110,6 +126,7 @@ type RawTraceEvent struct {
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
+	File            string   // openedFile
 }
 
 // ParseRawTraceEvent decodes a raw wafio_event from the ringbuf.
@@ -147,6 +164,7 @@ func ParseRawTraceEvent(data []byte) (*RawTraceEvent, error) {
 	if len(data) >= TraceEventSizeWithIdentity {
 		e.ProcFlags = binary.LittleEndian.Uint32(data[1432:1436])
 		e.Aux = binary.LittleEndian.Uint32(data[1436:1440])
+		e.File = openedFile(data)
 	}
 	return e, nil
 }
@@ -296,6 +314,8 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 		te.Filename = ""
 	}
 
+	decodeMarkedArgs(r, &te)
+
 	te.ActivityOutcome = "attempt"
 	if r.EventType == TraceExecExit || r.EventType == TraceConnExit ||
 		(r.EventType == TraceOpen && r.ProcFlags&traceEvtOpenResult != 0) {
@@ -316,23 +336,17 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	}
 	// Build richer description based on event type
 	te.Description = buildDescription(te)
-	if r.EventType == TraceOpen && r.ProcFlags&traceEvtArgsUnreadable != 0 {
-		te.ArgsUnreadable = true
-		te.Description += " [open_how unreadable: treated as read-write]"
-	}
-	if r.EventType == TraceOpen && r.ProcFlags&traceEvtPathLate != 0 {
-		if te.Filename == "" {
-			te.Description += " [path unreadable]"
-		} else {
-			te.Description += " [path read at exit]"
-		}
-	}
+	describeMarks(r, &te)
 
 	// Clean absolute paths, materialize relative file paths
 	// against the process CWD (AT_FDCWD only) and re-derive the exact-path
 	// severity before the event reaches policy matching, rule evaluation and
 	// persistence.
 	normalizeEventPaths(r, &te)
+	cut := len(r.File) == len(r.Filename)-1 // the kernel keeps the start of a longer one
+	if r.File != "" && r.File != te.Filename && !(cut && strings.HasPrefix(te.Filename, r.File)) {
+		te.Description += " [reached " + r.File + "]"
+	}
 
 	return te
 }
@@ -679,8 +693,18 @@ type TraceStatus struct {
 	LSMDeniedKilled uint64 `json:"lsm_denied_killed"`
 	// LSMPolicyIDs: the Kill policies that deny on this host (the rest kill only).
 	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
+	// LSMCandidateIDs: the enabled Kill policies the kernel tables can hold, also while
+	// blocking is off. A kernel can still lack a program for some of their operations.
+	LSMCandidateIDs []uint32 `json:"lsm_candidate_ids,omitempty"`
+	// LSMHostOff: the host set blocking off (WAFIO_LSM_DENY=0), so it cannot be turned
+	// on from the control plane.
+	LSMHostOff bool `json:"lsm_host_off,omitempty"`
 	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
 	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
+	// LSMUnsure: operations a Kill policy may have named, not denied because a
+	// condition could not be checked (a path over 255 bytes or 32 levels). The
+	// event of the operation is exported and the kill path decides on it.
+	LSMUnsure uint64 `json:"lsm_unsure"`
 	// Correlation enforcement: the kill chains the agent runs, the processes
 	// they killed and the last steps they armed since start.
 	CorrelationRules int    `json:"correlation_rules"`
@@ -711,6 +735,12 @@ type TraceStatus struct {
 	// 7/8 full (any type); deliberate, unlike kernel_events_dropped. 0 with
 	// an object without trace_shed_stats.
 	KernelEventsShed uint64 `json:"kernel_events_shed"`
+	// KernelRunsSkipped: runs of the trace programs that the kernel left out
+	// since they were loaded, because a thread on that CPU waited inside an
+	// update of a BPF map, of any program, or inside trace_raw_sendmsg. The
+	// event of such a run is lost. Linux counts them from 6.7 on, those of
+	// trace_raw_sendmsg from 5.12 on.
+	KernelRunsSkipped uint64 `json:"kernel_runs_skipped"`
 	// Forwarding filter, set by the host agent's telemetry
 	// stream. ForwardFilter: "off" (no filter on the current stream: every
 	// event is sent), "active", "revision_mismatch" (built for other ingest
@@ -815,6 +845,13 @@ type EnforcementLogEntry struct {
 	// awaitingSince is when a userspace kill entry began waiting for its
 	// signal outcome (RecordSignalOutcome); zero once it has one. Not sent.
 	awaitingSince time.Time
+	// cleared: hidden from GetEnforcementLog, still waiting to be sent.
+	cleared bool
+	// repeat: the same policy failed to kill the same process shortly before.
+	repeat bool
+	// rev grows with every entry added or changed; a stream client remembers
+	// the last one it was sent (EnforcementLogSince).
+	rev uint64
 	// stepDenied: BPF-LSM refused the step that completed this correlation
 	// chain (its arm held it). Not sent; it turns "process exited before the
 	// kill" into the outcome blocked.

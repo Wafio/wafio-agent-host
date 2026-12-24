@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,18 @@ import (
 
 // lsmObjectName is the BPF-LSM object, shipped next to wafio_trace.o.
 const lsmObjectName = "wafio_lsm.o"
+
+// kernelSymbolsPath names the functions of the running kernel. lsmHookFunction is one
+// that every kernel built with BPF-LSM has, lsmCoreFunction one that it has without it:
+// a table that lacks that one (masked in a container) says nothing.
+const (
+	kernelSymbolsPath = "/proc/kallsyms"
+	lsmHookFunction   = "bpf_lsm_bprm_check_security"
+	lsmCoreFunction   = "security_file_open"
+)
+
+// loadLSMObject is replaced in tests.
+var loadLSMObject = loadLSM
 
 const (
 	lsmMapCtl   = "wafio_lsm_ctl"
@@ -38,7 +51,7 @@ const (
 var lsmPrograms = []string{
 	"wafio_lsm_exec", "wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate",
 	"wafio_lsm_connect", "wafio_lsm_send", "wafio_lsm_module_file", "wafio_lsm_module_data", "wafio_lsm_bpf",
-	"wafio_lsm_unlink", "wafio_lsm_rmdir", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown", "wafio_lsm_socket",
+	"wafio_lsm_unlink", "wafio_lsm_rmdir", "wafio_lsm_rename", "wafio_lsm_link", "wafio_lsm_symlink", "wafio_lsm_chmod", "wafio_lsm_chown", "wafio_lsm_socket",
 }
 
 // lsmMaps is the loaded LSM object.
@@ -52,7 +65,7 @@ type lsmMaps struct {
 	paths    *ebpf.Map
 	stats    *ebpf.Map
 	// arms of correlation chains: by tgid, by cgroup, and the latest expiry.
-	armTask, armCgroup, armUntil *ebpf.Map
+	armTask, armCgroup, armUntil lsmArmMap
 
 	mu          sync.Mutex // one writer at a time; guards the fields below
 	armEnd      uint64     // the latest arm expiry written to armUntil
@@ -62,6 +75,16 @@ type lsmMaps struct {
 	paths0      map[string]struct{}
 	last        *lsmTables // last written, nil before the first write
 	policies    []uint32   // Kill policies with a hook whose program is attached
+
+	trim   *time.Timer // runs trimArms
+	trimAt uint64      // the arm expiry it is set for, 0 when it is not set
+}
+
+// lsmArmMap is the part of an arm map the agent uses.
+type lsmArmMap interface {
+	Update(key, value any, flags ebpf.MapUpdateFlags) error
+	Delete(key any) error
+	Lookup(key, valueOut any) error
 }
 
 // lsmQuiesce is how long writeLSM waits between switching policy matching off
@@ -76,21 +99,46 @@ var lsmProgramHook = map[string]int{
 	"wafio_lsm_truncate": lsmHookOpen, "wafio_lsm_connect": lsmHookConnect, "wafio_lsm_send": lsmHookSend,
 	"wafio_lsm_module_file": lsmHookModuleFile, "wafio_lsm_module_data": lsmHookModuleData, "wafio_lsm_bpf": lsmHookBPF,
 	"wafio_lsm_unlink": lsmHookUnlink, "wafio_lsm_rmdir": lsmHookUnlink, "wafio_lsm_rename": lsmHookRename,
+	"wafio_lsm_link": lsmHookRename, "wafio_lsm_symlink": lsmHookRename,
 	"wafio_lsm_chmod": lsmHookChmod, "wafio_lsm_chown": lsmHookChown, "wafio_lsm_socket": lsmHookSocket,
 }
 
-// startLSM attaches wafio_lsm.o when the kernel runs BPF-LSM. A failure is
-// logged and reported in the status, never returned: Kill then only kills.
-// Called by Start with tm.mu held, before the kill routes are first written.
-func (tm *TraceManager) startLSM(protected, traceConfig *ebpf.Map) {
-	plan := planLSM(kernelLSMListPath)
-	if !tm.cfg.LSMDeny {
-		tm.lsmState = plan.State
-		if plan.Attach {
-			tm.lsmState = LSMStateOff
-		}
+// planKernelLSM is planLSM, and tells a kernel that was built without BPF-LSM from one
+// that was booted without it.
+func planKernelLSM(listPath, symbolsPath string) lsmPlan {
+	plan := planLSM(listPath)
+	if plan.State != LSMStateKernelLacksBPF {
+		return plan
+	}
+	table, err := os.Open(symbolsPath)
+	if err != nil {
+		return plan
+	}
+	defer func() { _ = table.Close() }() // read only
+	found, err := kernelFunctions(table, []string{lsmHookFunction, lsmCoreFunction})
+	if err == nil && found[lsmCoreFunction] && !found[lsmHookFunction] {
+		return lsmPlan{State: LSMStateKernelUnsupported,
+			Note: "this kernel was built without BPF-LSM: Kill policies kill but do not deny the operation"}
+	}
+	return plan
+}
+
+// startLSM looks at the kernel once and attaches wafio_lsm.o where Kill blocking is
+// wanted. Called by Start with tm.mu held, before the kill routes are first written.
+func (tm *TraceManager) startLSM() {
+	tm.lsmPlan = planKernelLSM(kernelLSMListPath, kernelSymbolsPath)
+	if !tm.cfg.KillBlockingWanted(tm.killBlocking) {
+		tm.lsmState = tm.lsmPlan.idle()
 		return
 	}
+	tm.attachLSM()
+}
+
+// attachLSM loads and attaches wafio_lsm.o when the kernel runs BPF-LSM. Its tables are
+// empty, so nothing is refused until they are written. A failure is logged and reported
+// in the status, never returned: Kill then only kills. Called with tm.mu held.
+func (tm *TraceManager) attachLSM() {
+	plan := tm.lsmPlan
 	if plan.Note != "" {
 		tm.log.Print(plan.Note)
 	}
@@ -104,7 +152,7 @@ func (tm *TraceManager) startLSM(protected, traceConfig *ebpf.Map) {
 		tm.log.Printf("BPF-LSM object %s not found (%v): Kill policies kill but do not deny the operation", path, err)
 		return
 	}
-	l, err := loadLSM(path, protected, traceConfig, tm.log.Printf)
+	l, err := loadLSMObject(path, tm.coll.Maps[traceMapProtected], tm.coll.Maps[traceMapConfig], tm.log.Printf)
 	if err != nil {
 		tm.lsmState = LSMStateFailed
 		tm.log.Printf("BPF-LSM not attached: %v: Kill policies kill but do not deny the operation", err)
@@ -112,6 +160,65 @@ func (tm *TraceManager) startLSM(protected, traceConfig *ebpf.Map) {
 	}
 	tm.lsm.Store(l)
 	tm.log.Printf("BPF-LSM attached (%s, state %s): Kill policies deny the operation before the kill", strings.Join(l.attached, ", "), plan.State)
+}
+
+// SetKillBlocking takes the control plane's choice whether Kill policies and kill chains
+// also deny in the kernel (nil: nobody chose, so the host's own setting holds) and
+// attaches or detaches wafio_lsm.o to match. The kills are the trace object's, which is
+// not touched. What came of it is lsm_state.
+func (tm *TraceManager) SetKillBlocking(choice *bool) {
+	l, changed := tm.switchLSM(choice)
+	if !changed {
+		return
+	}
+	// With tm.mu free, since this takes the policy engine's lock: it writes the tables
+	// from the policies in force, and until then nothing is refused. It also attaches the
+	// probe for refused sends or takes it off.
+	tm.policyEngine.SetKillCandidateRouting(tm.writeKillRoutes)
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	tm.dropUnwrittenLSM(l)
+}
+
+// switchLSM attaches or detaches the object as choice and the host's setting want, and
+// reports whether it did. attached is an object whose tables are still to be written.
+func (tm *TraceManager) switchLSM(choice *bool) (attached *lsmMaps, changed bool) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	was := tm.cfg.KillBlockingWanted(tm.killBlocking)
+	tm.killBlocking = choice
+	switch {
+	case !tm.running:
+	case !tm.cfg.KillBlockingWanted(choice):
+		if changed = tm.closeLSM(); changed {
+			tm.log.Print("BPF-LSM detached: Kill policies kill but do not deny the operation")
+		}
+		tm.lsmState = tm.lsmPlan.idle()
+	// Every push that says "on" tries a failed load again; the host's own setting is
+	// tried when it comes into force, as at start.
+	case tm.lsm.Load() == nil && (choice != nil || !was):
+		tm.attachLSM()
+		attached = tm.lsm.Load()
+		return attached, attached != nil
+	}
+	return nil, changed
+}
+
+// dropUnwrittenLSM detaches l when its tables were not written, so that no host is left
+// with half of them. Called with tm.mu held for writing.
+func (tm *TraceManager) dropUnwrittenLSM(l *lsmMaps) {
+	if l == nil || tm.lsm.Load() != l {
+		return
+	}
+	l.mu.Lock()
+	written := l.last != nil
+	l.mu.Unlock()
+	if written {
+		return
+	}
+	tm.closeLSM()
+	tm.lsmState = LSMStateFailed
+	tm.log.Print("BPF-LSM detached, its tables were not written: Kill policies kill but do not deny the operation")
 }
 
 // loadLSM loads the object at path with the trace object's protected set and
@@ -152,7 +259,7 @@ func loadLSM(path string, protected, traceConfig *ebpf.Map, logf func(string, ..
 		paths0:    map[string]struct{}{},
 	}
 	if l.ctl == nil || l.slots == nil || l.names == nil || l.paths == nil || l.stats == nil ||
-		l.armTask == nil || l.armCgroup == nil || l.armUntil == nil {
+		coll.Maps[lsmMapArmTask] == nil || coll.Maps[lsmMapArmCgroup] == nil || coll.Maps[lsmMapArmUntil] == nil {
 		coll.Close()
 		return nil, fmt.Errorf("%s lacks an LSM map", path)
 	}
@@ -176,22 +283,40 @@ func loadLSM(path string, protected, traceConfig *ebpf.Map, logf func(string, ..
 	return l, nil
 }
 
+// close detaches the programs and frees the object. Detaching can wait for the kernel, so
+// it runs without l.mu: a policy sync or a chain arm, both in the path of a kill, finds
+// l.links nil and goes on.
 func (l *lsmMaps) close() {
-	for _, lk := range l.links {
+	l.mu.Lock()
+	links := l.links
+	l.links = nil
+	if l.trim != nil {
+		l.trim.Stop()
+	}
+	// Nothing is refused from here on, however long the detach takes. When the write
+	// fails, the detach still ends it.
+	_ = l.ctl.Update(uint32(0), lsmCtl{}, ebpf.UpdateAny)
+	l.mu.Unlock()
+	for _, lk := range links {
 		_ = lk.Close() // detach; the kernel drops the link with its fd
 	}
-	l.links = nil
 	l.coll.Close()
+}
+
+// closeLSM detaches the object, if one is attached. Called with tm.mu held for writing,
+// which keeps Status away from the maps.
+func (tm *TraceManager) closeLSM() bool {
+	l := tm.lsm.Swap(nil)
+	if l != nil {
+		l.close()
+	}
+	return l != nil
 }
 
 // stopLSM detaches the LSM programs. Called by Stop with tm.mu held.
 func (tm *TraceManager) stopLSM() {
 	tm.lsmState = ""
-	if l := tm.lsm.Swap(nil); l != nil {
-		l.mu.Lock()
-		l.close()
-		l.mu.Unlock()
-	}
+	tm.closeLSM()
 }
 
 // writeLSM writes the tables of a policy set. Policy matching is off while the
@@ -216,6 +341,7 @@ func (tm *TraceManager) writeLSMLocked(l *lsmMaps, t lsmTables) {
 	if l.links == nil || (l.last != nil && lsmTablesEqual(*l.last, t) && l.lastEnabled == enabled) {
 		return // stopped, or nothing changed
 	}
+	was := l.policies
 	l.last = nil
 	// Off: no slot applies and every slot would need every condition, so a
 	// hook that reads half of this and half of another control only loses
@@ -226,8 +352,9 @@ func (tm *TraceManager) writeLSMLocked(l *lsmMaps, t lsmTables) {
 	}
 	if err := l.ctl.Update(uint32(0), off, ebpf.UpdateAny); err != nil {
 		tm.log.Printf("BPF-LSM: write control: %v", err)
-		return
+		return // the tables last written stay in force, and so does l.policies
 	}
+	l.policies = nil // no policy denies from here to the last write
 	time.Sleep(lsmQuiesce)
 	if err := l.writeTables(t); err != nil {
 		tm.log.Printf("BPF-LSM: %v: no Kill policy denies until the next policy change", err)
@@ -253,10 +380,10 @@ func (tm *TraceManager) writeLSMLocked(l *lsmMaps, t lsmTables) {
 			}
 		}
 	}
-	if !slices.Equal(l.policies, active) {
-		l.policies = active
+	if !slices.Equal(was, active) {
 		tm.log.Printf("BPF-LSM: %d Kill policies deny in the kernel: %v", len(active), active)
 	}
+	l.policies = active
 }
 
 func lsmTablesEqual(a, b lsmTables) bool {
@@ -332,6 +459,10 @@ type lsmArmEntry struct {
 // expired ones (the kernel maps are LRU and bounded on their own).
 const lsmArmSweepAt = 4096
 
+// lsmArmMax bounds the armed entities the agent remembers to what the two
+// kernel maps hold (4096 by task, 1024 by cgroup).
+const lsmArmMax = 4096 + 1024
+
 // armLSM arms the last step of chain ruleID for a.Key. Without the LSM
 // object it does nothing: the chain still kills when it completes.
 func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
@@ -364,6 +495,11 @@ func (tm *TraceManager) armLSM(a lsmArmSpec, ruleID string) error {
 		}
 	}
 	m := l.arms[a.Key]
+	if m == nil && len(l.arms) >= lsmArmMax {
+		if err := l.dropSoonestArmLocked(); err != nil {
+			return err
+		}
+	}
 	if m == nil {
 		m = map[string]lsmArmEntry{}
 		l.arms[a.Key] = m
@@ -437,7 +573,7 @@ func (tm *TraceManager) releaseLSMArm(evt *TraceEvent, key lsmArmKey, ruleID str
 		return false, nil
 	}
 	if h, ok := lsmEventHooks[evt.EventName]; ok && e.hooks&(1<<h.hook) != 0 &&
-		e.armedAt < evt.MonotonicNs && evt.MonotonicNs < e.expires {
+		e.armedAt < evt.MonotonicNs && evt.MonotonicNs < e.expires && l.armedLocked(key, 1<<h.hook, evt.MonotonicNs) {
 		for _, name := range l.attached {
 			if lsmProgramHook[name] == h.hook {
 				denied = true
@@ -451,6 +587,36 @@ func (tm *TraceManager) releaseLSMArm(evt *TraceEvent, key lsmArmKey, ruleID str
 	e.expires = min(e.expires, now+u64FromInt64(lsmArmCompletionGrace.Nanoseconds()))
 	l.arms[key][ruleID] = e
 	return denied, l.writeArmLocked(key, now)
+}
+
+// armedLocked reports whether the kernel still holds key's arm for the hook bit
+// at time at: the LRU arm maps drop entries on their own when full.
+func (l *lsmMaps) armedLocked(key lsmArmKey, hook, at uint64) bool {
+	var v lsmArm
+	var err error
+	if key.Cgroup != 0 {
+		err = l.armCgroup.Lookup(key.Cgroup, &v)
+	} else {
+		err = l.armTask.Lookup(key.TGID, &v)
+	}
+	return err == nil && v.StartTicks == key.StartTicks && v.Hooks&hook != 0 && v.ExpiresNs > at
+}
+
+// dropSoonestArmLocked forgets the armed entity whose arms run out first.
+func (l *lsmMaps) dropSoonestArmLocked() error {
+	var soonest lsmArmKey
+	first := uint64(math.MaxUint64)
+	for key, m := range l.arms {
+		var last uint64
+		for _, e := range m {
+			last = max(last, e.expires)
+		}
+		if last < first {
+			soonest, first = key, last
+		}
+	}
+	delete(l.arms, soonest)
+	return l.deleteArmLocked(soonest)
 }
 
 // clearLSMArms takes every arm away (the kill chains changed).
@@ -482,6 +648,7 @@ func (tm *TraceManager) clearLSMArms() {
 func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 	v := lsmArm{StartTicks: key.StartTicks}
 	public, network := true, false
+	first := uint64(math.MaxUint64)
 	for id, e := range l.arms[key] {
 		if e.expires <= now {
 			delete(l.arms[key], id)
@@ -492,6 +659,7 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 			network = true
 			public = public && e.public
 		}
+		first = min(first, e.expires)
 		v.ExpiresNs = max(v.ExpiresNs, e.expires)
 	}
 	if v.Hooks == 0 {
@@ -510,6 +678,9 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 	if err != nil {
 		return err
 	}
+	if first < v.ExpiresNs {
+		l.trimAtLocked(first, now)
+	}
 	if v.ExpiresNs > l.armEnd {
 		if err := l.armUntil.Update(uint32(0), v.ExpiresNs, ebpf.UpdateAny); err != nil {
 			return err
@@ -517,6 +688,63 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 		l.armEnd = v.ExpiresNs
 	}
 	return nil
+}
+
+// lsmArmTrimDelay is how long after its end an arm is taken out of a kernel
+// entry that other arms keep, so that a step from the end of its window is
+// still read against it.
+const lsmArmTrimDelay = 100 * time.Millisecond
+
+// trimAtLocked has trimArms run after the arm expiry at, unless it runs sooner.
+func (l *lsmMaps) trimAtLocked(at, now uint64) {
+	if l.trimAt != 0 && l.trimAt <= at {
+		return
+	}
+	l.trimAt = at
+	wait := time.Duration(i64FromU64(at-now)) + lsmArmTrimDelay
+	if l.trim == nil {
+		l.trim = time.AfterFunc(wait, l.trimArms)
+		return
+	}
+	l.trim.Reset(wait)
+}
+
+// trimArms takes the hooks of ended arms out of the kernel entries, which hold
+// the union of the arms of an entity until the last of them ends.
+func (l *lsmMaps) trimArms() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.trimAt = 0
+	if l.links == nil {
+		return
+	}
+	now, err := monotonicNow()
+	if err != nil {
+		log.Printf("BPF-LSM: trim the arms: %v", err)
+		return
+	}
+	next := uint64(math.MaxUint64)
+	for key, m := range l.arms {
+		first, last, ended := uint64(math.MaxUint64), uint64(0), false
+		for _, e := range m {
+			if e.expires <= now {
+				ended = true
+				continue
+			}
+			first, last = min(first, e.expires), max(last, e.expires)
+		}
+		switch {
+		case ended:
+			if err := l.writeArmLocked(key, now); err != nil {
+				log.Printf("BPF-LSM: trim an arm: %v", err)
+			}
+		case first < last:
+			next = min(next, first)
+		}
+	}
+	if next != math.MaxUint64 {
+		l.trimAtLocked(next, now)
+	}
 }
 
 func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {
@@ -531,6 +759,9 @@ func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {
 	}
 	return err
 }
+
+// lsmStatUnsure is LSM_STAT_UNSURE, an index of wafio_lsm_stats.
+const lsmStatUnsure uint32 = 3
 
 // lsmStatus is the LSM part of the trace status: the Kill policies that deny,
 // operations they denied, and operations denied for a pending SIGKILL (a kernel

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -194,9 +195,19 @@ func TestRunFillsEmptySettingsFromTheEnvironment(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("settings after the fallbacks\n got %q\nwant %q", got, want)
 	}
+	if cfg.LocalAPITokenGroupByFlag {
+		t.Error("a token group from the environment counts as a flag")
+	}
+	cfg = agent.HostConfig{LocalAPITokenGroup: "flag-group"}
+	_ = run(rootCmd, nil)
+	if !cfg.LocalAPITokenGroupByFlag || cfg.LocalAPITokenGroup != "flag-group" {
+		t.Errorf("group flag: %q, by flag %t", cfg.LocalAPITokenGroup, cfg.LocalAPITokenGroupByFlag)
+	}
 }
 
-func TestRunDefaultsTheTokenFile(t *testing.T) {
+// Without a flag or a variable the token file stays unset, so that RunHost
+// picks the default.
+func TestRunLeavesTheTokenFileUnset(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("run stops on the OS check first")
 	}
@@ -206,7 +217,30 @@ func TestRunDefaultsTheTokenFile(t *testing.T) {
 	t.Setenv(agentcore.EnvLocalAPITokenFile, "")
 	cfg = agent.HostConfig{}
 	_ = run(rootCmd, nil)
-	if cfg.LocalAPITokenFile != agentcore.DefaultLocalAPITokenFile {
-		t.Fatalf("token file %q, want the default %q", cfg.LocalAPITokenFile, agentcore.DefaultLocalAPITokenFile)
+	if cfg.LocalAPITokenFile != "" {
+		t.Fatalf("token file %q, want none", cfg.LocalAPITokenFile)
+	}
+}
+
+// The root agent loads no object from a path relative to where it was started
+// unless the operator names one.
+func TestDefaultObjectPathsAreAbsolute(t *testing.T) {
+	for _, name := range []string{"xdp-obj", "tc-obj", "trace-obj"} {
+		if def := rootCmd.Flags().Lookup(name).DefValue; !filepath.IsAbs(def) {
+			t.Errorf("--%s defaults to %q", name, def)
+		}
+	}
+}
+
+// Requiring https is off unless the flag or the environment asks for it.
+func TestServerRequireHTTPSSetting(t *testing.T) {
+	for env, want := range map[string]bool{"": false, "false": false, "true": true} {
+		c := agent.DefaultHostConfig()
+		if err := c.LoadServerRequireHTTPS(func(string) string { return env }, false); err != nil || c.ServerRequireHTTPS != want {
+			t.Errorf("%q: %t, %v", env, c.ServerRequireHTTPS, err)
+		}
+	}
+	if def := rootCmd.Flags().Lookup(flagServerRequireHTTPS).DefValue; def != "false" {
+		t.Errorf("flag default %q", def)
 	}
 }

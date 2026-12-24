@@ -19,6 +19,11 @@ var procFDFn = func(pid, fd uint32) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
 }
 
+// procExeFn reads the image a PID runs. Replaced in tests.
+var procExeFn = func(pid uint32) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
 // atFDCWDDetail is AT_FDCWD (-100) as the trace hooks store a dirfd: the
 // syscall argument truncated to the event's u32 detail field.
 const atFDCWDDetail = uint32(0xFFFFFF9C)
@@ -35,8 +40,8 @@ func isFileEventType(t uint32) bool {
 
 // fileEventDirfd returns the directory fd a relative Filename is relative
 // to, for the hooks that record it (openat, unlinkat and fchmodat keep it in
-// detail). fchownat does not record its: known is false. Rename events
-// record both of theirs only with traceEvtDirfds (renameDirfds).
+// detail). A chown event has its in aux, and a rename event both of its own,
+// only with traceEvtDirfds (renameDirfds).
 func fileEventDirfd(eventType, detail uint32) (dirfd uint32, known bool) {
 	switch eventType {
 	case TraceOpen, TraceUnlink, TraceChmod:
@@ -57,14 +62,17 @@ func renameDirfds(r *RawTraceEvent) (oldDirfd, newDirfd uint32, known bool) {
 
 // normalizeEventPaths makes the path fields of an event match what the
 // kernel acted on, before policy matching, rule evaluation and persistence:
-// absolute paths are cleaned lexically, relative paths are resolved
-// against the process CWD (AT_FDCWD) or the dirfd's directory, and the
-// kernel's exact-path severity for openat is re-derived on the result. The
-// raw path stays in Description.
+// absolute paths are cleaned lexically, relative paths of file events are
+// resolved against the process CWD (AT_FDCWD) or the dirfd's directory, and
+// the kernel's exact-path severity for openat is re-derived on the result. The
+// raw path stays in Description. It runs in the ring reader, so it reads only
+// /proc links: the kernel answers those without waiting for the process or for
+// a file system.
 func normalizeEventPaths(r *RawTraceEvent, te *TraceEvent) {
 	cleanAbsolutePaths(r.EventType, te)
 	raw := te.Filename
 	resolveRelativeFileEvent(r, te)
+	noteExecDirectory(r, te)
 	if r.EventType == TraceOpen {
 		sev := sensitiveOpenSeverity(te.Filename, te.Flags)
 		if raw != "" && !filepath.IsAbs(raw) {
@@ -104,21 +112,27 @@ func cleanAbsolutePaths(eventType uint32, te *TraceEvent) {
 	if !isFileEventType(eventType) && eventType != TraceExecve && eventType != TraceExecveat {
 		return
 	}
-	if filepath.IsAbs(te.Filename) {
-		te.Filename = filepath.Clean(te.Filename)
+	clean := func(p string) string {
+		if !filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Clean(p)
 	}
-	if eventType == TraceRename && filepath.IsAbs(te.Args) {
-		te.Args = filepath.Clean(te.Args)
+	te.Filename = clean(te.Filename)
+	if eventType == TraceRename {
+		te.Args = clean(te.Args)
 	}
 }
 
 // resolveRelativeFileEvent rewrites relative paths on file syscalls against
-// the process CWD read from /proc/<pid>/cwd at event time. The
+// the directory the kernel recorded during the syscall (joinRecordedDir) or,
+// without one, the process CWD read from /proc/<pid>/cwd at event time. The
 // kernel only sees the raw relative string (openat(AT_FDCWD, "shadow")), so
 // rules like starts_with "/etc/" never matched; resolving here restores
 // absolute context before rule evaluation. When the process already exited
 // and /proc is gone, the relative path is preserved and flagged
-// PathUnresolved instead of dropped.
+// PathUnresolved instead of dropped. The directory read here is the one in
+// force when the event is processed, not at the syscall.
 //
 // A path relative to a directory fd other than AT_FDCWD
 // (openat(open("/etc"), "shadow")) is never joined with the CWD, which would
@@ -129,12 +143,27 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 	if !isFileEventType(r.EventType) {
 		return
 	}
+	if r.call() == traceCallSymlink {
+		// The text of a symlink starts from the link, which is resolved below.
+		text := te.Filename
+		te.Filename = ""
+		defer func() {
+			te.Filename = text
+			if filepath.IsAbs(te.Args) {
+				te.Filename = joinRelative(filepath.Dir(te.Args), text)
+			}
+		}()
+	}
+	joinRecordedDir(r, te)
 	relFn := te.Filename != "" && !filepath.IsAbs(te.Filename)
 	relArgs := r.EventType == TraceRename && te.Args != "" && !filepath.IsAbs(te.Args)
 	fnDirfd, fnKnown := fileEventDirfd(r.EventType, r.Detail)
 	oldDirfd, newDirfd, renameKnown := renameDirfds(r)
 	if renameKnown {
 		fnDirfd, fnKnown = oldDirfd, true
+	}
+	if r.EventType == TraceChown && r.ProcFlags&traceEvtDirfds != 0 {
+		fnDirfd, fnKnown = r.Aux, true
 	}
 	if relFn && fnKnown && fnDirfd != atFDCWDDetail {
 		relFn = false
@@ -168,6 +197,24 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 		te.Args = filepath.Clean(filepath.Join(cwd, te.Args))
 	}
 	te.Cwd = cwd
+}
+
+// noteExecDirectory records the directory a relative exec path starts from: the one
+// the kernel recorded, else read after the fact like that of a file event. Filename
+// stays as the process wrote it: a policy with full coverage joins the two.
+func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
+	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
+		return
+	}
+	if dir := r.recordedDir(); dir != "" {
+		te.Cwd = dir
+	} else if r.EventType == TraceExecveat && r.Detail != atFDCWDDetail {
+		if dir, ok := dirfdPath(r.PID, r.Detail); ok {
+			te.Cwd = dir
+		}
+	} else if cwd, err := procCWDFn(r.PID); err == nil {
+		te.Cwd = cwd
+	}
 }
 
 // dirfdPath is the directory a dirfd names, read from /proc when the event is

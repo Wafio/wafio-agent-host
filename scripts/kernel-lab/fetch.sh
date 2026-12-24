@@ -1,5 +1,7 @@
-# Sourced by the lab runners: fetches a distribution kernel, and its modules, once into
+# Sourced by the lab runners: fetches a distribution kernel and its modules once into
 # $cache. The caller sets $cache.
+
+mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4 overlay dm_delay'
 
 # base_image <name>: the container image whose archive carries the kernel.
 base_image() {
@@ -14,14 +16,18 @@ base_image() {
   esac
 }
 
-# fetch <name>: the newest generic kernel image of a release, from its own archive.
+# fetch <name>: the newest generic kernel image of a release, from its own
+# archive, with the modules the scenarios need (veth, TC before 6.6, address
+# translation, bridge, bond, macvlan), can_raw for a second raw_sendmsg beside the kernel's,
+# loop and ext4 for a file system with inode generations, overlay, dm_delay for a slow
+# disk, and order.txt, which names them dependencies first.
 fetch() {
   local name=$1 base
   base=$(base_image "$name") || return 2
-  [ -s "$cache/$name/vmlinuz" ] && return 0
+  [ -s "$cache/$name/vmlinuz" ] && [ "$(cat "$cache/$name/modules.txt" 2>/dev/null)" = "$mods" ] && return 0
   mkdir -p "$cache/$name"
   echo "kernel-lab: fetching the $name kernel" >&2
-  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
+  docker run --rm -v "$cache/$name":/out -e NAME="$name" -e MODS="$mods" -e OWNER="$(id -u):$(id -g)" "$base" bash -c '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     # Debian 11 left the main mirrors at the end of its LTS.
@@ -37,21 +43,28 @@ fetch() {
     [ -n "$pkg" ] || { echo "no kernel package behind $meta" >&2; exit 1; }
     mkdir -p /tmp/dl && cd /tmp/dl && apt-get download "$pkg" >/dev/null 2>&1
     dpkg-deb -f ./*.deb Package Version > /out/package.txt
-    dpkg-deb -x ./*.deb /tmp/x
+    # Ubuntu keeps the modules in a package of their own.
+    case $NAME in ubuntu*) apt-get download "${pkg/image/modules}" >/dev/null 2>&1 ;; esac
+    for deb in ./*.deb; do dpkg-deb -x "$deb" /tmp/x; done
     cp /tmp/x/boot/vmlinuz-* /out/vmlinuz
+    apt-get install -y -q --no-install-recommends kmod xz-utils zstd >/dev/null 2>&1
+    [ -d /tmp/x/lib ] || ln -s usr/lib /tmp/x/lib
+    release=$(ls /tmp/x/lib/modules)
+    depmod -b /tmp/x "$release"
+    mkdir -p /out/modules
+    for m in $MODS; do
+      modprobe -d /tmp/x -S "$release" --show-depends "$m"
+    done > /tmp/depends
+    awk "\$1 == \"insmod\" && !seen[\$2]++ {print \$2}" /tmp/depends | while read -r f; do
+      m=$(basename "$f" | sed "s/\.ko.*//").ko
+      case $f in
+        *.ko) cp "$f" "/out/modules/$m" ;;
+        *.xz) xz -dc "$f" > "/out/modules/$m" ;;
+        *.zst) zstd -dcq "$f" > "/out/modules/$m" ;;
+      esac
+      echo "$m"
+    done > /tmp/order
+    cp /tmp/order /out/modules/order.txt
+    printf %s "$MODS" > /out/modules.txt
     chown -R "$OWNER" /out' || { rm -rf "${cache:?}/$name"; return 1; }
-}
-
-# fetch_modules <name>: veth, sch_ingress and cls_bpf of a fetched kernel, unpacked into
-# $cache/<name>/modules with order.txt naming them dependencies first. The guest is a
-# busybox initramfs without a module tree, so the lab inserts them with insmod.
-fetch_modules() {
-  local name=$1 base
-  base=$(base_image "$name") || return 2
-  [ -s "$cache/$name/modules/order.txt" ] && return 0
-  [ -s "$cache/$name/package.txt" ] || { echo "fetch the $name kernel first" >&2; return 1; }
-  mkdir -p "$cache/$name/modules"
-  echo "lab: fetching the $name kernel modules" >&2
-  docker run --rm --tmpfs /tmp:size=2g -v "$cache/$name":/out -v "$(dirname "${BASH_SOURCE[0]}")/modules.sh":/modules.sh:ro \
-    -e NAME="$name" -e OWNER="$(id -u):$(id -g)" "$base" bash /modules.sh || { rm -rf "${cache:?}/$name/modules"; return 1; }
 }

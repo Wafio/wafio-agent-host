@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // Protected-process set
@@ -222,6 +224,9 @@ type ProtectedProcessSet struct {
 	comms map[string]struct{} // same names truncated to TASK_COMM_LEN-1
 	exes  map[string]struct{} // exact executable paths
 	units map[string]string   // exe path -> system unit it must run in
+	// untracedOnly: the paths the operator bound to a unit. A tracer can make
+	// such a process run code of its own.
+	untracedOnly map[string]bool
 
 	// leads is what the last refreshExeLeads found. Replaced as a whole.
 	leads atomic.Pointer[exeLeads]
@@ -344,10 +349,18 @@ type procIdentity struct {
 	// unprivileged user can run a genuine, non-setuid protected binary, but
 	// never as root.
 	rootUIDs tri
+	// untraced: no process traces this one. Read only for a path in
+	// untracedOnly.
+	untraced tri
 	// preload: the initial environment asks the dynamic loader to inject code
 	// (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH), which makes a genuine binary run
 	// foreign code in-process.
 	preload bool
+	// unsettled: the reads did not come from one program that is loaded to the
+	// end, so preload is not known.
+	unsettled bool
+	// loading: unsettled because the kernel is still loading the program.
+	loading bool
 	// kthread: /proc/<pid>/stat flags carry PF_KTHREAD. Read only when exe is
 	// unreadable: a kernel thread has no exe, but neither has a zombie leader
 	// whose live threads renamed themselves.
@@ -422,7 +435,7 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 	if !configured && !named {
 		return false, ""
 	}
-	if id.preload {
+	if id.preload || id.unsettled {
 		return false, ""
 	}
 	if deleted {
@@ -436,6 +449,9 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 		return false, ""
 	}
 	if unit, ok := s.units[exe]; ok && id.cgroup != "/system.slice/"+unit {
+		return false, ""
+	}
+	if s.untracedOnly[exe] && id.untraced != triYes {
 		return false, ""
 	}
 	if configured {
@@ -479,12 +495,8 @@ func inTrustedExeDir(exe string) bool {
 // when the process may be targeted. fallbackComm is used only when the live
 // comm cannot be read.
 func (s *ProtectedProcessSet) protectedPIDReason(procRoot string, pid uint32, selfPID int, fallbackComm string) string {
-	// pid<=1 covers init and the kill(2) broadcast / process-group sentinels.
-	if pid <= 1 {
-		return fmt.Sprintf("pid %d", pid)
-	}
-	if int64(pid) == int64(selfPID) {
-		return "the agent itself"
+	if reason := unconditionalGuard(pid, selfPID); reason != "" {
+		return reason
 	}
 	id := s.readProcIdentity(procRoot, pid)
 	if id.comm == "" {
@@ -496,17 +508,47 @@ func (s *ProtectedProcessSet) protectedPIDReason(procRoot string, pid uint32, se
 	return ""
 }
 
+// unconditionalGuard is the reason no process set is needed for.
+func unconditionalGuard(pid uint32, selfPID int) string {
+	// pid<=1 covers init and the kill(2) broadcast / process-group sentinels.
+	if pid <= 1 {
+		return fmt.Sprintf("pid %d", pid)
+	}
+	if int64(pid) == int64(selfPID) {
+		return "the agent itself"
+	}
+	return ""
+}
+
+// protectedByLinks is protectedPIDReason as far as /proc links and the
+// process's name tell it, which never waits for the process or a file system.
+// verify: the process names a protected binary, and only protectedPIDReason,
+// which reads files, can tell.
+func (s *ProtectedProcessSet) protectedByLinks(procRoot string, pid uint32, selfPID int, fallbackComm string) (reason string, verify bool) {
+	if reason := unconditionalGuard(pid, selfPID); reason != "" {
+		return reason, false
+	}
+	id, _ := s.readProcLinks(procRoot, pid)
+	if s != nil && id.exe != "" && s.isCandidate(id.exe) {
+		return "", true
+	}
+	if id.comm == "" {
+		id.comm = fallbackComm
+	}
+	_, reason = s.matchIdentity(id)
+	return reason, false
+}
+
 // procDir is procRoot/<pid>.
 func procDir(procRoot string, pid uint32) string {
 	return filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10))
 }
 
-// readProcIdentity reads a process's identity under procRoot. The verification
-// fields are filled only for protected-binary candidates.
-func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) procIdentity {
-	var id procIdentity
+// readProcLinks reads what /proc links and the name say of a process: nothing
+// here waits for it. link is what /proc/<pid>/exe says; id.exe may name the
+// configured path instead.
+func (s *ProtectedProcessSet) readProcLinks(procRoot string, pid uint32) (id procIdentity, link string) {
 	dir := procDir(procRoot, pid)
-	var link string // what /proc/<pid>/exe says; id.exe may name the configured path instead
 	if target, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
 		link = target
 		id.exe = s.configuredLink(target)
@@ -514,30 +556,133 @@ func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) proc
 	if data, err := os.ReadFile(filepath.Join(dir, "comm")); err == nil {
 		id.comm = strings.TrimRight(string(data), "\n\x00")
 	}
-	if s == nil {
-		return id
-	}
-	if id.exe == "" {
+	if s != nil && id.exe == "" {
 		// Kernel threads and exiting processes: only a protected comm is worth
 		// the namespace and stat reads.
 		if _, ok := s.comms[id.comm]; ok && id.comm != "" {
 			id.hostMntNS = sameHostMountNS(procRoot, dir)
 			id.kthread = kernelThread(filepath.Join(dir, "stat"))
 		}
-		return id
 	}
-	if !s.isCandidate(id.exe) {
-		return id
+	return id, link
+}
+
+// identityReads is how often a process is read that runs another program, or is
+// loading one, each time.
+const identityReads = 3
+
+// identityRetryWait lets an exec finish before the next read.
+const identityRetryWait = 2 * time.Millisecond
+
+// identityLoadWait is how long a program that is still being loaded is waited
+// for: from a slow disk that takes tens of milliseconds. The ring readers do
+// not wait for it (boundedChecks).
+const identityLoadWait = 500 * time.Millisecond
+
+// readProcIdentity reads a process's identity under procRoot. The verification
+// fields are filled only for protected-binary candidates, and reading them can
+// wait for the process or for a file system.
+func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) procIdentity {
+	start := time.Now()
+	for n := 1; ; {
+		id, link := s.readProcIdentityOnce(procRoot, pid)
+		if ok, _ := s.matchIdentity(id); ok || link == "" {
+			return id
+		}
+		if id.loading {
+			if time.Since(start) < identityLoadWait {
+				time.Sleep(identityRetryWait)
+				continue
+			}
+			// None of the program has run: after a load this slow the other
+			// checks decide.
+			id.unsettled = false
+			return id
+		}
+		if n == identityReads {
+			return id
+		}
+		n++
+		if id.unsettled {
+			time.Sleep(identityRetryWait)
+			continue
+		}
+		// An exec between two of the reads mixes the old program with the new one,
+		// and the mix matches neither.
+		if now, err := os.Readlink(filepath.Join(procDir(procRoot, pid), "exe")); err != nil || now == link {
+			return id
+		}
 	}
+}
+
+// readProcIdentityOnce is one pass of readProcIdentity. link is what
+// /proc/<pid>/exe said, "" for a process that is no candidate.
+func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) (id procIdentity, link string) {
+	id, link = s.readProcLinks(procRoot, pid)
+	if s == nil || id.exe == "" || !s.isCandidate(id.exe) {
+		return id, ""
+	}
+	dir := procDir(procRoot, pid)
 	exe, _ := protectedExeCandidate(id.exe)
+	before := programAt(dir)
 	id.hostMntNS = sameHostMountNS(procRoot, dir)
 	id.hostExe, id.untrusted, id.exeFile = hostExeCheck(procRoot, dir, link, s.walkOf(exe))
 	id.rootUIDs = rootUIDs(filepath.Join(dir, "status"))
-	id.preload = loaderInjection(filepath.Join(dir, "environ"))
+	if s.untracedOnly[exe] {
+		id.untraced = untraced(filepath.Join(dir, "status"))
+	}
 	if s.units[exe] != "" {
 		id.cgroup = unitCgroup(procRoot, dir, pid, s.units[exe])
 	}
-	return id
+	// The environment is read last, and only for a process that passes every
+	// other check: the read waits on the process's memory lock.
+	if ok, _ := s.matchIdentity(id); ok {
+		injected, size, err := loaderInjection(filepath.Join(dir, "environ"))
+		id.preload = injected
+		// The shipped unit may not read every process's environment: the other
+		// checks decide for one it cannot.
+		if !injected && !errors.Is(err, fs.ErrPermission) {
+			// A match stands only when everything above was read of one program,
+			// loaded to the end: an exec replaces the memory the environment is
+			// read from, which then reads empty or short.
+			after := programAt(dir)
+			now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
+			id.unsettled = err != nil || linkErr != nil || now != link ||
+				after != before || !after.whole(size)
+			// The start of the code is set last.
+			id.loading = id.unsettled && linkErr == nil && now == link && after.startCode == 0
+		}
+	}
+	return id, link
+}
+
+// program is what /proc/<pid>/stat says of a process and the program it runs.
+// An exec keeps the start time and lays out the rest anew.
+type program struct {
+	startTicks, startCode, startStack, envStart, envEnd uint64
+}
+
+// programAt reads it for the process under dir; the zero program where it
+// cannot be read.
+func programAt(dir string) program {
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return program{}
+	}
+	var p program
+	for field, v := range map[int]*uint64{22: &p.startTicks, 26: &p.startCode, 28: &p.startStack, 50: &p.envStart, 51: &p.envEnd} {
+		if *v, err = parseProcStatField(stat, field); err != nil {
+			return program{}
+		}
+	}
+	return p
+}
+
+// whole reports whether an environment of size bytes is all of it. The kernel
+// sets the start of the code after the environment, as the last step of loading
+// a program.
+func (p program) whole(size int) bool {
+	return p.startCode != 0 && p.startStack != 0 && p.envEnd >= p.envStart && p.envEnd-p.envStart == u64FromInt(size)
 }
 
 // hostCgroupRoots are the places, inside PID 1's root, where the hierarchy
@@ -674,13 +819,39 @@ var hostExeCheck = func(procRoot, dir, link string, walk *exeWalk) (tri, string,
 	if err != nil {
 		return triUnknown, "", nil
 	}
-	ok, path := runningIsHostExe(procRoot, running, link, walk)
+	// The same, for a name that exists only in the process's own mount namespace.
+	if _, deleted := protectedExeCandidate(link); deleted {
+		if named, err := os.Stat(filepath.Join(dir, "root", link)); err == nil && os.SameFile(running, named) {
+			return triNo, "", running
+		}
+	}
+	ok, path := runningIsHostExe(procRoot, dir, running, link, walk)
 	return ok, path, running
 }
 
 // runningIsHostExe is hostExeCheck for the running image, once it is read.
-func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *exeWalk) (tri, string) {
+func runningIsHostExe(procRoot, dir string, running os.FileInfo, link string, walk *exeWalk) (tri, string) {
 	exe, deleted := protectedExeCandidate(link)
+	// A name may itself end in " (deleted)": the image is then the file at the
+	// full link text, not a replaced one.
+	if deleted {
+		if named, err := os.Stat(filepath.Join(procRoot, "1", "root", link)); err == nil && os.SameFile(running, named) {
+			return triNo, ""
+		}
+	}
+	// A replaced image has no name left. dpkg is the exception: while it unpacks
+	// a package, the old file is <path>.dpkg-tmp, which only root can create in a
+	// directory that passes below.
+	if deleted && !unlinked(running) {
+		backup, err := os.Stat(filepath.Join(procRoot, "1", "root", exe+".dpkg-tmp"))
+		if err != nil || !os.SameFile(running, backup) {
+			// dpkg removes that name at the end of the unpack, which can fall
+			// between the two reads: the image has no name left then.
+			if running, err = os.Stat(filepath.Join(dir, "exe")); err != nil || !unlinked(running) {
+				return triNo, ""
+			}
+		}
+	}
 	if walk != nil {
 		return configuredExeCheck(running, link, deleted, walk)
 	}
@@ -710,7 +881,8 @@ func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *e
 
 // configuredExeCheck is hostExeCheck for a process matched by a configured path:
 // running must be the file that the walk of the path reached, where the file and
-// every directory on the way are root's alone. A replaced image has no file at
+// every directory on the way are root's alone. A replaced image (deleted, which
+// runningIsHostExe has checked for a name that is left) has no file at
 // the path: it passes when it is on the filesystem of the directory that held it
 // (walk.dir, reached on the same terms) and is root's alone itself. The string
 // names what stopped the walk, or the replaced image that an account other than
@@ -757,27 +929,41 @@ func rootUIDs(statusPath string) tri {
 	return triUnknown
 }
 
+// untraced reads the "TracerPid:" line of /proc/<pid>/status.
+func untraced(statusPath string) tri {
+	data, err := os.ReadFile(statusPath)
+	if err != nil {
+		return triUnknown
+	}
+	for line := range strings.Lines(string(data)) {
+		if pid, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+			return triOf(strings.TrimSpace(pid) == "0")
+		}
+	}
+	return triUnknown
+}
+
 // loaderInjectionVars are dynamic-loader variables that make a binary run
 // code it did not ship with.
 var loaderInjectionVars = []string{"LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH="}
 
 // loaderInjection reports whether the process's initial environment carries a
-// non-empty loader injection variable. An unreadable environ reads as none: the
-// root-UID and host-binary checks remain. (A process can overwrite its own
-// environ block after start, so this is defense in depth, not proof.)
-func loaderInjection(environPath string) bool {
+// non-empty loader injection variable, and how many bytes of it were read. (A
+// process can overwrite its own environ block after start, so this is defense in
+// depth, not proof.)
+func loaderInjection(environPath string) (injected bool, size int, err error) {
 	data, err := os.ReadFile(environPath)
 	if err != nil {
-		return false
+		return false, 0, err
 	}
 	for _, kv := range bytes.Split(data, []byte{0}) {
 		for _, v := range loaderInjectionVars {
 			if len(kv) > len(v) && bytes.HasPrefix(kv, []byte(v)) {
-				return true
+				return true, len(data), nil
 			}
 		}
 	}
-	return false
+	return false, len(data), nil
 }
 
 // protectedTGID is one kernel-map entry: a protected process and its start
@@ -793,8 +979,9 @@ type protectedTGID struct {
 	// the image this process runs keeps the entry only inside that unit.
 	unit string
 	// name: the basename of the executable of a process matched by name; ""
-	// for one matched by a configured path.
+	// for one matched by a configured path, which path then holds.
 	name string
+	path string
 	// file is the image the process ran when the scan verified it. The PID and
 	// the start time stay the same across an exec, so a later read of the image
 	// counts only if it is this file (kernelImages).
@@ -814,22 +1001,30 @@ func (p protectedTGID) image() (protectedImage, bool) {
 	return rootImage(p.name), true
 }
 
+// scanNotes is what a scan found beside the protected processes.
+type scanNotes struct {
+	// untrusted lists the paths an account other than root can write, for the
+	// processes that would be protected if that were not so (hostExeCheck), and
+	// what stopped the walk of a configured path (refreshExeLeads), a directory
+	// that holds a symlink among them.
+	untrusted []string
+	// unsettled lists the processes that could not be read to the end: whether
+	// they are protected is not known.
+	unsettled []uint32
+}
+
 // scanProtectedTGIDs walks procRoot and returns the protected processes
 // (excluding pid<=1 and selfPID, which the kernel guards already) with their
 // start times. Unreadable entries are skipped: a process we cannot identify
 // here is still covered by the userspace guard at kill time, and one whose
-// start time cannot be read gets no kernel entry. The second result lists the
-// paths an account other than root can write, for the processes that would be
-// protected if that were not so (hostExeCheck): they are left out of the first.
-// It also lists what stopped the walk of a configured path (refreshExeLeads), a
-// directory that holds a symlink among them.
-func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) ([]protectedTGID, []string, error) {
+// start time cannot be read gets no kernel entry.
+func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) ([]protectedTGID, scanNotes, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil, nil, err
+		return nil, scanNotes{}, err
 	}
 	var out []protectedTGID
-	var untrusted []string
+	var notes scanNotes
 	for _, e := range entries {
 		pid, err := strconv.ParseUint(e.Name(), 10, 32)
 		if err != nil || pid <= 1 || int64(pid) == int64(selfPID) {
@@ -842,11 +1037,15 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 			// signalled anyway.
 			continue
 		}
+		if id.unsettled {
+			notes.unsettled = append(notes.unsettled, uint32(pid))
+			continue
+		}
 		if ok, _ := s.matchIdentity(id); !ok {
 			if id.untrusted != "" {
 				id.hostExe = triYes
 				if ok, _ := s.matchIdentity(id); ok {
-					untrusted = append(untrusted, id.untrusted)
+					notes.untrusted = append(notes.untrusted, id.untrusted)
 				}
 			}
 			continue
@@ -862,16 +1061,48 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 		exe, _ := protectedExeCandidate(id.exe)
 		_, configured := s.exes[exe]
 		p := protectedTGID{tgid: uint32(pid), startTicks: ticks, configured: configured, unit: s.units[exe], file: id.exeFile}
-		if !configured {
+		if configured {
+			p.path = exe
+		} else {
 			p.name = filepath.Base(exe)
 		}
 		out = append(out, p)
 	}
 	if leads := s.leads.Load(); leads != nil {
-		untrusted = append(untrusted, leads.untrusted...)
+		notes.untrusted = append(notes.untrusted, leads.untrusted...)
 	}
-	slices.Sort(untrusted)
-	return out, slices.Compact(untrusted), nil
+	slices.Sort(notes.untrusted)
+	notes.untrusted = slices.Compact(notes.untrusted)
+	return out, notes, nil
+}
+
+// keepImportant is the n of tgids a kernel map too small for all of them
+// holds: processes matched by name (root only) first, then the configured paths
+// in turn, the oldest process of each first. However many processes one path
+// has, it takes no other's place. tgids is not reordered.
+func keepImportant(tgids []protectedTGID, n int) []protectedTGID {
+	out := slices.Clone(tgids)
+	slices.SortFunc(out, func(a, b protectedTGID) int {
+		return cmp.Or(cmp.Compare(a.startTicks, b.startTicks), cmp.Compare(a.tgid, b.tgid))
+	})
+	turn := make(map[uint32]int, len(out))
+	seen := map[string]int{}
+	for _, p := range out {
+		if p.path != "" {
+			turn[p.tgid] = seen[p.path]
+			seen[p.path]++
+		}
+	}
+	configured := func(p protectedTGID) int {
+		if p.configured {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(out, func(a, b protectedTGID) int {
+		return cmp.Or(configured(a)-configured(b), turn[a.tgid]-turn[b.tgid])
+	})
+	return out[:min(n, len(out))]
 }
 
 // protectedImageDirs are the directories searched for the built-in and extra

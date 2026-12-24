@@ -32,7 +32,7 @@ vcpus=${VCPUS:-1}
 profile=${vcpus}cpu
 out=$root/build/bench-lab
 bin=$out/bin
-image=wafio-kernel-lab:1
+image=wafio-kernel-lab:5
 tools=(fakecp traceload pktload vmrun)
 timeout_s=${LAB_TIMEOUT:-900}
 
@@ -87,7 +87,6 @@ boot() {
 
 build
 fetch "$kernel"
-fetch_modules "$kernel"
 docker build -q -t "$image" "$lab" >/dev/null
 work=$(mktemp -d "${BENCH_TMP:-$out}/initramfs.XXXXXX")
 trap 'rm -rf "$work" || true' EXIT

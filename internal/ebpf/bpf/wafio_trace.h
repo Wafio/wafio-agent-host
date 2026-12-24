@@ -92,6 +92,10 @@
 #define TRACE_ARGS_LEN      1024
 #define TRACE_MAX_ARGS      9    /* argv[1..8] slots captured per exec */
 #define TRACE_ARG_CHUNK     128  /* max bytes copied per argument (8×128 = buffer) */
+/* AT_FDCWD as a u32 dirfd, also for the syscalls without one (open, creat,
+ * unlink, chmod): their relative paths are CWD-relative. */
+#define TRACE_AT_FDCWD ((__u32)-100)
+#define TRACE_ID_KEEP  ((__u32)-1) /* chown, setreuid: leave this id as it is */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE CONFIG: per-event-type enable/disable (key=0, single entry)
@@ -128,9 +132,11 @@ struct trace_enforce_rule {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 struct trace_priority_rule {
-    __u32 enabled;               /* 0=off, 1=on                           */
+    __u32 enabled;               /* 0=off, 1=on, TRACE_PRIO_RULE_FULL     */
     __u32 min_severity;          /* candidate if severity >= this         */
 };
+/* On, also for the calls that only a policy with full coverage matches. */
+#define TRACE_PRIO_RULE_FULL 2
 
 /* trace_priority_ctl[0], written by the agent. Nothing is routed to the
  * priority ring until attached is set: an agent that does not read the ring
@@ -152,8 +158,8 @@ struct trace_priority_ctl {
  * every open event leaving at entry, without a result and, when its path was
  * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
-    __u32 defer;
-    __u32 _pad;
+    __u32 defer; /* with TRACE_OPEN_FILE, trace_opened_file adds the file */
+    __u32 late; /* the exit probes of trace_late_pending are attached too */
 };
 
 /* trace_open_stats indexes (per-CPU counters read by the agent): how open
@@ -172,6 +178,10 @@ struct trace_open_ctl {
 #define TRACE_OPEN_KIND_OPENAT2 2
 #define TRACE_OPEN_KIND_OPEN    3
 #define TRACE_OPEN_KIND_CREAT   4
+/* In aux beside the kind: a kill candidate, which waits only for its file
+ * (TRACE_OPEN_FILE in trace_open_ctl.defer). */
+#define TRACE_OPEN_PRIORITY     0x100
+#define TRACE_OPEN_FILE         2
 
 /* Return values the sys_exit probe sees when a signal ended the syscall and the
  * kernel runs it again (ERESTARTSYS .. ERESTART_RESTARTBLOCK): not a result. */
@@ -206,9 +216,17 @@ struct trace_open_ctl {
  *  trace_keep_names (agent-written: credential, auth and persistence file
  *  names, the filename terms of Alert and Simulate policies). The agent
  *  turns a rise in trace_shed_stats into a trace_events_shed security event.
+ *  What is never shed is still shared out: past the first fill level one user
+ *  in one cgroup gets TRACE_SHARE_PER_SEC events a second (trace_share_used),
+ *  counted at index TRACE_SHED_SHARE when it asks for more.
  * ═══════════════════════════════════════════════════════════════════════════ */
 #define TRACE_SHED_NOISE_EIGHTHS 6
 #define TRACE_SHED_ALL_EIGHTHS   7
+#define TRACE_SHED_SHARE         0  /* trace_shed_stats index; no event type is 0 */
+#define TRACE_SHARE_PER_SEC      1024
+/* Addressed sends, sendto(2) apart, a process may export per second: a DNS or
+ * QUIC server names a destination in every reply. */
+#define TRACE_SENDMSG_PER_SEC    32
 /* openat, connect, accept, unlink, rename, bind, socket, listen, sendto,
  * connect_exit: categories file/network only (TestTraceNoiseTypesMatchIngest). */
 #define TRACE_NOISE_TYPES ((1u << 3) | (1u << 4) | (1u << 5) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 28) | (1u << 31))
@@ -220,6 +238,10 @@ struct trace_open_ctl {
 #define TRACE_KEEP_NAME  1  /* also a read whose final component it is      */
 #define TRACE_KEEP_DIR   2  /* also a read with it as any component         */
 #define TRACE_KEEP_WRITE 4  /* writes only (network config, systemd units)  */
+/* trace_priority_names values of a name the agent raises for a relative path only and
+ * for a write only; 1 is a name that routes any path. */
+#define TRACE_NAME_RELATIVE 2
+#define TRACE_NAME_WRITE    3
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE EVENT (sent via BPF ringbuf to userspace)
@@ -267,7 +289,7 @@ struct wafio_event {
 
     /* ── identity flags (8 bytes) ─────────────────────────────────────── */
     __u32 proc_flags;       /* TRACE_PROC_* | TRACE_EVT_* */
-    __u32 aux;              /* event-specific; rename: new dirfd (TRACE_EVT_DIRFDS) */
+    __u32 aux;              /* event-specific; a second dirfd (TRACE_EVT_DIRFDS) */
 };
 /* 1440 bytes total: 1408-byte core, 8-byte signal result, 8-byte exact process
  * identity, 8-byte identity flags. Userspace accepts 1432-byte events from
@@ -280,19 +302,85 @@ struct wafio_event {
 #define TRACE_PROC_PROTECTED 1
 /* proc_flags bits 8+ describe the event, not the process;
  * objects before them always leave these bits and aux zero. */
-/* openat2: open_how was unreadable at the tracepoint (a not-resident page
- * may still be readable to the syscall), so flags carry O_RDWR: fail closed. */
+/* An argument other than the path was unreadable at entry (a not-resident page
+ * may still be readable to the syscall): an address, an argument list, a rename
+ * target, module parameters. openat2: open_how, so flags carry O_RDWR. */
 #define TRACE_EVT_ARGS_UNREADABLE (1u << 8)
-/* rename events: detail = old dirfd, aux = new dirfd (AT_FDCWD for rename). */
+/* rename events: detail = old dirfd, aux = new dirfd (AT_FDCWD for rename).
+ * chown events: aux = dirfd. */
 #define TRACE_EVT_DIRFDS          (1u << 9)
 /* open events: ret_val is the result of the open, a descriptor or a negative
- * errno. Without the bit the result was not recorded and ret_val is 0. */
+ * errno, and the first 8 bytes of addr are bpf_ktime_get_ns() when it returned.
+ * Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
-/* open events: the path could not be read when the entry probe ran. An empty
- * filename means it was lost; with a filename it was read at exit, after the
- * syscall mapped the page, from user memory another thread may have rewritten
- * since the kernel copied the path. */
+/* The path could not be read when the entry probe ran. An empty filename means
+ * it was lost; with a filename it was read at exit, after the syscall mapped the
+ * page, from user memory another thread may have rewritten since the kernel
+ * copied the path. An exec takes the kernel's own copy instead. */
 #define TRACE_EVT_PATH_LATE       (1u << 11)
+/* The path is longer than filename, which holds its first 255 bytes. args then
+ * holds struct trace_path_tail at TRACE_TAIL_OFF, len 0 when it is unknown. */
+#define TRACE_EVT_PATH_CUT        (1u << 12)
+/* args holds a directory read during the syscall (trace_record_dir): the names
+ * of its path, leaf first, one per TRACE_DIR_NAME bytes, empty at a mount point.
+ * A rename uses the slots from TRACE_DIR_RENAME on, for the new dirfd, and keeps
+ * its new name before them; an exec keeps its arguments there. fchmod and fchown,
+ * whose filename is empty: the path of the file itself. */
+#define TRACE_EVT_DIR             (1u << 13)
+#define TRACE_DIR_NAME   64
+#define TRACE_DIR_SLOTS  16
+#define TRACE_DIR_RENAME 8
+/* rename events: the new path did not fit args. */
+#define TRACE_EVT_ARGS_CUT        (1u << 14)
+/* open events: trace_opened_file saw the file the open reached. When its path is another
+ * than filename, the record goes on with it (struct trace_held). */
+#define TRACE_EVT_FILE            (1u << 15)
+/* open events: the path of the file is not known. A handle opened it while its directory
+ * was not in memory, or the path is longer than trace_file_path records. */
+#define TRACE_EVT_NAMELESS        (1u << 16)
+/* The call gives no right on the host: setuid(0), setgid(0) or fchownat to root in a user
+ * namespace whose ID 0 is not the host's root. severity stays that of the call on the host,
+ * for policies and kill chains; the agent reports the event LOW when none of them acts on it. */
+#define TRACE_EVT_NO_HOST_RIGHT   (1u << 17)
+/* Bits 24-31: the call, when it is not one of those the event type stood for
+ * before (0). Such an event is recorded and correlated for alerts; only a policy
+ * with full coverage matches it. */
+#define TRACE_EVT_CALL_SHIFT 24
+#define TRACE_CALL_SETREUID     1
+#define TRACE_CALL_SETRESUID    2
+#define TRACE_CALL_SETREGID     3
+#define TRACE_CALL_SETRESGID    4
+#define TRACE_CALL_DUP2         5
+#define TRACE_CALL_MMAP         6
+#define TRACE_CALL_PKEY         7   /* pkey_mprotect */
+#define TRACE_CALL_MOVE_MOUNT   8
+#define TRACE_CALL_CHOWN        9
+#define TRACE_CALL_LCHOWN       10
+#define TRACE_CALL_FCHOWN       11
+#define TRACE_CALL_FCHMOD       12
+#define TRACE_CALL_TGKILL       13
+#define TRACE_CALL_TKILL        14  /* flags = thread id */
+#define TRACE_CALL_SIGQUEUE     15  /* rt_sigqueueinfo, rt_tgsigqueueinfo */
+#define TRACE_CALL_PIDFD        16  /* pidfd_send_signal; flags = the pidfd */
+#define TRACE_CALL_SENDMSG      17  /* every addressed send but sendto(2) */
+#define TRACE_CALL_ACCEPT       18
+#define TRACE_CALL_LINK         19  /* rename event: old = the file, new = the link */
+#define TRACE_CALL_SYMLINK      20  /* rename event: old = the text of the link */
+#define TRACE_CALL_FASTOPEN     21  /* connect event of a send with MSG_FASTOPEN */
+#define TRACE_CALL_ABI32        22  /* prctl event: first 32-bit or x32 call, flags = its number */
+#define TRACE_CALL_OPENED       23  /* open event of trace_opened_file; filename = the file it reached */
+#define TRACE_CALL_CONNECTED    24  /* connect event without connect(), or with an address changed during one */
+#define TRACE_CALL_IA32         25  /* exec, unlink or rename event of a 32-bit call */
+#define TRACE_CALL_UNASKED      26  /* as TRACE_CALL_OPENED, for a file no call named */
+#define TRACE_CALL_URING        27  /* unlink or rename event of io_uring, but TRACE_CALL_LINK or _SYMLINK of a link */
+
+/* The last 255 bytes of a cut path. */
+struct trace_path_tail {
+    __u32 len;              /* bytes of the whole path without the NUL */
+    __u32 _pad;
+    char  tail[TRACE_FILENAME_LEN];
+};
+#define TRACE_TAIL_OFF 640  /* args slots 5-7; an exec keeps its first five */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  GENERIC SYSCALL ENTER CONTEXT
@@ -339,5 +427,6 @@ struct trace_sockaddr_in6 {
     __u8  sin6_addr[16];
     __u32 sin6_scope_id;
 };
+#define TRACE_SOCKADDR_IN6_MIN 24 /* the kernel takes one without the scope id */
 
 #endif /* __WAFIO_TRACE_H__ */
