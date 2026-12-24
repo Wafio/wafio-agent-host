@@ -809,7 +809,7 @@ func TestKernelAttachFunction(t *testing.T) {
 	if err := features.HaveBPFLinkKprobeMulti(); err != nil {
 		t.Skipf("one link for many functions: %v", err)
 	}
-	refused.instead = "trace_ia32_sys_functions"
+	refused.instead = []string{"trace_ia32_sys_functions"}
 	l, err := attachFunction(refused, progs)
 	if err != nil {
 		t.Fatal(err)

@@ -11,9 +11,10 @@ type traceProbe struct {
 	name     string // tracepoint name (e.g. "sys_enter_execve")
 	raw      bool   // use stable raw tracepoint args instead of formatted event record
 	kprobe   bool   // name is a kernel function, the program a kprobe on it
-	// instead: the program for a kernel that has the function name but refuses a probe
-	// on it: an fentry program on the same function, or a multi-kprobe on ia32Syscalls.
-	instead string
+	// instead: the programs for a kernel that has the function name but refuses a probe
+	// on it, the first that attaches: a multi-kprobe on the same function or on
+	// ia32Syscalls, or an fentry program on the same function.
+	instead []string
 	// onDemand: attached while a policy needs its events (demandProbe), not at start.
 	onDemand bool
 	as       string // name in the status, when another program has the same tracepoint
@@ -70,7 +71,7 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_rt_tgsigqueueinfo", group: "syscalls", name: "sys_enter_rt_tgsigqueueinfo", optional: true},
 	{funcName: "trace_sys_enter_pidfd_send_signal", group: "syscalls", name: "sys_enter_pidfd_send_signal", optional: true, mayBeAbsent: true},
 	// The dispatchers of the 32-bit and x32 calls.
-	{funcName: "trace_ia32_sys_call", group: "kprobe", name: "ia32_sys_call", kprobe: true, instead: "trace_ia32_sys_functions", optional: true, mayBeAbsent: true},
+	{funcName: "trace_ia32_sys_call", group: "kprobe", name: "ia32_sys_call", kprobe: true, instead: []string{"trace_ia32_sys_functions"}, optional: true, mayBeAbsent: true},
 	{funcName: "trace_x32_sys_call", group: "kprobe", name: "x32_sys_call", kprobe: true, optional: true, mayBeAbsent: true},
 
 	// File
@@ -136,7 +137,7 @@ var traceProbes = []traceProbe{
 	// connection of a server is an accept, so that one waits for a policy.
 	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, onDemand: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "udp_sendmsg", kprobe: true, optional: true},
-	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, instead: "trace_raw_sendmsg", optional: true},
+	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, instead: []string{"trace_raw_sendmsg_multi", "trace_raw_sendmsg"}, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "ping_v4_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "udpv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "rawv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
@@ -202,9 +203,7 @@ func optionalTracePrograms() []string {
 		if p.optional {
 			names = append(names, p.funcName)
 		}
-		if p.instead != "" {
-			names = append(names, p.instead)
-		}
+		names = append(names, p.instead...)
 	}
 	return names
 }

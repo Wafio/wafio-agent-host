@@ -3445,7 +3445,15 @@ int trace_ipv4_sendmsg(struct pt_regs *ctx)
 }
 
 /* raw_sendmsg on a kernel that refuses the kprobe because a module has a function of
- * that name too (can_raw). This program names the kernel's own by its type. */
+ * that name too (can_raw). This link takes the kernel's own. */
+SEC("kprobe.multi")
+int trace_raw_sendmsg_multi(struct pt_regs *ctx)
+{
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
+}
+
+/* The same on a kernel without that link: before 5.18, or built without fprobe. With full
+ * preemption the kernel skips it on a CPU where another thread was stopped inside it. */
 SEC("fentry/raw_sendmsg")
 int trace_raw_sendmsg(__u64 *ctx)
 {
