@@ -23,10 +23,12 @@ import (
 const lsmObjectName = "wafio_lsm.o"
 
 // kernelSymbolsPath names the functions of the running kernel. lsmHookFunction is one
-// that every kernel built with BPF-LSM has.
+// that every kernel built with BPF-LSM has, lsmCoreFunction one that it has without it:
+// a table that lacks that one (masked in a container) says nothing.
 const (
 	kernelSymbolsPath = "/proc/kallsyms"
 	lsmHookFunction   = "bpf_lsm_bprm_check_security"
+	lsmCoreFunction   = "security_file_open"
 )
 
 // loadLSMObject is replaced in tests.
@@ -113,7 +115,8 @@ func planKernelLSM(listPath, symbolsPath string) lsmPlan {
 		return plan
 	}
 	defer func() { _ = table.Close() }() // read only
-	if found, err := kernelFunctions(table, []string{lsmHookFunction}); err == nil && !found[lsmHookFunction] {
+	found, err := kernelFunctions(table, []string{lsmHookFunction, lsmCoreFunction})
+	if err == nil && found[lsmCoreFunction] && !found[lsmHookFunction] {
 		return lsmPlan{State: LSMStateKernelUnsupported,
 			Note: "this kernel was built without BPF-LSM: Kill policies kill but do not deny the operation"}
 	}

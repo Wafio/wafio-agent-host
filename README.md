@@ -277,9 +277,10 @@ runs BPF-LSM needs no reboot: use the dashboard, or restart the agent after
 get the `lsm=` value to set by hand. The setting itself is `--lsm-deny` or
 `WAFIO_LSM_DENY` in `/etc/wafio/host-agent.env`.
 
-`disable` runs `systemctl try-restart wafio-host-agent.service`, which stops the
-denial at once, also when the agent hangs or the control plane is away. Kills
-pause for the seconds of the restart.
+`disable` runs `systemctl try-restart wafio-host-agent.service`, so the denial
+ends without a reboot, also when the control plane is away. An agent that hangs
+keeps denying until systemd kills it, after its stop timeout (90 seconds by
+default). Kills pause while the agent restarts.
 
 If a policy is too wide and the agent reaches the control plane, turn blocking
 off in the dashboard or disable the policy. If it does not, restart the server:

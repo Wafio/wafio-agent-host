@@ -96,9 +96,9 @@ func (b LSMBoot) Enable(w io.Writer) error {
 }
 
 // Disable switches denial off in the env file, restarts the agent so that it
-// stops denying at once, also when it hangs or the control plane is away, and
-// removes the drop-in. The kernel keeps BPF-LSM until the next reboot, which
-// does nothing while denial is off.
+// stops denying without a reboot or a control plane (a hung agent when systemd
+// kills it, 90 s by default), and removes the drop-in. The kernel keeps BPF-LSM
+// until the next reboot, which does nothing while denial is off.
 func (b LSMBoot) Disable(w io.Writer) error {
 	if err := setEnvValue(b.EnvFile, EnvLSMDeny, "0"); err != nil {
 		return err

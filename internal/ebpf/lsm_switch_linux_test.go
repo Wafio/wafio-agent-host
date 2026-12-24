@@ -38,11 +38,13 @@ func TestPlanKernelLSM(t *testing.T) {
 	without, with := write("lsm", "lockdown,capability,yama\n"), write("lsm-bpf", "lockdown,bpf\n")
 	has := write("has", "0000000000000000 T security_file_open\n0000000000000000 T "+lsmHookFunction+"\n")
 	lacks := write("lacks", "0000000000000000 T security_file_open\n")
+	empty := write("empty", "")
 	gone := filepath.Join(dir, "gone")
 	for _, tc := range []struct{ list, symbols, state, idle string }{
 		{without, has, LSMStateKernelLacksBPF, LSMStateKernelLacksBPF},
 		{without, lacks, LSMStateKernelUnsupported, LSMStateKernelUnsupported},
 		{without, gone, LSMStateKernelLacksBPF, LSMStateKernelLacksBPF},
+		{without, empty, LSMStateKernelLacksBPF, LSMStateKernelLacksBPF},
 		{with, lacks, LSMStateActive, LSMStateOff},
 		{gone, lacks, LSMStateUnverified, LSMStateOff},
 	} {
@@ -257,6 +259,60 @@ func checkBlocking(t *testing.T, tm *TraceManager, when, bin, victim, state stri
 	}
 }
 
+// offWhileDetaching switches blocking off and has processes break the policy while the
+// detach still runs: they are killed, and none is refused.
+func offWhileDetaching(t *testing.T, tm *TraceManager, bin, victim string) {
+	t.Helper()
+	// Started before the detach: a process forked during one holds the links, and its
+	// exec then waits for the kernel to free them.
+	var waiting []*exec.Cmd
+	var release []io.WriteCloser
+	for range 20 {
+		cmd := switchCommand(bin, "unlink "+victim+"\nsleep 20s")
+		cmd.Stdin = nil
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waiting, release = append(waiting, cmd), append(release, stdin)
+	}
+	time.Sleep(time.Second)
+	off, switched := false, make(chan struct{})
+	go func() { tm.SetKillBlocking(&off); close(switched) }()
+	if !waitFor(time.Minute, func() bool { return tm.lsm.Load() == nil }) {
+		t.Fatal("off never detached")
+	}
+	time.Sleep(10 * time.Millisecond)
+	during, refused := 0, 0
+	for i, cmd := range waiting {
+		if err := os.WriteFile(victim, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(release[i], "go\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); !killedBySIGKILL(err) {
+			t.Fatalf("the process that broke the policy was not killed: %v", err)
+		}
+		if _, err := os.Stat(victim); err == nil {
+			refused++
+		}
+		select {
+		case <-switched:
+		default:
+			during++
+		}
+	}
+	<-switched
+	t.Logf("%d processes broke the policy during the detach", during)
+	if during == 0 || refused > 0 {
+		t.Errorf("after off: %d unlinks refused, %d ran during the detach", refused, during)
+	}
+}
+
 // Kill blocking goes on and off while the agent runs, also while the policies change and
 // a program breaks one in a loop: every process is killed, and refused only while on.
 func TestKernelKillBlockingSwitch(t *testing.T) {
@@ -275,7 +331,7 @@ func TestKernelKillBlockingSwitch(t *testing.T) {
 	if s := tm.Status(); s.LSMDenied+s.LSMDeniedKilled == 0 {
 		t.Error("on: no denial counted")
 	}
-	tm.SetKillBlocking(&off)
+	offWhileDetaching(t, tm, bin, victim)
 	checkBlocking(t, tm, "off", bin, victim, LSMStateOff, nil)
 	if s := tm.Status(); s.LSMDenied != 0 || !slices.Equal(s.LSMCandidateIDs, []uint32{1}) {
 		t.Errorf("off: lsm_denied %d, lsm_candidate_ids %v", s.LSMDenied, s.LSMCandidateIDs)
@@ -345,7 +401,7 @@ func TestKernelKillBlockingSwitch(t *testing.T) {
 		t.Fatal("the switch, a policy change or a status read never returned")
 	}
 	t.Logf("in the loop: %d refused, %d not; slowest kill %v, on %v, off %v", refused, allowed, slowest, switches[0], switches[1])
-	// An attach or a detach takes longer than this, so a kill that waited for one shows.
+	// Catches a kill held behind the policy engine's lock by an attach or a detach.
 	if slowest > time.Second {
 		t.Errorf("a kill took %v", slowest)
 	}
