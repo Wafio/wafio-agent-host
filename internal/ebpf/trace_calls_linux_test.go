@@ -865,7 +865,9 @@ func TestKernelAnsweredCalls(t *testing.T) {
 		return uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4}
 	}
 	accept := func() uringRequest {
-		_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) // a connection to accept
+		connected := make(chan error) // from another thread: a connect here ends an earlier accept4
+		go func() { connected <- unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) }()
+		<-connected
 		return uringRequest{op: uringAccept, fd: listener}
 	}
 	send := func() uringRequest {
