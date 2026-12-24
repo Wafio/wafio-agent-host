@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"testing"
@@ -152,7 +153,7 @@ func TestKernelHostClosesAcceptedConnection(t *testing.T) {
 			runPacket(t, xdp, in(0x02))
 			runTC(t, tcc, out(0x12))
 			runPacket(t, xdp, in(0x10))
-			runTC(t, tcc, out(0x18))
+			runTC(t, tcc, append(out(0x18), 0))
 			state("accepted", 1)
 
 			runPacket(t, xdp, in(tc.peer))
@@ -524,6 +525,54 @@ func TestKernelSynPressureNeedsAcceptedFlow(t *testing.T) {
 			ConnVal{FirstSeenNs: 1, LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: tc.flags})
 		if got := runPacket(t, xdp, tcp4(remote, local, 40000, 443, 0x02)); got != tc.want {
 			t.Errorf("SYN on a connection %s: verdict %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A connection is accepted from the first segment that the host sends only after
+// the handshake. A half-open one sends a bare ACK of the client's SYN as well.
+func TestKernelAcceptedAfterHandshake(t *testing.T) {
+	type segment struct {
+		flags byte
+		ack   uint32
+		data  int
+	}
+	bare := segment{0x10, 101, 0}
+	for _, fam := range adoptFamilies {
+		for _, tc := range []struct {
+			name string
+			host []segment
+			want uint32 // for a SYN on the same ports under SYN pressure
+		}{
+			{"bare ACK of the SYN", []segment{bare, bare}, xdpDrp},
+			{"ACK of data", []segment{{0x10, 102, 0}}, xdpPas},
+			{"data", []segment{{0x18, 101, 1}}, xdpPas},
+			{"FIN", []segment{{0x11, 101, 0}}, xdpPas},
+			{"data after a bare ACK", []segment{bare, {0x18, 101, 1}}, xdpPas},
+		} {
+			t.Run(fam.name+", "+tc.name, func(t *testing.T) {
+				xdp, tcc := packetPair(t)
+				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableSynflood: 1, EnableConntrack: 1})
+				in := func(flags byte) uint32 { return runPacket(t, xdp, fam.pkt(fam.remote, fam.local, 40000, 443, flags)) }
+				out := func(s segment) {
+					t.Helper()
+					p := fam.pkt(fam.local, fam.remote, 443, 40000, s.flags)
+					binary.BigEndian.PutUint32(p[len(p)-12:], s.ack)
+					if got := runTC(t, tcc, append(p, make([]byte, s.data)...)); got != tcOK {
+						t.Fatalf("host segment %+v: verdict %d", s, got)
+					}
+				}
+				in(0x02)
+				out(segment{0x12, 101, 0})
+				in(0x10)
+				for _, s := range tc.host {
+					out(s)
+				}
+				setSynPressure(t, xdp)
+				if got := in(0x02); got != tc.want {
+					t.Errorf("SYN under pressure: verdict %d, want %d", got, tc.want)
+				}
+			})
 		}
 	}
 }

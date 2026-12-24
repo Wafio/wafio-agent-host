@@ -222,13 +222,15 @@ struct conn_key {
 #define CONN_REPLY    (1U << 30)
 #define CONN_VERIFIED (1U << 29)
 /* CONN_HOST_ACKED: XDP ingress entry of an inbound TCP connection on which
- * TC saw the host send a segment without SYN or RST after the handshake (an
- * ACK or data). Together with CONN_VERIFIED and tcp_state 1 or 2 it exempts the
- * connection from the per-IP rate limit; a blind spoofed handshake
- * gets a reset from the host instead (TC then sets tcp_state 3). Only the
+ * TC saw the host send a segment that only an accepted connection sends
+ * (tc_host_segment). Together with CONN_VERIFIED and tcp_state 1 or 2 it exempts
+ * the connection from the per-IP rate limit. Only the
  * host closes a CONN_VERIFIED entry, with its FIN or RST, and only its SYN-ACK
  * starts a new connection on it. */
 #define CONN_HOST_ACKED (1U << 28)
+/* CONN_SYN_ACKED: the low 20 bits of the acknowledgement number of the host's
+ * SYN-ACK. The client's first window is smaller, so an ACK of its data differs. */
+#define CONN_SYN_ACKED 0x0fffff00U
 #define CONN_TCP_TTL_NS 300000000000ULL
 /* Established inbound TCP connections (tcp_state 1) keep their egress reply
  * exemption this long without traffic (the netfilter default for

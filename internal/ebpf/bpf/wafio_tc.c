@@ -959,12 +959,20 @@ tc_adopt_inbound(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *ck
 /* tc_host_segment: the host sent a TCP segment on an inbound
  * connection XDP tracks. A reset closes it (tcp_state 3), a FIN starts the
  * close (2), a SYN-ACK starts a new connection on the ports of a closed one;
- * any other segment marks CONN_HOST_ACKED, which the XDP per-IP rate limit
- * requires before it spares the connection. Plain read-modify-write, as
- * elsewhere. Out of line, returning nothing the caller reads, so its branches
- * do not multiply the egress program's verifier states. */
+ * the first segment that only an accepted connection sends marks
+ * CONN_HOST_ACKED, which the XDP per-IP rate limit requires before it spares
+ * the connection: data, a FIN, or an ACK past the client's SYN. The answer of a
+ * half-open one to a stray segment is a bare ACK of that SYN. This holds for a
+ * container's server too, whose socket no lookup here finds. Plain
+ * read-modify-write, as elsewhere. Out of line, returning nothing the caller
+ * reads, so its branches do not multiply the egress program's verifier states. */
 static __noinline int
-tc_host_segment(struct conn_val *iv, __u32 tcp_flags) {
+tc_host_segment(struct __sk_buff *skb, struct conn_val *iv, __u32 l4_offset, __u32 tcp_flags) {
+    struct {
+        __be32 ack_seq;
+        __u8 doff, flags;
+        __be16 window;
+    } h;
     if (tcp_flags & 0x04) {
         iv->tcp_state = 3;
         return 0;
@@ -974,12 +982,20 @@ tc_host_segment(struct conn_val *iv, __u32 tcp_flags) {
             iv->first_seen_ns = bpf_ktime_get_ns();
             iv->tcp_state = 0;
         }
-        iv->flags_seen &= ~CONN_HOST_ACKED;
-        return 0;
+        iv->flags_seen &= ~(CONN_HOST_ACKED | CONN_SYN_ACKED);
+    } else {
+        if (tcp_flags & 0x01)
+            iv->tcp_state = 2;
+        if (iv->flags_seen & CONN_HOST_ACKED)
+            return 0;
     }
-    if (tcp_flags & 0x01)
-        iv->tcp_state = 2;
-    if (!(iv->flags_seen & CONN_HOST_ACKED))
+    if (bpf_skb_load_bytes(skb, l4_offset + 8, &h, sizeof(h)))
+        return 0;
+    __u32 acked = (bpf_ntohl(h.ack_seq) << 8) & CONN_SYN_ACKED;
+    if (tcp_flags & 0x02)
+        iv->flags_seen |= acked;
+    else if ((tcp_flags & 0x01) || acked != (iv->flags_seen & CONN_SYN_ACKED) ||
+             skb->len > l4_offset + (h.doff >> 4) * 4)
         iv->flags_seen |= CONN_HOST_ACKED;
     return 0;
 }
@@ -1357,7 +1373,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
     if (inbound_reply && iv && headers.proto == IPPROTO_TCP && iv->tcp_state == 1)
         iv->last_seen_ns = now_ns;
     if (iv && headers.proto == IPPROTO_TCP)
-        tc_host_segment(iv, tcp_flags);
+        tc_host_segment(skb, iv, headers.l4_offset, tcp_flags);
     /* A SYN-ACK needs the tracked inbound SYN like any reply (XDP tracks
      * allowlisted sources even under SYN pressure). DHCP client requests
      * keep the lease, within tc_dhcp_client's bounds. */

@@ -171,6 +171,9 @@ drop policy of the machine stops it, so run them in a VM or a network namespace.
   fail at once under ingress Deny All, on the host and in a container.
 - `TestVMScenarioHalfClosedClientGetsAnswer`: a client that ends its direction first
   gets the whole answer, on the host and in a container.
+- `TestVMScenarioAcceptedConnections`: under a default deny in both directions and SYN
+  pressure, the packet limit spares an upload to the host and to a published port, and
+  the download of a container.
 
 The scenarios in `firewall_restart_linux_test.go` start the firewall as the agent does
 (attach, saved policy, forwarded connections, control plane), with `nft` translating

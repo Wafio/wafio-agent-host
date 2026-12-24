@@ -347,6 +347,8 @@ func (p *labPeer) run(t *testing.T) {
 			go p.holdRead(p.held, atoi(f[1]), atoi(f[2]))
 		case "holdwrite":
 			p.say("holdwrite %s", writeResult(p.held))
+		case "holdsend":
+			p.did("holdsend", holdSend(p.held, atoi(f[1])))
 		case "forget":
 			p.forget()
 		case "pour":

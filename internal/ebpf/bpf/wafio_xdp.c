@@ -821,9 +821,9 @@ syn_pressure_active(struct rate_config *rcfg, __u64 now_ns) {
  * established (tcp_state 1) or closing (2: the host sent its FIN), TC verified
  * it (CONN_VERIFIED: the host answered the SYN with a SYN-ACK, or the kernel
  * holds the connection and a listener owns the port) and the host has since
- * sent a segment without SYN or RST on it (CONN_HOST_ACKED). A spoofer cannot
- * complete the handshake blind: the host resets the bad ACK and TC closes the
- * entry. Out of line, key in wafio_xdp_ct_buf (TestXDPStackHeadroom). */
+ * sent a segment that only an accepted connection sends (CONN_HOST_ACKED): the
+ * client finished the handshake. Out of line, key in wafio_xdp_ct_buf
+ * (TestXDPStackHeadroom). */
 static __noinline int
 tcp_flow_accepted(struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport) {
     __u32 zero = 0;
