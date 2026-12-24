@@ -229,7 +229,7 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 	time.Sleep(time.Second) // a kill that should not happen has happened by now
 
 	var refused, killed, undone []string
-	wanted, mayAdd := uint64(0), uint64(0)
+	wanted, answered, mayAdd := uint64(0), uint64(0), uint64(0)
 	for i, op := range ops {
 		p := procs[i]
 		got := strings.TrimSpace(p.text())
@@ -248,6 +248,9 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 		}
 		if refuses(op) {
 			wanted++
+			if got == "EPERM" {
+				answered++
+			}
 			if got != "EPERM" && !unanswered || op.took != nil && op.took() {
 				t.Errorf("%s: not refused: answered %q", op.name, got)
 			}
@@ -275,12 +278,15 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 	byPolicy := after.LSMDenied - before.LSMDenied
 	pending := after.LSMDeniedKilled - before.LSMDeniedKilled
 	t.Logf("counted: lsm_denied %d, lsm_denied_killed %d, lsm_unsure %d", byPolicy, pending, after.LSMUnsure-before.LSMUnsure)
-	// Each refused call counts once, and nothing counts where nothing is refused.
+	// A call that answered counts once. One whose process was killed before the answer
+	// had no effect either, but counts only if it reached the kernel's check: with the
+	// SIGKILL already pending the kernel can give it up first, as execve does while it
+	// copies the arguments. Nothing counts where nothing is refused.
 	if wanted == 0 {
 		mayAdd = 0
 	}
-	if n := byPolicy + pending; n < wanted || n > wanted+mayAdd || byPolicy > wanted || wanted > 0 && byPolicy == 0 {
-		t.Errorf("%d calls to refuse, counted %d by policy and %d with a pending kill", wanted, byPolicy, pending)
+	if n := byPolicy + pending; n < answered || n > wanted+mayAdd || byPolicy > wanted || answered > 0 && byPolicy == 0 {
+		t.Errorf("%d calls to refuse, %d answered, counted %d by policy and %d with a pending kill", wanted, answered, byPolicy, pending)
 	}
 }
 
@@ -361,6 +367,8 @@ func TestVMScenarioAgentLSMDeny(t *testing.T) {
 
 	apply := func(t *testing.T, ownEvents bool, policies []ebpf.EnforcementPolicy) string {
 		t.Helper()
+		// Let the agent read the events of the calls made so far before a policy names them.
+		time.Sleep(time.Second)
 		id := h.plane.set(t, ownEvents, policies...)
 		h.plane.wait(t, id)
 		return id
