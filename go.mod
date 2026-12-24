@@ -8,7 +8,7 @@ require (
 	github.com/cilium/ebpf v0.22.0
 	github.com/goccy/go-json v0.12.0
 	github.com/spf13/cobra v1.10.2
-	github.com/valyala/fasthttp v1.83.0
+	github.com/valyala/fasthttp v1.84.0
 	github.com/vishvananda/netlink v1.3.1
 	github.com/wafio/wafio-cp-backend/shared v0.8.0
 	golang.org/x/sys v0.51.0
