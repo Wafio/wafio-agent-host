@@ -81,6 +81,31 @@ func TestLSMArmsAreBounded(t *testing.T) {
 	}
 }
 
+// Above lsmArmSweepAt an arm write drops the arms that have ended, and no other.
+func TestLSMArmSweepKeepsOpenWindows(t *testing.T) {
+	l := &lsmMaps{links: []link.Link{}, armTask: fakeArmMap{}, armCgroup: fakeArmMap{}, armUntil: fakeArmMap{}}
+	tm := &TraceManager{}
+	tm.lsm.Store(l)
+	arm := func(tgid uint32, within time.Duration) {
+		t.Helper()
+		if err := tm.armLSM(lsmArmSpec{Key: lsmArmKey{TGID: tgid, StartTicks: 1}, Hooks: 1, Within: within}, "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const soon = lsmArmSweepAt + 2
+	for tgid := range uint32(lsmArmSweepAt + 1) {
+		arm(tgid+1, time.Hour)
+	}
+	start := time.Now()
+	arm(soon, 100*time.Millisecond)
+	arm(soon+1, time.Hour) // sweeps
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, kept := l.arms[lsmArmKey{TGID: soon, StartTicks: 1}]; !kept && time.Since(start) < 100*time.Millisecond {
+		t.Error("an arm whose window was open was dropped")
+	}
+}
+
 // The kernel entry of an entity holds the hooks of all its arms. Those of an
 // arm that has ended leave it while a longer arm keeps the entry.
 func TestLSMArmLosesTheHooksOfAnEndedArm(t *testing.T) {
