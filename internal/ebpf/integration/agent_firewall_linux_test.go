@@ -49,9 +49,9 @@ func (c *streamCounter) Stream(s grpc.BidiStreamingServer[agentv1.AgentMessage, 
 	}
 }
 
-// startStreamCounter serves a streamCounter over mTLS on loopback and sets the
-// agent's certificates and address in cfg.
-func startStreamCounter(t *testing.T, dir string, cfg *agent.HostConfig) *streamCounter {
+// serveControlPlane serves control over mTLS on loopback and sets the agent's
+// certificates and address in cfg.
+func serveControlPlane(t *testing.T, dir string, cfg *agent.HostConfig, control agentv1.AgentControlServer) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -61,7 +61,7 @@ func startStreamCounter(t *testing.T, dir string, cfg *agent.HostConfig) *stream
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "lab"},
 		NotBefore: time.Now().Add(-24 * time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		IsCA: true, BasicConstraintsValid: true, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: []string{"localhost"},
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
@@ -96,11 +96,9 @@ func startStreamCounter(t *testing.T, dir string, cfg *agent.HostConfig) *stream
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
 		Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12,
 	})))
-	counter := &streamCounter{}
-	agentv1.RegisterAgentControlServer(server, counter)
+	agentv1.RegisterAgentControlServer(server, control)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	return counter
 }
 
 // detachTCEgress takes the egress program off, TCX link or clsact filter.
@@ -142,7 +140,8 @@ func TestVMScenarioAgentKeepsTheFirewall(t *testing.T) {
 		EBPFXDPObject: l.cfg.XDPObjectPath, EBPFTCObject: l.cfg.TCObjectPath,
 		ListenAddr: "127.0.0.1:18399", LocalAPITokenFile: filepath.Join(dir, "token"), AgentName: "lab",
 	}
-	cp := startStreamCounter(t, dir, &cfg)
+	cp := &streamCounter{}
+	serveControlPlane(t, dir, &cfg, cp)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan error, 1)

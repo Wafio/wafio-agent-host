@@ -17,12 +17,14 @@ var lsmCmd = &cobra.Command{
 	Short: "Switch BPF-LSM denial of Kill policies on or off for this host",
 	Long: `With BPF-LSM denial on, a Kill policy also fails the operation (exec, open,
 connect, module load, bpf) before it takes effect; the kill still follows.
+The dashboard turns it on and off while the agent runs; these commands set what
+the host does on its own.
 
   enable   add bpf to the kernel's LSM list at boot (GRUB) when it is missing,
            and set ` + agent.EnvLSMDeny + `=1; then reboot, or restart the agent
            when the kernel already runs BPF-LSM
-  disable  set ` + agent.EnvLSMDeny + `=0 and remove the GRUB setting; restart the
-           agent to stop denying at once
+  disable  set ` + agent.EnvLSMDeny + `=0, which the dashboard cannot override,
+           restart the agent and remove the GRUB setting
   status   show the kernel's LSM list, the GRUB setting and ` + agent.EnvLSMDeny,
 }
 

@@ -338,11 +338,11 @@ func (tm *TraceManager) syncProtectedTGIDs() (int, error) {
 		withStart = false // no guard possible: fall back to the scan alone
 	}
 	tm.protected.refreshExeLeads(tm.proc())
-	tgids, untrusted, err := tm.protected.scanProtectedTGIDs(tm.proc(), os.Getpid())
+	tgids, notes, err := tm.protected.scanProtectedTGIDs(tm.proc(), os.Getpid())
 	if err != nil {
 		return 0, err
 	}
-	tm.noteUntrusted(untrusted)
+	tm.noteUntrusted(notes.untrusted)
 	matched := len(tgids)
 	defer func() { tm.protectedCount.Store(i32FromInt(len(tm.protectedTGIDs))) }()
 	// Images first: an entry the refresh writes below must not meet an exec
@@ -372,6 +372,12 @@ func (tm *TraceManager) syncProtectedTGIDs() (int, error) {
 	if err != nil {
 		tm.log.Printf("protected-process map read: %v; reconciling against own writes", err)
 		have = maps.Clone(tm.protectedTGIDs)
+	}
+	// A process that could not be read to the end keeps the entry it has.
+	for _, tgid := range notes.unsettled {
+		if v, ok := have[tgid]; ok {
+			want[tgid] = v
+		}
 	}
 	del, put := reconcileProtectedEntries(have, want, scanStart, withStart)
 	// Remove first so the map never exceeds max_entries during the swap.

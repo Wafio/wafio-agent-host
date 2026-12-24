@@ -158,7 +158,7 @@ struct trace_priority_ctl {
  * every open event leaving at entry, without a result and, when its path was
  * unreadable, with an empty path (TRACE_EVT_PATH_LATE). */
 struct trace_open_ctl {
-    __u32 defer;
+    __u32 defer; /* with TRACE_OPEN_FILE, trace_opened_file adds the file */
     __u32 late; /* the exit probes of trace_late_pending are attached too */
 };
 
@@ -178,6 +178,10 @@ struct trace_open_ctl {
 #define TRACE_OPEN_KIND_OPENAT2 2
 #define TRACE_OPEN_KIND_OPEN    3
 #define TRACE_OPEN_KIND_CREAT   4
+/* In aux beside the kind: a kill candidate, which waits only for its file
+ * (TRACE_OPEN_FILE in trace_open_ctl.defer). */
+#define TRACE_OPEN_PRIORITY     0x100
+#define TRACE_OPEN_FILE         2
 
 /* Return values the sys_exit probe sees when a signal ended the syscall and the
  * kernel runs it again (ERESTARTSYS .. ERESTART_RESTARTBLOCK): not a result. */
@@ -234,9 +238,10 @@ struct trace_open_ctl {
 #define TRACE_KEEP_NAME  1  /* also a read whose final component it is      */
 #define TRACE_KEEP_DIR   2  /* also a read with it as any component         */
 #define TRACE_KEEP_WRITE 4  /* writes only (network config, systemd units)  */
-/* trace_priority_names value of a name the agent raises for a relative path
- * only; 1 is a name that routes any path. */
+/* trace_priority_names values of a name the agent raises for a relative path only and
+ * for a write only; 1 is a name that routes any path. */
 #define TRACE_NAME_RELATIVE 2
+#define TRACE_NAME_WRITE    3
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE EVENT (sent via BPF ringbuf to userspace)
@@ -305,7 +310,8 @@ struct wafio_event {
  * chown events: aux = dirfd. */
 #define TRACE_EVT_DIRFDS          (1u << 9)
 /* open events: ret_val is the result of the open, a descriptor or a negative
- * errno. Without the bit the result was not recorded and ret_val is 0. */
+ * errno, and the first 8 bytes of addr are bpf_ktime_get_ns() when it returned.
+ * Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
 /* The path could not be read when the entry probe ran. An empty filename means
  * it was lost; with a filename it was read at exit, after the syscall mapped the
@@ -326,6 +332,16 @@ struct wafio_event {
 #define TRACE_DIR_RENAME 8
 /* rename events: the new path did not fit args. */
 #define TRACE_EVT_ARGS_CUT        (1u << 14)
+/* open events: trace_opened_file saw the file the open reached. When its path is another
+ * than filename, the record goes on with it (struct trace_held). */
+#define TRACE_EVT_FILE            (1u << 15)
+/* open events: the path of the file is not known. A handle opened it while its directory
+ * was not in memory, or the path is longer than trace_file_path records. */
+#define TRACE_EVT_NAMELESS        (1u << 16)
+/* The call gives no right on the host: setuid(0), setgid(0) or fchownat to root in a user
+ * namespace whose ID 0 is not the host's root. severity stays that of the call on the host,
+ * for policies and kill chains; the agent reports the event LOW when none of them acts on it. */
+#define TRACE_EVT_NO_HOST_RIGHT   (1u << 17)
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy
  * with full coverage matches it. */
@@ -352,6 +368,11 @@ struct wafio_event {
 #define TRACE_CALL_SYMLINK      20  /* rename event: old = the text of the link */
 #define TRACE_CALL_FASTOPEN     21  /* connect event of a send with MSG_FASTOPEN */
 #define TRACE_CALL_ABI32        22  /* prctl event: first 32-bit or x32 call, flags = its number */
+#define TRACE_CALL_OPENED       23  /* open event of trace_opened_file; filename = the file it reached */
+#define TRACE_CALL_CONNECTED    24  /* connect event without connect(), or with an address changed during one */
+#define TRACE_CALL_IA32         25  /* exec, unlink or rename event of a 32-bit call */
+#define TRACE_CALL_UNASKED      26  /* as TRACE_CALL_OPENED, for a file no call named */
+#define TRACE_CALL_URING        27  /* unlink or rename event of io_uring, but TRACE_CALL_LINK or _SYMLINK of a link */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

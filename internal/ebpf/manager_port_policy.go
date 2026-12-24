@@ -49,6 +49,9 @@ func portPolicyConfigToAPI(val PortPolicyConfig) PortPolicyConfigAPI {
 	}
 	api.OtherProtocolsIngress = otherProtocolsName(val.Pad)
 	api.OtherProtocolsEgress = otherProtocolsName(val.Pad >> 8)
+	if val.Pad>>16&0xff == cpEgressAgents {
+		api.ControlPlaneEgress = hostpolicy.ControlPlaneEgressAgentsOnly
+	}
 	return api
 }
 
@@ -112,6 +115,12 @@ func (m *Manager) UpdatePortPolicyConfig(api PortPolicyConfigAPI) error {
 	val.Pad = otherProtocolsMode(api.OtherProtocolsIngress) | otherProtocolsMode(api.OtherProtocolsEgress)<<8
 	if val.Pad != 0 && !m.otherProtocolsSupportedLocked() {
 		m.log.Printf("WARN: the loaded eBPF objects do not apply the mode for protocols without ports: a default deny passes them all (update the objects with the agent)")
+	}
+	if api.ControlPlaneEgress == hostpolicy.ControlPlaneEgressAgentsOnly {
+		val.Pad |= cpEgressAgents << 16
+		if m.agentUIDsMap == nil {
+			m.log.Printf("WARN: the loaded eBPF objects let every process reach the control plane, the policy only the agents (update the objects with the agent)")
+		}
 	}
 	var key uint32
 	return m.portPolicyCfgMap.Update(key, &val, ebpf.UpdateAny)

@@ -25,7 +25,8 @@
  * an O_CREAT open) and path_truncate, socket_connect, socket_sendmsg
  * (addressed sends), kernel_read_file and kernel_load_data (module loads),
  * bpf, path_unlink and path_rmdir, path_rename (old and new name),
- * path_chmod, path_chown and socket_create. Each program is optional: the
+ * path_link and path_symlink (policies with full coverage only), path_chmod,
+ * path_chown and socket_create. Each program is optional: the
  * agent drops one the kernel refuses (bpf_d_path needs 5.11 in exec and open;
  * the path_* hooks need CONFIG_SECURITY_PATH) and keeps the others. The kernel
  * calls them only when bpf is in its LSM list (boot parameter lsm=). */
@@ -42,6 +43,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define LSM_DEPTH     32 /* directories and mount points a walked path crosses */
 #define LSM_NAME_LEN  64
 #define LSM_COMM_LEN  16
+#define LSM_PF_IO_WORKER 0x10
 #define LSM_PORTS     8
 #define LSM_SCRATCHES 4 /* hooks of one CPU that can hold a scratch at once */
 
@@ -67,6 +69,13 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define LSM_NEED_UID  (1U << 0)
 #define LSM_NEED_IP   (1U << 1)
 #define LSM_NEED_PORT (1U << 2)
+#define LSM_FULL      (1U << 3) /* the policy has full coverage */
+
+/* What a hook knows of the path: LSM_PATH_CUT has its first 255 bytes, which hold every
+ * prefix a policy can name. Only policies with full coverage match it. */
+#define LSM_PATH_UNKNOWN (-1)
+#define LSM_PATH_WHOLE   1
+#define LSM_PATH_CUT     2
 
 #define LSM_STAT_POLICY  0 /* denied by a compiled Kill policy */
 #define LSM_STAT_PENDING 1 /* denied because SIGKILL was pending */
@@ -84,6 +93,8 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define AF_INET6  10
 #define LSM_SIN6_LEN_RFC2133 24 /* the shortest sockaddr_in6 inet6 accepts */
 #define FMODE_EXEC_BIT 0x20     /* FMODE_EXEC: the open of an exec'd file */
+#define FMODE_WRITE_BIT 0x2
+#define FMODE_NOACCOUNT_BIT 0x20000000 /* a backing file: overlayfs opens it behind its own */
 #define SIGKILL_BIT    (1ULL << (9 - 1))
 #define EPERM 1
 
@@ -103,7 +114,7 @@ struct lsm_ctl {
 
 struct lsm_slot {
     __u32 policy_id;
-    __u32 flags;              /* LSM_NEED_* */
+    __u32 flags;              /* LSM_NEED_*, LSM_FULL */
     __u32 uid;
     __be32 ip;
     __u16 ports[LSM_PORTS];   /* host order, 0 = unused */
@@ -126,6 +137,7 @@ struct lsm_view {
     __u64 need_name;
     __u64 need_path;
     __u64 need_extra;
+    __u64 full;        /* slots that apply only with full coverage */
     __u32 armed;       /* LSM_ARM_*: an arm of a correlation chain applies */
     __u32 dest_public; /* connect and send: the destination is public */
 };
@@ -154,6 +166,7 @@ struct lsm_scratch {
     char raw[LSM_PATH_LEN];
     /* lsm_extra's inputs, read from here at every slot (see there). */
     __u64 cand;
+    __u64 full;
     __u32 uid;
     __be32 ip;
     __u16 port;
@@ -273,6 +286,7 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
 {
     __u32 zero = 0;
     v->cand = 0;
+    v->full = 0;
     v->armed = 0;
     v->dest_public = 0;
     struct lsm_ctl *ctl = bpf_map_lookup_elem(&wafio_lsm_ctl, &zero);
@@ -337,7 +351,13 @@ static __always_inline __u64 lsm_name_mask(struct lsm_scratch *s, int exec)
             mask |= *m;
     }
     __builtin_memset(s->name, 0, sizeof(s->name));
-    bpf_get_current_comm(s->name, LSM_COMM_LEN);
+    /* The kernel names a worker of io_uring iou-wrk-<id>. The work is the program's. */
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct task_struct *leader = BPF_CORE_READ(task, group_leader);
+    if (BPF_CORE_READ(task, flags) & LSM_PF_IO_WORKER)
+        bpf_core_read_str(s->name, LSM_COMM_LEN, &leader->comm);
+    else
+        bpf_get_current_comm(s->name, LSM_COMM_LEN);
     #pragma clang loop unroll(full)
     for (int i = 0; i < LSM_COMM_LEN; i++)
         s->name[i] = lsm_lower(s->name[i]);
@@ -356,7 +376,7 @@ static __always_inline int lsm_port_hit(struct lsm_slot *slot, __u16 port)
     return 0;
 }
 
-/* Whether one of s->cand meets its uid, IP and port conditions. Every input
+/* Whether one of s->cand meets its coverage, uid, IP and port conditions. Every input
  * is loaded again from the scratch map at each slot: a register would carry
  * what one slot's branches learnt about it (a bit of cand, ip != 0) into the
  * next slot, and the verifier would walk every combination. */
@@ -370,6 +390,8 @@ static __always_inline int lsm_extra(struct lsm_scratch *s)
         __u32 key = i; /* i itself stays out of the stack */
         struct lsm_slot *slot = bpf_map_lookup_elem(&wafio_lsm_slots, &key);
         if (!slot)
+            continue;
+        if ((v->full & (1ULL << i)) && !(slot->flags & LSM_FULL))
             continue;
         if ((slot->flags & LSM_NEED_UID) && slot->uid != v->uid)
             continue;
@@ -402,8 +424,8 @@ static __always_inline struct lsm_scratch *lsm_scratch(void)
 }
 
 /* The verdict once the gate passed. exec: 1 s->name holds the exec basename, -1
- * its path is too long to know it. path: 1 s->path holds a resolved path, -1 the
- * hook has one that did not resolve. A condition that cannot be checked does not
+ * its path is too long to know it. path: LSM_PATH_*, with the path in s->path, or 0 for
+ * a hook without one. A condition that cannot be checked does not
  * deny: the agent sees the count, and the kill path decides on the event. */
 static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct lsm_scratch *s,
                                        int exec, int path, __be32 ip, __u16 port)
@@ -416,7 +438,7 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
         lsm_count(LSM_STAT_ARMED);
         return lsm_deny();
     }
-    __u64 cand = v->cand;
+    __u64 cand = v->cand, unsure = 0;
     if (cand & v->need_name) {
         __u64 names = s ? lsm_name_mask(s, exec > 0) : 0;
         if ((!s || exec < 0) && (cand & v->need_name & ~names))
@@ -434,8 +456,12 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
                 pmask = *m;
         }
         cand &= ~v->need_path | pmask;
+        if (path == LSM_PATH_CUT) {
+            unsure = cand & v->need_path & ~v->full;
+            v->full |= v->need_path;
+        }
     }
-    if (!(cand & ~v->need_extra)) {
+    if (!(cand & ~(v->need_extra | v->full))) {
         if (!cand)
             return lsm_allow();
         if (!s) {
@@ -443,11 +469,15 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
             return lsm_allow();
         }
         s->cand = cand;
+        s->full = v->full;
         s->uid = (__u32)bpf_get_current_uid_gid();
         s->ip = ip;
         s->port = port;
-        if (!lsm_extra(s))
+        if (!lsm_extra(s)) {
+            if (unsure)
+                lsm_count(LSM_STAT_UNSURE);
             return lsm_allow();
+        }
     }
     lsm_count(LSM_STAT_POLICY);
     return lsm_deny();
@@ -461,6 +491,19 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
     if (s)
         __sync_fetch_and_add(&s->busy, -1);
     return ret;
+}
+
+static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
+                                         struct dentry *start, struct dentry *leaf);
+
+/* The path of an open file. Where it does not fit, its first bytes: from the root of the
+ * mount namespace, also in a chroot. */
+static __always_inline int lsm_file_path(struct lsm_scratch *s, struct file *file)
+{
+    if (bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0)
+        return LSM_PATH_WHOLE;
+    return lsm_walk_path(s, BPF_CORE_READ(file, f_path.mnt), BPF_CORE_READ(file, f_path.dentry), 0) > 0
+               ? LSM_PATH_CUT : LSM_PATH_UNKNOWN;
 }
 
 SEC("lsm/bprm_check_security")
@@ -502,8 +545,35 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
     }
     /* A direct load: bpf_d_path needs the BTF pointer, not a probe-read copy. */
     struct file *file = bprm->file;
-    int path = file && bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
+    int path = file ? lsm_file_path(s, file) : LSM_PATH_UNKNOWN;
     return lsm_decide(&v, pending, s, n < LSM_PATH_LEN ? 1 : -1, path, 0, 0);
+}
+
+/* Whether the kernel opens the file of a fanotify event for its reader: inside a read
+ * call, with no path walk, neither a backing file nor one the reader could write. That is
+ * no call of the reader, and a refusal would also fail an open that waits for the reader's
+ * permission answer. The mode bits fanotify sets on the file do not tell it: stable
+ * kernels renumber them, and other files carry them too. */
+static __always_inline int lsm_event_file(struct file *file)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    if ((file->f_mode & (FMODE_WRITE_BIT | FMODE_NOACCOUNT_BIT)) || BPF_CORE_READ(task, nameidata))
+        return 0;
+    struct pt_regs *regs;
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
+        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
+        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
+                                  bpf_core_type_size(struct pt_regs));
+    /* From user code, and the call has no result yet (-ENOSYS). */
+    if ((BPF_CORE_READ(regs, cs) & 3) != 3 || BPF_CORE_READ(regs, ax) != (unsigned long)-38)
+        return 0;
+    switch (BPF_CORE_READ(regs, orig_ax)) {
+    case 0: case 19: case 327:  /* read, readv, preadv2 */
+    case 3: case 145: case 378: /* the same of a 32-bit program */
+        return 1;
+    }
+    return 0;
 }
 
 /* An open with O_CREAT has created the file before this hook runs: the denial
@@ -511,8 +581,11 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
 SEC("lsm/file_open")
 int BPF_PROG(wafio_lsm_open, struct file *file)
 {
-    /* The open of a binary for exec is the exec hook's, not an openat. */
+    /* The kernel keeps the flag of an exec's open in f_flags, not in f_mode, so this test
+     * passes no open over: an openat policy also refuses an exec of a file it names. */
     if (file->f_mode & FMODE_EXEC_BIT)
+        return lsm_allow();
+    if (lsm_event_file(file))
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_OPEN, &v);
@@ -521,8 +594,7 @@ int BPF_PROG(wafio_lsm_open, struct file *file)
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
         return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
-    int path = bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
-    return lsm_decide(&v, pending, s, 0, path, 0, 0);
+    return lsm_decide(&v, pending, s, 0, lsm_file_path(s, file), 0, 0);
 }
 
 /* The IPv4 peer of a destination: AF_INET, or AF_INET6 carrying an
@@ -675,8 +747,8 @@ int BPF_PROG(wafio_lsm_bpf, int cmd)
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }
 
-/* Appends '/' and the name of dentry d at *off of s->build. 0 when the path
- * no longer fits a key. */
+/* Appends '/' and the name of dentry d at *off of s->build. 0 when the name cannot be
+ * read, LSM_PATH_CUT when the path no longer fits a key. */
 #ifndef barrier_var
 #define barrier_var(var) asm volatile("" : "+r"(var))
 #endif
@@ -700,9 +772,9 @@ static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d
         return 0;
     o += n - 1;
     if (o >= LSM_PATH_LEN - 1)
-        return 0;
+        return LSM_PATH_CUT;
     *off = o;
-    return 1;
+    return LSM_PATH_WHOLE;
 }
 
 /* The path of leaf (or of start itself when leaf is 0) in the mount
@@ -710,7 +782,7 @@ static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d
  * its root, into s->path. bpf_d_path is not allowed in the path_* hooks
  * before 6.x (and never in path_mknod), so these hooks walk instead. A
  * chroot does not shorten the path, unlike bpf_d_path in exec and open.
- * Returns 1 when the whole path fits a key. */
+ * Returns LSM_PATH_*. */
 static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
                                          struct dentry *start, struct dentry *leaf)
 {
@@ -740,36 +812,55 @@ static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount 
         d = up;
     }
     if (!top)
-        return 0;
+        return LSM_PATH_UNKNOWN;
     __u32 off = 0;
+    int got = LSM_PATH_WHOLE;
     #pragma clang loop unroll(full)
     for (int i = LSM_DEPTH - 1; i >= 0; i--) {
-        if (s->comp[i] && !lsm_append(s, &off, s->comp[i]))
-            return 0;
+        if (!s->comp[i])
+            continue;
+        got = lsm_append(s, &off, s->comp[i]);
+        if (got != LSM_PATH_WHOLE)
+            break;
     }
-    if (leaf && !lsm_append(s, &off, (__u64)leaf))
-        return 0;
-    if (!off) { /* the root itself */
+    if (got == LSM_PATH_WHOLE && leaf)
+        got = lsm_append(s, &off, (__u64)leaf);
+    if (!got)
+        return LSM_PATH_UNKNOWN;
+    if (got == LSM_PATH_CUT) {
+        off = LSM_PATH_LEN - 1;
+    } else if (!off) { /* the root itself */
         s->build[0] = '/';
         off = 1;
     }
     s->build[lsm_idx(off)] = 0;
     __builtin_memcpy(s->path.data, s->build, LSM_PATH_LEN);
-    return 1;
+    return got;
 }
 
-/* A hook on a path: dir and name, or a path itself (name 0). */
-static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struct dentry *name)
+/* A hook on a path: dir and name, a path itself (name 0), or the file at on the mount of
+ * p. link: the hook makes a link, which only policies with full coverage deny. */
+static __always_inline int lsm_file_hook(__u32 hook, const struct path *p, struct dentry *at,
+                                         struct dentry *name, int link)
 {
     struct lsm_view v;
     int pending = lsm_gate(hook, &v);
+    if (link) {
+        v.full = ~0ULL;
+        v.armed = 0;
+    }
     if (!v.cand && !pending && !v.armed)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
         return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
-    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), BPF_CORE_READ(p, dentry), name) ? 1 : -1;
+    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), at ? at : BPF_CORE_READ(p, dentry), name);
     return lsm_decide(&v, pending, s, 0, path, 0, 0);
+}
+
+static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struct dentry *name)
+{
+    return lsm_file_hook(hook, p, 0, name, 0);
 }
 
 /* The creation of a new file by an open with O_CREAT (may_o_create): file_open
@@ -809,6 +900,23 @@ int BPF_PROG(wafio_lsm_rename, const struct path *old_dir, struct dentry *old_de
     if (lsm_path_hook(LSM_HOOK_RENAME, old_dir, old_dentry))
         return lsm_deny();
     return lsm_path_hook(LSM_HOOK_RENAME, new_dir, new_dentry);
+}
+
+/* As for a rename, the file and the new name; both are on one mount. */
+SEC("lsm/path_link")
+int BPF_PROG(wafio_lsm_link, struct dentry *old_dentry, const struct path *new_dir,
+             struct dentry *new_dentry)
+{
+    if (lsm_file_hook(LSM_HOOK_RENAME, new_dir, old_dentry, 0, 1))
+        return lsm_deny();
+    return lsm_file_hook(LSM_HOOK_RENAME, new_dir, 0, new_dentry, 1);
+}
+
+/* The new name only: the text of a symlink is not certain to name a file. */
+SEC("lsm/path_symlink")
+int BPF_PROG(wafio_lsm_symlink, const struct path *dir, struct dentry *dentry)
+{
+    return lsm_file_hook(LSM_HOOK_RENAME, dir, 0, dentry, 1);
 }
 
 SEC("lsm/path_chmod")

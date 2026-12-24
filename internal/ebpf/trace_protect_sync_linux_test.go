@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -657,6 +658,46 @@ func (l *lockedKernelMap) iterated() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.m.iterations
+}
+
+// The refresh keeps the entry of a process it cannot read to the end, and adds
+// none for one that has no entry.
+func TestSyncProtectedTGIDsKeepsTheEntryOfAnUnsettledProcess(t *testing.T) {
+	asTrustedOwner(t)
+	agent := writeFile(t, filepath.Join(imageTestDir(t), "agentd"), "agent", 0o755)
+	entry := func(start uint64) fakeProcEntry {
+		return fakeProcEntry{exe: agent, comm: "agentd", uid: "999", mntns: hostNS, hostExe: true, start: start}
+	}
+	proc := fakeProc(t, map[uint32]fakeProcEntry{700: entry(1234), 701: entry(1235)})
+	reportRunningImage(t)
+	var ops []string
+	kernel := newFakeKernelMap("tgids", 8, &ops)
+	tm := &TraceManager{
+		log: log.New(io.Discard, "", 0), procRoot: proc, protectedMap: kernel,
+		protected: NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{agent}, ReplaceDefaults: true}),
+	}
+	entries := func() []uint32 {
+		t.Helper()
+		if _, err := tm.syncProtectedTGIDs(); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(maps.Keys(tm.protectedTGIDs))
+	}
+	// An environment shorter than the process's own reads as not settled.
+	short := func(pid string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(proc, pid, "environ"), []byte("A=1\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	short("701")
+	if got := entries(); !slices.Equal(got, []uint32{700}) {
+		t.Fatalf("entries %v, want 700 alone", got)
+	}
+	short("700")
+	if got := entries(); !slices.Equal(got, []uint32{700}) || kernel.data[uint32(700)] != uint64(1234) {
+		t.Fatalf("entries %v (%v) while 700 is unsettled, want its entry kept", got, kernel.data[uint32(700)])
+	}
 }
 
 // The log line for a replaced image says to restart the process after the fix,

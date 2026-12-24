@@ -3,13 +3,18 @@
 package ebpf
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -145,7 +150,7 @@ func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry 
 func (m *Manager) TakeOverForwarded(ctx context.Context) {
 	earlier, err := m.earlierConnections()
 	defer func() { _ = earlier.Close() }() // may be nil
-	err = errors.Join(err, m.dropRefused(), m.copyForwarded(ctx, earlier), m.pinConnections())
+	err = errors.Join(err, m.dropRefused(earlier), m.keepHostOpened(earlier), m.copyForwarded(ctx, earlier), m.pinConnections())
 	if err != nil && !errors.Is(err, errNotRunning) {
 		m.log.Printf("WARN: take over forwarded connections: %v; some may have to reconnect", err)
 	}
@@ -221,17 +226,25 @@ func (m *Manager) lockPolicy() (*flowPolicy, func(), error) {
 
 // dropRefused ends what the policy would not have let the programs track. An
 // inbound entry without a SYN was open before and has a socket here; an outbound
-// one comes back when it has.
-func (m *Manager) dropRefused() error {
+// one comes back when it has. Only a connection that the earlier table does not
+// know is forgotten: who opened the others stays known.
+func (m *Manager) dropRefused(earlier *ebpf.Map) error {
 	policy, release, err := m.lockPolicy()
 	if err != nil {
 		return err
 	}
 	defer release()
+	for _, table := range m.flowTables() {
+		err = errors.Join(err, m.dropRefusedIn(table, policy, earlier))
+	}
+	return err
+}
+
+func (m *Manager) dropRefusedIn(table *ebpf.Map, policy *flowPolicy, earlier *ebpf.Map) error {
 	var refused []ctEntry
 	var k ConnKey
 	var v ConnVal
-	iter := m.conntrackMap.Iterate()
+	iter := table.Iterate()
 	for iter.Next(&k, &v) {
 		out := v.FlagsSeen&ConnOutbound != 0
 		opened := k.Proto == unix.IPPROTO_UDP || k.Proto == unix.IPPROTO_TCP && v.FlagsSeen&(0x02|ConnOutbound) != 0
@@ -239,17 +252,94 @@ func (m *Manager) dropRefused() error {
 			refused = append(refused, ctEntry{k, v.FlagsSeen})
 		}
 	}
-	err = iter.Err()
+	err := iter.Err()
 	for _, r := range refused {
 		// Only this mark says that a client opened it. An entry kept for a UDP flow
 		// of the host would make its next packet an answer.
-		if r.mark&ConnVerified != 0 {
+		var e error
+		switch {
+		case r.mark&ConnVerified != 0:
 			m.holdInbound(r.key, policy.refusedVal())
-		} else if e := m.conntrackMap.Delete(r.key); e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
+		case r.key.Proto == unix.IPPROTO_TCP && hasOpened(earlier, r.key):
+			e = table.Update(r.key, openedVal(policy.now), ebpf.UpdateExist)
+		default:
+			e = table.Delete(r.key)
+		}
+		if e != nil && !errors.Is(e, ebpf.ErrKeyNotExist) {
 			err = errors.Join(err, e)
 		}
 	}
 	return err
+}
+
+// keepHostOpened marks the connections of this host's sockets that the host
+// opened itself, as the earlier table has them. TC lets the next packet of one
+// through if the egress policy does, and only that makes the entry fresh.
+func (m *Manager) keepHostOpened(earlier *ebpf.Map) error {
+	if earlier == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.conntrackMap == nil {
+		return errNotRunning
+	}
+	now, err := monotonicNow()
+	if err != nil {
+		return fmt.Errorf("read the clock: %w", err)
+	}
+	for _, table := range []string{"tcp", "tcp6"} {
+		f, e := os.Open("/proc/thread-self/net/" + table)
+		if errors.Is(e, os.ErrNotExist) {
+			continue // no IPv6
+		}
+		if e == nil {
+			e = parseTCPConns(f, func(k ConnKey) {
+				if hasOpened(earlier, k) && m.conntrackMap.Update(k, openedVal(now), ebpf.UpdateNoExist) == nil {
+					// TC may have seen a packet before this entry.
+					_ = m.conntrackMap.Delete(reverseKey(k))
+				}
+			})
+			_ = f.Close()
+		}
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("read the connections of this host: %w", e))
+		}
+	}
+	return err
+}
+
+// parseTCPConns calls visit with every connection of /proc/net/tcp or tcp6
+// content, keyed as the host sends it.
+func parseTCPConns(r io.Reader, visit func(ConnKey)) error {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())                  // sl local remote state ...
+		if len(f) < 4 || f[3] == "0A" || f[3] == "06" { // TCP_LISTEN, TCP_TIME_WAIT
+			continue
+		}
+		src, sport, ok1 := procTCPEnd(f[1])
+		dst, dport, ok2 := procTCPEnd(f[2])
+		if ok1 && ok2 {
+			visit(ConnKey{Src: src, Dst: dst, Sport: sport, Dport: dport, Proto: unix.IPPROTO_TCP})
+		}
+	}
+	return sc.Err()
+}
+
+// procTCPEnd decodes an address of those files: words in the byte order of the
+// host, a colon and the port.
+func procTCPEnd(s string) (ip IPKey, port uint16, ok bool) {
+	addr, portHex, _ := strings.Cut(s, ":")
+	raw, err1 := hex.DecodeString(addr)
+	p, err2 := hex.DecodeString(portHex)
+	if err1 != nil || err2 != nil || len(p) != 2 || len(raw) != net.IPv4len && len(raw) != net.IPv6len {
+		return ip, 0, false
+	}
+	for i := 0; i < len(raw); i += 4 {
+		binary.NativeEndian.PutUint32(raw[i:], binary.BigEndian.Uint32(raw[i:]))
+	}
+	return IPKeyFromIP(raw), binary.NativeEndian.Uint16(p), true
 }
 
 // neverFresh is a time of last use that no uptime makes recent.
@@ -260,6 +350,17 @@ const neverFresh = math.MaxUint64
 // connection of the host. Geo allow mode does not spare one that starts now.
 func (p *flowPolicy) refusedVal() ConnVal {
 	return ConnVal{FirstSeenNs: p.now, LastSeenNs: neverFresh, TCPState: 1}
+}
+
+// openedVal is the entry of a connection that the host opened, before its next
+// packet.
+func openedVal(now uint64) ConnVal {
+	return ConnVal{FirstSeenNs: now, LastSeenNs: neverFresh, TCPState: 1, FlagsSeen: ConnOutbound}
+}
+
+func hasOpened(conns *ebpf.Map, k ConnKey) bool {
+	var v ConnVal
+	return found(conns, k, &v) && v.FlagsSeen&ConnOutbound != 0
 }
 
 // accepted reports whether the programs saw a client open the connection and the

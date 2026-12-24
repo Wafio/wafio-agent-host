@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,6 +48,7 @@ type labNet struct {
 	hostAddr  netip.Addr // the firewall's side
 	peerAddr  netip.Addr // the peer's interface address: the abuser
 	peerAddr2 netip.Addr // a second peer address: the legitimate client
+	pollMs    int        // of startLabFirewall
 	cmd       *exec.Cmd
 	in        io.WriteCloser
 
@@ -62,6 +64,10 @@ func newLabNet(t *testing.T) *labNet {
 	t.Helper()
 	return newLabPair(t, "wl", 18)
 }
+
+// labPeerUsers starts a peer in a user namespace of its own, whose root is this
+// user of the host; 0 is without one.
+var labPeerUsers int
 
 // newLabPair is newLabNet with the prefix of the interface names and the second
 // byte of the addresses, for a scenario with two pairs.
@@ -85,6 +91,7 @@ func newLabPair(t *testing.T, prefix string, block byte) *labNet {
 		peerAddr2: netip.AddrFrom4([4]byte{198, block, subnet, 3}),
 	}
 	n.upperIf = n.hostIf
+	n.pollMs = 250
 	n.cond = sync.NewCond(&n.mu)
 	peerIf := prefix + "p" + suffix
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLabPeer$", "-test.timeout=3h")
@@ -92,6 +99,12 @@ func newLabPair(t *testing.T, prefix string, block byte) *labNet {
 		labAddrEnv+"="+n.peerAddr.String()+"/24,"+n.peerAddr2.String()+"/24")
 	// The child's own network namespace, and no child outliving the test.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
+	if labPeerUsers != 0 {
+		ids := []syscall.SysProcIDMap{{HostID: labPeerUsers, Size: 65536}}
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
+		cmd.SysProcAttr.UidMappings, cmd.SysProcAttr.GidMappings = ids, ids
+		cmd.SysProcAttr.Credential = &syscall.Credential{NoSetGroups: true}
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +318,12 @@ func (p *labPeer) run(t *testing.T) {
 			p.ip(f[1], f[2], f[3])
 		case "addr":
 			p.did("addr", addAddr(link, f[1]))
+		case "join":
+			l, err := netlink.LinkByName(f[1])
+			if err == nil {
+				err = errors.Join(addAddr(l, f[2]), netlink.LinkSetUp(l))
+			}
+			p.did("join", err)
 		case "route":
 			p.did("route", addRoute(link, f[1], f[2]))
 		case "flushneigh":
@@ -314,6 +333,12 @@ func (p *labPeer) run(t *testing.T) {
 			go p.tail(f[1])
 		case "dial":
 			p.say("dial %s", dialResult(f[1]))
+		case "dialas":
+			c, result := dialAs(atoi(f[1]), f[2])
+			if c != nil {
+				_ = c.Close()
+			}
+			p.say("dialas %s", result)
 		case "halfclose":
 			p.say("halfclose %s", halfClose(f[1]))
 		case "hold":
@@ -322,6 +347,8 @@ func (p *labPeer) run(t *testing.T) {
 			go p.holdRead(p.held, atoi(f[1]), atoi(f[2]))
 		case "holdwrite":
 			p.say("holdwrite %s", writeResult(p.held))
+		case "holdsend":
+			p.did("holdsend", holdSend(p.held, atoi(f[1])))
 		case "forget":
 			p.forget()
 		case "pour":

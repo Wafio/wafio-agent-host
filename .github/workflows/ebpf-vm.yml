@@ -131,9 +131,10 @@ jobs:
           cp -r /host/build/ebpf /tmp/wafio-bpf/
           WAFIO_TEST_BPF_DIR=/tmp/wafio-bpf/ebpf ./build/ebpf-kernel.test -test.count=1 -test.v -test.run '^TestBPFObjectsPassVerifier$'
           # The protected image tests name a file by its inode generation, which
-          # the tmpfs on /tmp does not report; the root disk is ext4.
-          mkdir -p /root/wafio-images
-          WAFIO_TEST_IMAGE_DIR=/root/wafio-images \
+          # the tmpfs on /tmp does not report; the root disk is ext4. The root of
+          # a user namespace has to reach them, so they are not under /root.
+          mkdir -p /srv/wafio-images
+          WAFIO_TEST_IMAGE_DIR=/srv/wafio-images \
           WAFIO_TEST_BPF_DIR=/tmp/wafio-bpf/ebpf WAFIO_TRACE_FORK_TEST_OBJECT=/tmp/wafio-bpf/ebpf/wafio_trace.o \
             ./build/ebpf-kernel.test -test.count=1 -test.v -test.run 'TestKernel|TestForkTracepointKernelABI'
           # Lockout and Kill scenarios. They run over this SSH session: if one

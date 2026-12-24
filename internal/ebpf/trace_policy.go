@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,8 @@ type PolicyEngine struct {
 	logRev            uint64 // the newest EnforcementLogEntry.rev
 	// failedKills tells a repeated failed kill from the first one.
 	failedKills repeatFilter
+	// spared tells the first event of a process that a Kill policy spared.
+	spared repeatFilter
 
 	// sentBeforeOutcome remembers kill entries that left the log before their
 	// signal outcome (a kernel request, or a userspace kill past
@@ -58,6 +61,98 @@ type PolicyEngine struct {
 	// killRouting writes the kernel kill-candidate routes (see
 	// trace_priority.go) after every policy change.
 	killRouting func(routes killRoutes)
+
+	// inForce is, per policy ID, the Kill policies in force, each as it matches
+	// since a kernel time; past, the versions gone, the oldest first. Events are
+	// read after they happen (retimeLocked, killedAtLocked).
+	inForce map[uint32]killVersion
+	past    []killVersion
+	// clock reads the clock the kernel stamps events with; nil keeps no times.
+	clock func() uint64
+}
+
+// killVersion is a Kill policy as it matched from one kernel time to another.
+type killVersion struct {
+	policy   EnforcementPolicy
+	from, to uint64 // to is 0 while in force
+}
+
+// The bound of the versions kept. An event older than them is not killed for a
+// version that is no longer kept. A repeated push adds none.
+const (
+	pastVersionsKept = 1024
+	pastVersionsAge  = uint64(10 * time.Minute)
+)
+
+// versionOf is p without its notes, counters and kernel mode, which a repeated
+// push can carry otherwise than the stored policy has them.
+func versionOf(p EnforcementPolicy) EnforcementPolicy {
+	p.Name, p.Description, p.Severity, p.Tags = "", "", "", nil
+	p.MITRETechniqueID, p.MITRETechniqueName, p.MITRETactic = "", "", ""
+	p.CreatedAt, p.UpdatedAt, p.HitCount = "", "", 0
+	p.KernelEnforce, p.KernelEnforceRequested, p.AutoDowngraded, p.EnforcementMode = false, false, false, ""
+	return p
+}
+
+// now is the time of the clock the kernel stamps events with, 0 without one.
+func (pe *PolicyEngine) now() uint64 {
+	if pe.clock == nil {
+		return 0
+	}
+	return pe.clock()
+}
+
+// retimeLocked records the Kill policies of the set that came at now: a version
+// that stays keeps its time, one that went is kept for the events of its time.
+func (pe *PolicyEngine) retimeLocked(now uint64) {
+	inForce := make(map[uint32]killVersion, len(pe.policies))
+	for id, p := range pe.policies {
+		if p.Enabled && ParseActionName(p.Action) == ActionKill {
+			inForce[id] = killVersion{policy: versionOf(*p), from: now}
+		}
+	}
+	for id, old := range pe.inForce {
+		if v, ok := inForce[id]; ok && reflect.DeepEqual(v.policy, old.policy) {
+			inForce[id] = old
+			continue
+		}
+		old.to = now
+		pe.past = append(pe.past, old)
+	}
+	pe.inForce = inForce
+	for len(pe.past) > 0 && (len(pe.past) > pastVersionsKept || pe.past[0].to+pastVersionsAge < now) {
+		pe.past = pe.past[1:]
+	}
+}
+
+// takeLocked reports whether p matches an event, and whether certainly enough
+// for a Kill policy to kill; standard and full are those of evaluate.
+func (pe *PolicyEngine) takeLocked(p *EnforcementPolicy, evt, standard *TraceEvent, marks recordMarks, full **fullReading) (matched, certain bool) {
+	if standard != nil && pe.matchPolicy(p, *standard) {
+		return true, true
+	}
+	// The other readings of an event count for full coverage only.
+	if !fullCoverage(p) {
+		return false, false
+	}
+	if *full == nil {
+		*full = readFully(evt, standard, marks)
+	}
+	return pe.matchFull(p, *full)
+}
+
+// killedAtLocked reports whether a Kill policy that was in force at the kernel
+// time at, and is gone or changed since, kills for the event. Those in force
+// now are evaluate's own loop.
+func (pe *PolicyEngine) killedAtLocked(at uint64, evt, standard *TraceEvent, marks recordMarks, full **fullReading) bool {
+	for i := range pe.past {
+		if v := &pe.past[i]; v.from <= at && at < v.to {
+			if matched, certain := pe.takeLocked(&v.policy, evt, standard, marks, full); matched && certain {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func NewPolicyEngine() *PolicyEngine {
@@ -203,6 +298,7 @@ func (pe *PolicyEngine) ReplacePolicies(policies []EnforcementPolicy) error {
 			nextID = p.ID + 1
 		}
 	}
+	now := pe.now()
 	previous := pe.policies
 	pe.policies = next
 	if err := pe.syncKernelRulesLocked(); err != nil {
@@ -213,6 +309,7 @@ func (pe *PolicyEngine) ReplacePolicies(policies []EnforcementPolicy) error {
 		return err
 	}
 	pe.nextID = nextID
+	pe.retimeLocked(now)
 	return nil
 }
 
@@ -231,6 +328,7 @@ func (pe *PolicyEngine) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, erro
 	// Normalize enforcement mode (may auto-downgrade kernel → userspace)
 	normalizeEnforcementMode(&p)
 
+	since := pe.now()
 	now := time.Now().UTC().Format(time.RFC3339)
 	p.ID = pe.nextID
 	pe.nextID++
@@ -245,6 +343,7 @@ func (pe *PolicyEngine) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, erro
 		delete(pe.policies, p.ID)
 		return nil, errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	cp := clonePolicy(p)
 	return &cp, nil
@@ -274,12 +373,14 @@ func (pe *PolicyEngine) UpdatePolicy(id uint32, p EnforcementPolicy) (*Enforceme
 	p.HitCount = existing.HitCount
 
 	p = clonePolicy(p)
+	since := pe.now()
 	pe.policies[id] = &p
 
 	if err := pe.syncKernelRulesLocked(); err != nil {
 		pe.policies[id] = existing
 		return nil, errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	cp := clonePolicy(p)
 	return &cp, nil
@@ -293,12 +394,14 @@ func (pe *PolicyEngine) DeletePolicy(id uint32) error {
 		return fmt.Errorf("policy %d not found", id)
 	}
 
+	since := pe.now()
 	previous := pe.policies[id]
 	delete(pe.policies, id)
 	if err := pe.syncKernelRulesLocked(); err != nil {
 		pe.policies[id] = previous
 		return errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	return nil
 }
@@ -333,13 +436,12 @@ func (pe *PolicyEngine) ListPolicies() []EnforcementPolicy {
 // simulate) and among equal actions the lowest policy ID; an action the kernel
 // already applied stands unless a policy is stronger.
 func (pe *PolicyEngine) Evaluate(evt TraceEvent) (action uint32, policyID uint32) {
-	return pe.evaluate(&evt, &evt, 0)
+	return pe.evaluate(&evt, &evt, recordMarks{})
 }
 
 // evaluate is Evaluate for an event that a policy without full coverage sees as
-// standard, nil when it does not see it (policyView). marks are the proc_flags of
-// the ring record.
-func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (action uint32, policyID uint32) {
+// standard, nil when it does not see it (policyView). marks are those of the ring record.
+func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (action uint32, policyID uint32) {
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
 
@@ -347,29 +449,37 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (actio
 	var bestPolicyID uint32
 	var bestHeld bool // the winner is a Kill policy that only alerts here
 	bestPri := ActionPriority(bestAction)
-	var full *fullReading // built for the first policy with full coverage
+	var full *fullReading         // built for the first policy with full coverage
+	var spared *EnforcementPolicy // a Kill policy that matches, and came too late for this event
+	at := marks.at(evt)
+	// What the versions of then say is the same for every policy: asked once.
+	asked, killedThen := false, false
 
 	for _, p := range pe.policies {
 		if !p.Enabled || (evt.Action != ActionMonitor && p.ID == evt.PolicyID) {
 			continue
 		}
 
+		matched, certain := pe.takeLocked(p, evt, standard, marks, &full)
+		if !matched {
+			continue
+		}
 		pAction := ParseActionName(p.Action)
-		held := false
-		if standard == nil || !pe.matchPolicy(p, *standard) {
-			// The other readings of an event count for full coverage only.
-			if !fullCoverage(p) {
+		held := pAction == ActionKill && !certain
+		if held {
+			pAction = ActionAlert
+		}
+		// A Kill does not reach back to an event no Kill policy of its time was for.
+		if pAction == ActionKill && at < pe.inForce[p.ID].from {
+			if !asked {
+				asked, killedThen = true, pe.killedAtLocked(at, evt, standard, marks, &full)
+			}
+			if !killedThen {
+				if spared == nil || p.ID < spared.ID {
+					spared = p
+				}
+				p.HitCount++
 				continue
-			}
-			if full == nil {
-				full = readFully(evt, standard, marks)
-			}
-			matched, certain := pe.matchFull(p, full)
-			if !matched {
-				continue
-			}
-			if pAction == ActionKill && !certain {
-				pAction, held = ActionAlert, true
 			}
 		}
 		// On a tie, the match that was not held back wins, then the lower ID.
@@ -384,8 +494,18 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (actio
 		p.HitCount++
 	}
 
+	note, logged := "", true
+	if spared != nil && bestAction != ActionKill {
+		note = fmt.Sprintf("alert only, no kill: %q matches now, but no Kill policy is known to have covered this when it happened", spared.Name)
+		if bestPolicyID == 0 || bestPri < ActionPriority(ActionAlert) {
+			bestAction, bestPolicyID = ActionAlert, spared.ID
+			// Events read late come in bulk: one entry for a process and policy.
+			logged, _ = pe.spared.note(repeatKey{policyID: spared.ID, pid: evt.PID, start: evt.ProcessStartNs}, time.Now())
+		}
+	}
+
 	// Log any non-monitor enforcement (simulate/alert/kill all produce audit entries)
-	if bestAction != ActionMonitor && bestPolicyID > 0 {
+	if bestAction != ActionMonitor && bestPolicyID > 0 && logged {
 		policyName := ""
 		var mitreID, mitreName, tactic, severity string
 		var tags []string
@@ -421,6 +541,7 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks uint32) (actio
 		if bestHeld {
 			entry.FailureReason = "alert only, no kill: the path or argument that matched is not certain, or ordinary programs make this call too"
 		}
+		entry.FailureReason = cmp.Or(note, entry.FailureReason)
 
 		pe.appendLogLocked(entry)
 	}
@@ -1004,6 +1125,20 @@ func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent, step
 	pe.appendLogLocked(EnforcementLogEntry{
 		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
 		Action: "kill", Mode: "correlation", Event: evt, awaitingSince: time.Now(), stepDenied: stepDenied,
+	})
+}
+
+// RecordSparedChain appends the alert of a correlation chain that evt completed
+// as the chain stood when it happened, and that has changed since.
+func (pe *PolicyEngine) RecordSparedChain(label string, evt TraceEvent) {
+	evt.Severity, evt.SeverityName = SevCritical, severityName(SevCritical)
+	evt.Action, evt.ActionName, evt.PolicyID = ActionAlert, actionName(ActionAlert), 0
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.appendLogLocked(EnforcementLogEntry{
+		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
+		Action: "alert", Success: true, Mode: "correlation", Event: evt,
+		FailureReason: "alert only, no kill: this completed the chain as it stood when it happened, and the chain has changed since",
 	})
 }
 

@@ -19,8 +19,8 @@ func (tm *TraceManager) runProtectedSelfCheck() protectedSelfCheck {
 	}
 	if tm.protectedMap == nil {
 		tm.protected.refreshExeLeads(tm.proc())
-		tgids, untrusted, err := tm.protected.scanProtectedTGIDs(tm.proc(), os.Getpid())
-		c.matched, c.untrusted, c.scanErr = len(tgids), untrusted, err
+		tgids, notes, err := tm.protected.scanProtectedTGIDs(tm.proc(), os.Getpid())
+		c.matched, c.untrusted, c.scanErr = len(tgids), notes.untrusted, err
 		return c
 	}
 	c.valueSize = tm.protectedMap.ValueSize()

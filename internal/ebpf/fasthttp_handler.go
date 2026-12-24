@@ -309,8 +309,12 @@ func (h *FastHTTPHandler) addBlocklist(ctx *fasthttp.RequestCtx) {
 // addJail jails single addresses for their TTL. The jail map is not part
 // of the desired state, so no lockout check applies: an address the
 // allowlist names passes despite a jail entry, and a single address never
-// trips the family-wide guard.
+// trips the family-wide guard. A push with the jail token goes through PushToJail.
 func (h *FastHTTPHandler) addJail(ctx *fasthttp.RequestCtx, entries []IPEntry) {
+	add := h.Manager.AddToJail
+	if JailTokenPush(ctx) {
+		add = h.Manager.PushToJail
+	}
 	var errs []string
 	added := 0
 	full := false
@@ -319,7 +323,7 @@ func (h *FastHTTPHandler) addJail(ctx *fasthttp.RequestCtx, entries []IPEntry) {
 			errs = append(errs, entry.IP+": a jail entry needs ttl_ms")
 			continue
 		}
-		if err := h.Manager.AddToJail(entry.IP, time.Duration(entry.TTLMs)*time.Millisecond); err != nil {
+		if err := add(entry.IP, time.Duration(entry.TTLMs)*time.Millisecond); err != nil {
 			errs = append(errs, entry.IP+": "+err.Error())
 			full = full || errors.Is(err, ErrIPListCapacity)
 		} else {
