@@ -106,7 +106,7 @@ const fn fexit(function: &'static str, program: &'static str) -> TraceProbe {
 }
 
 impl TraceProbe {
-    const fn program_named(mut self, program: &'static str) -> Self {
+    pub(crate) const fn program_named(mut self, program: &'static str) -> Self {
         self.program = Some(program);
         self
     }

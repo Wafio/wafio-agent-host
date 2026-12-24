@@ -1,22 +1,28 @@
 //! The trace object and the optional BPF-LSM object: load, attach, detach.
 
-mod attach;
+pub(crate) mod attach;
+mod demand;
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use aya::Ebpf;
+use aya::{Ebpf, maps::Map};
 
 use crate::{
     AttachError, DetachError, LoadError, LsmMaps, MapError, MapSizes, RingReader, TraceMaps,
     fdinfo,
     loader::{self, SharedMaps, TraceObject},
+    map::array,
     probes::KprobeSymbols,
 };
 
+pub use demand::{DemandReport, TraceDemand};
+
 const EVENTS: &str = "trace_events";
+const OPEN_CTL: &str = "trace_open_ctl";
 const PRIORITY_EVENTS: &str = "trace_priority_events";
 /// An object with all of them routes kill candidates to the second ring.
 const PRIORITY_MAPS: [&str; 4] = [
@@ -61,7 +67,9 @@ pub struct TraceAttachReport {
 }
 
 pub struct TraceProgram {
-    trace: Ebpf,
+    /// Shared with the thread that attaches the probes on demand.
+    trace: Arc<Mutex<Ebpf>>,
+    demand: StopOnDrop,
     lsm: Option<Ebpf>,
     /// The probes to attach as kprobes.
     twins: KprobeSymbols,
@@ -72,6 +80,15 @@ pub struct TraceProgram {
     /// The object has the map of the names that are never shed.
     keeps_names: bool,
     pin_dir: PathBuf,
+}
+
+/// The probes on demand come off with the program, however it goes.
+struct StopOnDrop(TraceDemand);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 /// The attached programs; they detach when it drops.
@@ -95,10 +112,26 @@ impl TraceProgram {
             shared,
             report,
         } = loader::load_trace(path, sizes, twins)?;
+        let has_priority_ring = PRIORITY_MAPS.iter().all(|name| object.map(name).is_some());
+        let keeps_names = object.map("trace_keep_names").is_some();
+        let open_ctl = match loader::duplicate(&object, path, OPEN_CTL)? {
+            Some(data) => {
+                let switch = array(OPEN_CTL, Map::Array(data));
+                Some(switch.map_err(|error| LoadError::Maps {
+                    path: path.to_owned(),
+                    reason: error.to_string(),
+                    errno: None,
+                })?)
+            }
+            None => None,
+        };
+        let object = Arc::new(Mutex::new(object));
+        let demand = TraceDemand::start(Arc::clone(&object), report.dropped.clone(), open_ctl);
         let program = Self {
-            has_priority_ring: PRIORITY_MAPS.iter().all(|name| object.map(name).is_some()),
-            keeps_names: object.map("trace_keep_names").is_some(),
+            has_priority_ring,
+            keeps_names,
             trace: object,
+            demand: StopOnDrop(demand),
             lsm: None,
             twins,
             shared,
@@ -108,13 +141,23 @@ impl TraceProgram {
         Ok((program, report))
     }
 
+    fn object(&self) -> MutexGuard<'_, Ebpf> {
+        self.trace.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn take_maps(&mut self) -> Result<TraceMaps, MapError> {
-        TraceMaps::take(&mut self.trace)
+        TraceMaps::take(&mut self.object())
+    }
+
+    /// The probes that are attached only while a policy or Kill blocking needs them. They come off when this
+    /// `TraceProgram` drops.
+    pub fn demand_probes(&self) -> TraceDemand {
+        self.demand.0.clone()
     }
 
     /// The shared ring, and the ring of kill candidates when the object has one.
     pub fn take_rings(&mut self) -> Result<(RingReader, Option<RingReader>), MapError> {
-        let events = self.trace.take_map(EVENTS);
+        let events = self.object().take_map(EVENTS);
         let events = RingReader::open(events.ok_or(MapError::Missing(EVENTS))?, EVENTS)?;
         Ok((events, self.take_priority_ring()))
     }
@@ -128,9 +171,8 @@ impl TraceProgram {
             );
             return None;
         }
-        let ring = self
-            .trace
-            .take_map(PRIORITY_EVENTS)
+        let map = self.object().take_map(PRIORITY_EVENTS);
+        let ring = map
             .ok_or(MapError::Missing(PRIORITY_EVENTS))
             .and_then(|map| RingReader::open(map, PRIORITY_EVENTS));
         match ring {
@@ -154,7 +196,7 @@ impl TraceProgram {
     /// Call from `spawn_blocking`, never from an async task: it loads and attaches every probe. Until the config map
     /// is written the programs report nothing.
     pub fn attach(&mut self) -> Result<(TraceLinks, TraceAttachReport), AttachError> {
-        let (links, report) = attach::probes(&mut self.trace, &self.twins, &self.dropped);
+        let (links, report) = attach::probes(&mut self.object(), &self.twins, &self.dropped);
         if report.attached.is_empty() {
             return Err(AttachError::Program {
                 program: "tracepoints".to_owned(),
@@ -195,6 +237,7 @@ impl TraceProgram {
     /// The LSM programs go first: they read maps of the trace object. The probes detach with their [`TraceLinks`].
     pub fn detach(self) -> Result<(), DetachError> {
         drop(self.lsm);
+        drop(self.demand);
         drop(self.trace);
         Ok(())
     }

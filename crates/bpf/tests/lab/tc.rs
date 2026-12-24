@@ -71,6 +71,23 @@ impl Lo {
         message
     }
 
+    pub fn add_veth(&mut self, name: &str, peer: &str) {
+        let message = rtnetlink::LinkVeth::new(name, peer).build();
+        let add = self.handle.link().add(message).execute();
+        self.runtime.block_on(add).unwrap();
+    }
+
+    /// Its peer goes with it.
+    pub fn remove_link(&mut self, name: &str) {
+        let index = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex")).unwrap();
+        let remove = self
+            .handle
+            .link()
+            .del(index.trim().parse().unwrap())
+            .execute();
+        self.runtime.block_on(remove).unwrap();
+    }
+
     /// `clsact` or `ingress`.
     pub fn add_qdisc(&mut self, kind: &str) {
         let message = RouteNetlinkMessage::NewQueueDiscipline(Self::qdisc_message(kind));

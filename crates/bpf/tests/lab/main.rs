@@ -25,12 +25,12 @@ use std::{
 use aya::programs::{SchedClassifier, links::LinkType, loaded_links, loaded_programs};
 use rustix::process::{Resource, Rlimit, setrlimit};
 use wafio_host_bpf::{
-    FirewallAttachReport, FirewallHook, FirewallProgram, HostMemory, KprobeTwins, MapScale,
-    MapSizes, MemorySource, PerfReader, RingReader, Stop, TcAttachment, TcHooks, TraceProgram,
-    XdpMode,
+    AttachError, DemandProbes, FirewallAttachReport, FirewallHook, FirewallProgram, HostMemory,
+    KprobeTwins, MapScale, MapSizes, MemorySource, PerfReader, ProbeNeeds, RingReader, Stop,
+    TcAttachment, TcHooks, TraceMaps, TraceProgram, XdpMode,
     abi::{
-        BlockVal, ConnKey, ConnVal, GlobalConfig, PerfEventData, Prefix4Key, REASON_BLOCKLIST,
-        TraceConfig, WafioEvent,
+        BlockVal, ConnKey, ConnVal, GlobalConfig, OPEN_FILE, PerfEventData, Prefix4Key,
+        REASON_BLOCKLIST, TraceConfig, TraceOpenCtl, WafioEvent,
     },
 };
 
@@ -343,6 +343,33 @@ fn a_detached_hook_is_seen_and_put_back(lab: &Lab, lo: &mut tc::Lo) {
     nothing_left(&BTreeSet::new());
 }
 
+/// An interface that went away takes its hooks with it: nothing can be put back.
+fn an_interface_made_again_is_told_apart(lab: &Lab, lo: &mut tc::Lo) {
+    lo.add_veth("wfa", "wfb");
+    let mut firewall = lab.firewall();
+    let report = firewall.attach("wfa", XdpMode::Auto).unwrap();
+    println!("LAB-INFO on a veth: {report:?}");
+    assert_eq!(firewall.lost_hooks().unwrap(), []);
+
+    lo.remove_link("wfa");
+    lo.add_veth("wfa", "wfb");
+
+    let error = firewall.lost_hooks().unwrap_err();
+    assert!(
+        matches!(error, AttachError::InterfaceReplaced(None)),
+        "{error}"
+    );
+    assert!(!error.is_lasting());
+    assert!(firewall.repair(&[]).is_err());
+    // Legacy filters went with the interface, and their removal says so.
+    println!(
+        "LAB-INFO detach from a gone interface: {:?}",
+        firewall.detach()
+    );
+    lo.remove_link("wfa");
+    nothing_left(&BTreeSet::new());
+}
+
 /// The next run reads what this one leaves pinned, and only when nobody else could have written it.
 fn the_connections_stay_for_the_next_run(lab: &Lab) {
     let pin = lab.pins.join("wafio_conntrack");
@@ -480,6 +507,7 @@ fn trace_and_lsm_report_an_exec_and_leave_nothing(lab: &Lab) {
     let (ring, priority) = trace.take_rings().unwrap();
     assert!(priority.is_some(), "the priority ring");
 
+    let demand = trace.demand_probes();
     let (links, report) = trace.attach().unwrap();
     println!(
         "LAB-INFO attached {}/{}, kprobes {:?}, missing {:?}",
@@ -508,13 +536,66 @@ fn trace_and_lsm_report_an_exec_and_leave_nothing(lab: &Lab) {
     }
 
     read_an_exec(ring);
+    demand_probes_follow_the_wish(lab, &trace, &mut maps);
+    println!("LAB-INFO skipped runs: {}", trace.skipped_runs());
 
     drop(lsm);
     drop(links);
     drop(priority);
+    demand.follow(EVERY_PROBE);
     trace.detach().unwrap();
+    assert!(demand.report().attached.is_empty(), "after the stop");
+    demand.follow(EVERY_PROBE);
+    assert!(demand.report().attached.is_empty(), "a wish after the stop");
     drop(maps);
     nothing_left(&BTreeSet::new());
+}
+
+const EVERY_PROBE: ProbeNeeds = ProbeNeeds {
+    accepts: true,
+    open_files: true,
+    unlinks: true,
+    renames: true,
+    refused_sends: true,
+};
+
+fn demand_probes_follow_the_wish(lab: &Lab, trace: &TraceProgram, maps: &mut TraceMaps) {
+    let demand = trace.demand_probes();
+    let switch = maps.runtime.open_ctl.as_mut().unwrap();
+    demand.follow(EVERY_PROBE);
+    let report = demand.report();
+    assert_eq!(report.missing["security_file_open"], "open results are off");
+    let armed = TraceOpenCtl { defer: 1, late: 0 };
+    switch.insert(&0, &armed).unwrap();
+    let waits_for_file = || switch.get(&0).unwrap().unwrap().defer & OPEN_FILE != 0;
+    // Exit probes cannot come back before 5.13, so they stay.
+    let stay: &[&str] = if lab.kernel < (5, 13) {
+        &["security_path_mknod", "security_socket_sendmsg"]
+    } else {
+        &[]
+    };
+    for _ in 0..2 {
+        demand.follow(EVERY_PROBE);
+        let report = demand.report();
+        println!("LAB-INFO on demand {report:?}");
+        assert!(report.missing.is_empty());
+        for probe in [
+            "inet_csk_accept",
+            "security_file_open",
+            "security_path_mknod",
+            "security_path_unlink",
+            "security_path_symlink",
+            "security_socket_sendmsg",
+        ] {
+            assert!(report.attached.iter().any(|name| name == probe), "{probe}");
+        }
+        assert!(waits_for_file());
+
+        demand.follow(ProbeNeeds::default());
+        let report = demand.report();
+        assert_eq!(report.attached, stay, "{:?}", report.missing);
+        assert!(!waits_for_file());
+    }
 }
 
 #[test]
@@ -527,6 +608,7 @@ fn the_four_objects_attach_report_events_and_detach() {
     firewall_reports_a_drop_and_leaves_nothing(&lab, &mut lo);
     a_removed_filter_is_seen(&lab, &mut lo);
     a_detached_hook_is_seen_and_put_back(&lab, &mut lo);
+    an_interface_made_again_is_told_apart(&lab, &mut lo);
     the_connections_stay_for_the_next_run(&lab);
     beside_other_software(&lab, &mut lo);
     trace_and_lsm_report_an_exec_and_leave_nothing(&lab);
