@@ -252,19 +252,21 @@ processed instructions (limit 1,000,000; `TestBPFFirewallVerifierBudget` warns a
 The same tests also pass on kernel 6.17 (the build host, as root).
 
 The verifier counts these processed instructions for the open, openat, openat2 and creat
-programs of `wafio_trace.o`, the highest of each kind (the test allows 500,000). No other
-program of that file takes more than 5,100.
+programs of `wafio_trace.o`, the highest of each kind, and for `trace_opened_file` (the
+tests allow 500,000). The two programs for 32-bit calls take up to 16,500, every other
+program of that file up to 5,100, and the largest of `wafio_lsm.o`, `wafio_lsm_rename`, up
+to 91,000.
 
-| Kernel | Exit | Tracepoint entry | Kprobe entry |
-|---|---|---|---|
-| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 109776 | 111171 | 113454 |
-| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89031 | 90364 | 92489 |
-| 5.15.0-25 | 110111 | 111539 | 113726 |
-| 5.15.0-72 | 110111 | 111809 | 114125 |
-| 6.8.0-163 | 88264 | 89991 | 91572 |
-| 6.12.122 | 98568 | 100295 | 101876 |
-| 6.17 | 98612 | 100518 | 101886 |
-| 7.0.0-56 | 98633 | 100546 | 101898 |
+| Kernel | Exit | Tracepoint entry | Kprobe entry | `trace_opened_file` |
+|---|---|---|---|---|
+| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 110082 | 111439 | 113914 | 118808 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89283 | 90553 | 92785 | 97322 |
+| 5.15.0-25 | 110527 | 111733 | 114032 | 118064 |
+| 5.15.0-72 | 110527 | 112058 | 114492 | 119110 |
+| 6.8.0-163 | 88419 | 89983 | 91558 | 94110 |
+| 6.12.122 | 104488 | 106136 | 107711 | 110263 |
+| 6.17 | 104636 | 106425 | 107776 | 110519 |
+| 7.0.0-56 | 104659 | 106445 | 107797 | 110535 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused

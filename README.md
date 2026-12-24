@@ -610,12 +610,26 @@ first column. The events of the second column are recorded, go to the detection 
 and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial
 works on the operation itself, whichever call asks for it (see "Kill with BPF-LSM").
 
+The trace does not record:
+
+- the calls of a 32-bit program that the table does not name, `chmod`, `chown`, `setuid`
+  and `link` among them, and the file calls of an x32 program;
+- the calls of 32-bit programs in the last two rows on a kernel that has no function for
+  them to probe, such as Debian 11's 5.10;
+- an unlink, a rename or a link through io_uring.
+
+BPF-LSM denies the file operations among them all the same. A host whose programs need
+neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6 and later) and
+32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
+
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
 for a rename and for a program), else the agent asks `/proc` when it reads the event.
 Symbolic links in a path stay as they are; an open can name the file behind them as well
-(see "Coverage of a policy"). The event says how sure its values are:
+(see "Coverage of a policy"). An exec, unlink, rename, chmod or chown is matched by the
+path as the call names it; BPF-LSM checks the file itself. The process name is the one
+the thread has at that moment, which a program can set. The event says how sure its values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy
