@@ -45,6 +45,9 @@ pub struct FirewallEvent {
     pub reason: Cow<'static, str>,
     #[serde(skip_serializing_if = "str::is_empty")]
     pub tcp_flags: Box<str>,
+    /// Of an ICMP or ICMPv6 message a port rule judged; `None` when the message was cut off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icmp_type: Option<u8>,
     pub pkt_len: u32,
     #[serde(skip_serializing_if = "wire::is_empty")]
     pub rule_id: u32,

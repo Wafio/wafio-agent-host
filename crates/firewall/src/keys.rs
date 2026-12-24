@@ -7,7 +7,10 @@ use wafio_host_bpf::abi::{
     PORT_DIR_BOTH, PORT_DIR_EGRESS, PORT_DIR_INGRESS, PortPolicyKey, Prefix4Key, Prefix6Key,
 };
 use wafio_host_geo::CountryCode;
-use wafio_host_model::{firewall::PortScope, ip::IpPrefix};
+use wafio_host_model::{
+    firewall::{PortScope, protocol_name, protocol_without_ports},
+    ip::IpPrefix,
+};
 
 #[cfg(test)]
 mod tests;
@@ -147,6 +150,14 @@ pub(crate) fn proto_name(number: u8) -> &'static str {
     }
 }
 
+/// The protocol of a port rule; with port 0 it is one without ports.
+pub(crate) fn rule_proto_name(key: &PortPolicyKey) -> String {
+    if key.port == 0 && key.proto != 0 {
+        return protocol_name(key.proto);
+    }
+    proto_name(key.proto).to_owned()
+}
+
 pub(crate) fn direction_name(direction: u8) -> &'static str {
     match direction {
         PORT_DIR_EGRESS => "egress",
@@ -164,7 +175,10 @@ pub(crate) fn port_key(port: u16, proto: &str, direction: &str) -> PortPolicyKey
     };
     PortPolicyKey {
         port,
-        proto: proto_number(proto),
+        proto: match protocol_without_ports(proto).filter(|_| port == 0) {
+            Some(number) => number,
+            None => proto_number(proto),
+        },
         direction,
     }
 }

@@ -2,13 +2,18 @@
 
 use std::collections::HashMap;
 
-use crate::{Timestamp, firewall::PortPolicy};
+use crate::{
+    Timestamp,
+    firewall::{PortPolicy, protocol_without_ports},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Protocol {
     Any,
     Tcp,
     Udp,
+    /// One without ports, by its number.
+    Other(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,7 +31,7 @@ pub(super) fn slot(port: u16, proto: &str, direction: &str) -> Slot {
     let protocol = match proto {
         "tcp" => Protocol::Tcp,
         "udp" => Protocol::Udp,
-        _ => Protocol::Any,
+        _ => protocol_without_ports(proto).map_or(Protocol::Any, Protocol::Other),
     };
     let direction = match direction {
         "egress" => Direction::Egress,
@@ -61,14 +66,8 @@ impl<'a> PortTable<'a> {
 
     /// Whether the port stays open now and after every expiring rule has lapsed.
     pub fn always_allows(&self, port: u16, protocol: Protocol, direction: Direction) -> bool {
-        let lookup = [
-            (port, protocol, direction),
-            (port, protocol, Direction::Both),
-            (port, Protocol::Any, direction),
-            (port, Protocol::Any, Direction::Both),
-        ];
-        for rule in lookup.iter().filter_map(|slot| self.rules.get(slot)) {
-            if rule.ttl_ms == 0 && rule.expires_at.is_empty() {
+        for rule in self.lookup(port, protocol, direction) {
+            if !expires(rule) {
                 return rule.action == "allow";
             }
             // An expiring allow or log hands over to the next rule once it lapses.
@@ -78,4 +77,39 @@ impl<'a> PortTable<'a> {
         }
         false
     }
+
+    /// Whether a rule passes the port now, or once the expiring drops ahead of it have lapsed.
+    pub fn ever_allows(&self, port: u16, protocol: Protocol, direction: Direction) -> bool {
+        for rule in self.lookup(port, protocol, direction) {
+            if rule.action != "drop" {
+                return true;
+            }
+            if !expires(rule) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The rules of a port in the order the dataplane tries their slots.
+    fn lookup(
+        &self,
+        port: u16,
+        protocol: Protocol,
+        direction: Direction,
+    ) -> impl Iterator<Item = &'a PortPolicy> {
+        let slots = [
+            (port, protocol, direction),
+            (port, protocol, Direction::Both),
+            (port, Protocol::Any, direction),
+            (port, Protocol::Any, Direction::Both),
+        ];
+        slots
+            .into_iter()
+            .filter_map(|slot| self.rules.get(&slot).copied())
+    }
+}
+
+fn expires(rule: &PortPolicy) -> bool {
+    rule.ttl_ms != 0 || !rule.expires_at.is_empty()
 }

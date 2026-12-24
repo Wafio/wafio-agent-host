@@ -7,14 +7,15 @@ use aya::{
     maps::{MapData, ProgramArray},
 };
 
-use super::{Need, Shared, chain, load_programs, open};
+use super::{Need, Shared, chain, declares, load_programs, open};
 use crate::{DroppedProgram, LoadError, MapSizes, ObjectFeatures, UnfilteredFamily, map::map_data};
 
 /// Declared by both objects. A replacement the TC object does not declare is left out. Both objects must come from
 /// releases with the same map flags: a pinned map that differs in them is refused.
-pub(super) const SHARED: [&str; 10] = [
+pub(super) const SHARED: [&str; 11] = [
     "wafio_config",
     "wafio_conntrack",
+    INBOUND_FLOWS,
     "wafio_events",
     "wafio_metrics",
     "wafio_port_policy",
@@ -24,6 +25,10 @@ pub(super) const SHARED: [&str; 10] = [
     "wafio_dhcp_pending",
     "wafio_dhcp_servers",
 ];
+
+/// The table of inbound flows without a handshake. Both programs use it only while [`INBOUND_FLOWS_SHARED`] is 1.
+const INBOUND_FLOWS: &str = "wafio_conntrack_in";
+const INBOUND_FLOWS_SHARED: &str = "conntrack_in_shared";
 
 const TAIL_CALLS: &str = "wafio_xdp_progs";
 /// Each address family and its program, by slot of the tail-call array.
@@ -46,7 +51,13 @@ pub(crate) fn load_firewall(
     sizes: &MapSizes,
     pin_dir: &Path,
 ) -> Result<FirewallObjects, LoadError> {
-    let mut xdp = open(xdp_path, &sizes.maps, None)?;
+    let both = declares(xdp_path, INBOUND_FLOWS)? && declares(tc_path, INBOUND_FLOWS)?;
+    let globals: &[(&str, u32)] = if both {
+        &[(INBOUND_FLOWS_SHARED, 1)]
+    } else {
+        &[]
+    };
+    let mut xdp = open(xdp_path, &sizes.maps, globals, None)?;
     let dropped = load_programs(&mut xdp, None, |name| {
         if FAMILIES.iter().any(|(_, program)| *program == name) {
             Need::Optional
@@ -58,7 +69,12 @@ pub(crate) fn load_firewall(
         .iter()
         .filter_map(|&name| Some((name, map_data(xdp.map(name)?)?)))
         .collect();
-    let mut tc = open(tc_path, &sizes.maps, Some(Shared { maps, pin_dir }))?;
+    let mut tc = open(
+        tc_path,
+        &sizes.maps,
+        globals,
+        Some(Shared { maps, pin_dir }),
+    )?;
     load_programs(&mut tc, None, |_| Need::Required)?;
     let (tail_calls, unfiltered) = dispatch(&mut xdp, xdp_path, &dropped)?;
     let features = features(&xdp, &tc);
@@ -133,6 +149,8 @@ fn features(xdp: &Ebpf, tc: &Ebpf) -> ObjectFeatures {
         allowlist_ports: in_xdp(&["wafio_allow4", "wafio_allow6", "wafio_allow_scopes"]),
         // `wafio_packet_abi` marks a TC object that reads IPv6.
         egress_ipv6: tc.map("wafio_packet_abi").is_some(),
+        other_protocols: in_xdp(&["wafio_other_proto"]) && tc.map("wafio_other_proto").is_some(),
+        control_plane_egress: tc.map("wafio_agent_uids").is_some(),
     }
 }
 

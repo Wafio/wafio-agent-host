@@ -23,6 +23,7 @@ fn defaults(ingress: &str, egress: &str) -> ListChange {
         enabled: true,
         default_ingress: ingress.into(),
         default_egress: egress.into(),
+        ..PortPolicyConfig::default()
     })
 }
 

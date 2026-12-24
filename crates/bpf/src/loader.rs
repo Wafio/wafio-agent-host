@@ -90,12 +90,49 @@ fn pin(shared: &Shared<'_>) -> Result<Vec<Pin>, LoadError> {
     Ok(pins)
 }
 
-/// Creates the maps of the object at `path`; its programs are not loaded yet.
-fn open(path: &Path, sized: &[SizedMap], shared: Option<Shared<'_>>) -> Result<Ebpf, LoadError> {
+fn read(path: &Path) -> Result<Vec<u8>, LoadError> {
     let data = fs::read(path).map_err(|source| LoadError::Read {
         path: path.to_owned(),
         source,
     })?;
+    Ok(known_sections(data))
+}
+
+/// aya refuses an object with a `kprobe.multi` section. Under the name `kprobe/multi`, of the same length, its programs
+/// are plain kprobes. The name is in the string table of the sections and in that of the BTF.
+pub(crate) fn known_sections(mut object: Vec<u8>) -> Vec<u8> {
+    const UNKNOWN: &[u8] = b"kprobe.multi\0";
+    const KNOWN: &[u8] = b"kprobe/multi\0";
+    let mut from = 0;
+    while let Some(at) = object[from..]
+        .windows(UNKNOWN.len())
+        .position(|bytes| bytes == UNKNOWN)
+    {
+        let start = from + at;
+        from = start + UNKNOWN.len();
+        object[start..from].copy_from_slice(KNOWN);
+    }
+    object
+}
+
+/// Whether the object at `path` has the map.
+fn declares(path: &Path, map: &str) -> Result<bool, LoadError> {
+    let object = aya_obj::Object::parse(&read(path)?).map_err(|error| LoadError::Parse {
+        path: path.to_owned(),
+        reason: chain(&error),
+    })?;
+    Ok(object.maps.contains_key(map))
+}
+
+/// Creates the maps of the object at `path`; its programs are not loaded yet. `globals` are variables the object may
+/// lack.
+fn open(
+    path: &Path,
+    sized: &[SizedMap],
+    globals: &[(&str, u32)],
+    shared: Option<Shared<'_>>,
+) -> Result<Ebpf, LoadError> {
+    let data = read(path)?;
     let pins = match &shared {
         Some(shared) => pin(shared)?,
         None => Vec::new(),
@@ -103,6 +140,9 @@ fn open(path: &Path, sized: &[SizedMap], shared: Option<Shared<'_>>) -> Result<E
     let mut loader = EbpfLoader::new();
     for map in sized {
         loader.map_max_entries(map.name, map.max_entries);
+    }
+    for (name, value) in globals {
+        loader.override_global(name, value, false);
     }
     // A shared map is the first object's, size and all.
     for pin in &pins {
@@ -141,7 +181,7 @@ enum Need {
 }
 
 /// Loads the programs `need` asks for into the kernel, and returns the optional ones it refused. `btf` is the
-/// kernel's, for LSM programs.
+/// kernel's, for the programs that name a kernel function.
 fn load_programs(
     object: &mut Ebpf,
     btf: Option<&Btf>,
@@ -155,7 +195,8 @@ fn load_programs(
         let Some(program) = object.program_mut(&name).filter(|_| need != Need::Skip) else {
             continue;
         };
-        match load_program(program, probes::lsm_hook(&name).zip(btf)) {
+        let function = probes::lsm_hook(&name).or_else(|| probes::kernel_function(&name));
+        match load_program(program, function.zip(btf)) {
             Ok(()) => {}
             Err(reason) if need == Need::Optional => dropped.push(DroppedProgram { name, reason }),
             Err(reason) => {
@@ -169,7 +210,8 @@ fn load_programs(
     Ok(dropped)
 }
 
-fn load_program(program: &mut Program, lsm: Option<(&str, &Btf)>) -> Result<(), String> {
+fn load_program(program: &mut Program, function: Option<(&str, &Btf)>) -> Result<(), String> {
+    let function = || function.ok_or("no known kernel function for the program, or no kernel BTF");
     let loaded = match program {
         Program::Xdp(program) => program.load(),
         Program::SchedClassifier(program) => program.load(),
@@ -177,8 +219,16 @@ fn load_program(program: &mut Program, lsm: Option<(&str, &Btf)>) -> Result<(), 
         Program::RawTracePoint(program) => program.load(),
         Program::KProbe(program) => program.load(),
         Program::Lsm(program) => {
-            let (hook, btf) = lsm.ok_or("an LSM program without a known hook")?;
+            let (hook, btf) = function()?;
             program.load(hook, btf)
+        }
+        Program::FEntry(program) => {
+            let (name, btf) = function()?;
+            program.load(name, btf)
+        }
+        Program::FExit(program) => {
+            let (name, btf) = function()?;
+            program.load(name, btf)
         }
         _ => return Err("a program of a type the agent does not load".to_owned()),
     };

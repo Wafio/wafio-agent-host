@@ -257,6 +257,7 @@ fn event(src: &str, src_port: u16, dst_port: u16) -> FirewallEvent {
         action: "drop".into(),
         reason: "blocklist".into(),
         tcp_flags: "".into(),
+        icmp_type: None,
         pkt_len: 60,
         rule_id: 0,
         geo_mode: "",

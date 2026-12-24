@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{GuardCode, GuardFinding, clip, quoted};
+use super::{GuardCode, GuardFinding, clip, protocol_name, protocol_without_ports, quoted};
 use crate::{Timestamp, wire};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PortPolicy {
+    /// 0 is a rule for a protocol without ports.
     pub port: u16,
-    /// `tcp`, `udp` or `any`; empty is any.
+    /// `tcp`, `udp` or `any`; empty is any. With port 0 a name or number of another protocol.
     pub proto: String,
     /// `ingress`, `egress` or `both`; empty is ingress.
     pub direction: String,
@@ -42,6 +43,16 @@ pub struct PortPolicyConfig {
     /// `allow` or `deny`.
     pub default_ingress: String,
     pub default_egress: String,
+    /// What a default deny does with protocols other than TCP and UDP: `allow`, `essential` or `deny`; empty is
+    /// allow.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub other_protocols_ingress: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub other_protocols_egress: String,
+    /// Who may connect to the control plane past the egress policy: `any_process` or `agents_only`; empty is
+    /// any process.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub control_plane_egress: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -52,7 +63,7 @@ pub struct PortPolicySnapshot {
 }
 
 impl PortPolicy {
-    /// With the defaults of an empty protocol and direction spelled out.
+    /// With the defaults of an empty protocol and direction spelled out, and the protocol of port 0 by its name.
     pub fn key(&self) -> PortPolicyKey {
         let or = |value: &str, default: &str| {
             let value = if value.is_empty() { default } else { value };
@@ -60,7 +71,10 @@ impl PortPolicy {
         };
         PortPolicyKey {
             port: self.port,
-            proto: or(&self.proto, "any"),
+            proto: match protocol_without_ports(&self.proto).filter(|_| self.port == 0) {
+                Some(number) => protocol_name(number),
+                None => or(&self.proto, "any"),
+            },
             direction: or(&self.direction, "ingress"),
         }
     }
@@ -78,11 +92,15 @@ impl PortPolicy {
     }
 
     fn fault(&self) -> Option<String> {
-        Some(if self.port == 0 {
-            "port must be 1-65535".to_owned()
+        let without_ports = protocol_without_ports(&self.proto).is_some();
+        Some(if self.port == 0 && !without_ports {
+            "port must be 1-65535, or 0 with a protocol other than tcp and udp (a name such as gre, or a number)"
+                .to_owned()
+        } else if self.port == 0 && self.action != "allow" {
+            "a rule with port 0 can only allow".to_owned()
         } else if !matches!(self.action.as_str(), "allow" | "drop" | "log") {
             format!("action {} is not allow, drop or log", quoted(&self.action))
-        } else if !matches!(self.proto.as_str(), "" | "any" | "tcp" | "udp") {
+        } else if self.port != 0 && !matches!(self.proto.as_str(), "" | "any" | "tcp" | "udp") {
             format!("protocol {} is not tcp, udp or any", quoted(&self.proto))
         } else if !matches!(self.direction.as_str(), "" | "ingress" | "egress" | "both") {
             let direction = quoted(&self.direction);

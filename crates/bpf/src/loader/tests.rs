@@ -32,7 +32,7 @@ fn full_sizes() -> MapSizes {
 
 fn declared_maps(dir: &Path, object: &str) -> BTreeMap<String, Map> {
     let data = fs::read(dir.join(object)).unwrap();
-    let maps = Object::parse(&data).unwrap().maps;
+    let maps = Object::parse(&known_sections(data)).unwrap().maps;
     // `.rodata` and the like are no maps of the C source.
     maps.into_iter()
         .filter(|(name, _)| !name.starts_with('.'))
@@ -87,6 +87,8 @@ fn the_shared_lists_name_what_two_objects_declare_alike() {
         let both: Vec<&str> = first
             .keys()
             .filter(|name| second.contains_key(*name))
+            // Marks what an object can do; each has its own.
+            .filter(|name| *name != "wafio_other_proto")
             .map(String::as_str)
             .collect();
         let mut listed = shared.to_vec();
@@ -104,13 +106,22 @@ fn the_shared_lists_name_what_two_objects_declare_alike() {
 }
 
 #[test]
+fn only_the_section_name_aya_does_not_know_changes() {
+    let object = b"\0kprobe.multi\0kprobe/raw_sendmsg\0kprobe.multi.s\0kprobe.multi\0".to_vec();
+    assert_eq!(
+        known_sections(object),
+        b"\0kprobe/multi\0kprobe/raw_sendmsg\0kprobe.multi.s\0kprobe/multi\0"
+    );
+}
+
+#[test]
 fn a_file_that_cannot_be_read_or_parsed_says_which() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wafio_xdp.o");
-    let missing = open(&path, &[], None).unwrap_err();
+    let missing = open(&path, &[], &[], None).unwrap_err();
     assert!(matches!(&missing, LoadError::Read { path: at, .. } if *at == path));
     fs::write(&path, b"not an object").unwrap();
-    let broken = open(&path, &[], None).unwrap_err();
+    let broken = open(&path, &[], &[], None).unwrap_err();
     assert!(matches!(&broken, LoadError::Parse { path: at, .. } if *at == path));
 }
 

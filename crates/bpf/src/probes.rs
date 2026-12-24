@@ -184,6 +184,18 @@ pub(crate) fn lsm_hook(program: &str) -> Option<&'static str> {
     entry.map(|(_, hook)| *hook)
 }
 
+/// The `fentry` and `fexit` programs of the trace object, with the kernel function each is loaded for.
+const FUNCTION_PROGRAMS: [(&str, &str); 3] = [
+    ("trace_refused_create", "security_path_mknod"),
+    ("trace_raw_sendmsg", "raw_sendmsg"),
+    ("trace_refused_send", "security_socket_sendmsg"),
+];
+
+pub(crate) fn kernel_function(program: &str) -> Option<&'static str> {
+    let entry = FUNCTION_PROGRAMS.iter().find(|(name, _)| *name == program);
+    entry.map(|(_, function)| *function)
+}
+
 /// Probe name to the syscall wrapper its kprobe twin attaches to.
 pub(crate) type KprobeSymbols = BTreeMap<&'static str, String>;
 

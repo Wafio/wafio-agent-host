@@ -93,6 +93,7 @@ fn golden_state_checks() {
                 geo_allow: env.geo_allow_supported,
                 allowlist_ports: env.allowlist_ports_supported,
                 egress_ipv6: true,
+                ..FeatureSet::default()
             },
             control_plane_port: env.control_plane_port,
             control_plane_unpinned: env.control_plane_unpinned,

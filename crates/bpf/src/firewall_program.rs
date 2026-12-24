@@ -86,6 +86,10 @@ pub struct ObjectFeatures {
     pub geo_allow: bool,
     pub allowlist_ports: bool,
     pub egress_ipv6: bool,
+    /// Both objects apply the choice for protocols other than TCP and UDP, and rules with port 0.
+    pub other_protocols: bool,
+    /// The TC object can limit the pass to the control plane to the agents.
+    pub control_plane_egress: bool,
 }
 
 /// Call [`detach`](Self::detach): on kernels without TCX the TC filters outlive a drop.

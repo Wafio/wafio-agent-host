@@ -2,10 +2,13 @@
 
 use std::{collections::BTreeMap, fs};
 
-use crate::{abi::*, loader::tests::built_objects};
+use crate::{
+    abi::*,
+    loader::{known_sections, tests::built_objects},
+};
 
 /// Every struct of this module and its C name.
-const STRUCTS: [(Layout, &str); 42] = [
+const STRUCTS: [(Layout, &str); 43] = [
     (IpKey::LAYOUT, "ip_key"),
     (ConnKey::LAYOUT, "conn_key"),
     (CpEndpointKey::LAYOUT, "cp_endpoint_key"),
@@ -41,6 +44,7 @@ const STRUCTS: [(Layout, &str); 42] = [
     (TracePriorityCtl::LAYOUT, "trace_priority_ctl"),
     (TraceOpenCtl::LAYOUT, "trace_open_ctl"),
     (WafioEvent::LAYOUT, "wafio_event"),
+    (TraceHeld::LAYOUT, "trace_held"),
     (DeferredSignal::LAYOUT, "deferred_signal"),
     (ProtectedImageKey::LAYOUT, "protected_image_key"),
     (ProtectedImage::LAYOUT, "protected_image"),
@@ -51,7 +55,14 @@ const STRUCTS: [(Layout, &str); 42] = [
 ];
 
 /// Field names that are spelled out here.
-const RENAMED: [(&str, &str); 2] = [("sport", "src_port"), ("dport", "dst_port")];
+const RENAMED: [(&str, &str); 5] = [
+    ("sport", "src_port"),
+    ("dport", "dst_port"),
+    ("other_proto", "other_protocols"),
+    ("evt", "event"),
+    // The union at the end of `struct trace_held`.
+    ("", "file"),
+];
 
 type Fields = Vec<(String, usize, usize)>;
 
@@ -176,7 +187,7 @@ fn every_layout_matches_the_btf_of_the_objects() {
     let mut in_c = BTreeMap::new();
     for object in ["wafio_xdp.o", "wafio_tc.o", "wafio_trace.o", "wafio_lsm.o"] {
         let data = fs::read(objects.join(object)).unwrap();
-        let btf = aya_obj::Object::parse(&data)
+        let btf = aya_obj::Object::parse(&known_sections(data))
             .unwrap()
             .btf
             .unwrap()

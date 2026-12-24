@@ -11,7 +11,7 @@ use super::{Need, Shared, chain, load_programs, open};
 use crate::{
     DroppedProgram, KprobeTwins, LoadError, LoadReport, MapSizes,
     map::map_data,
-    probes::{self, KprobeSymbols, TRACE_PROBES},
+    probes::{self, KprobeSymbols, TRACE_PROBES, TraceProbe},
 };
 
 const EVENTS: &str = "trace_events";
@@ -47,10 +47,9 @@ fn trace_need(program: &str, twins: &KprobeSymbols) -> Need {
         // A twin nobody attaches stays out of the kernel; a refused one falls back to its tracepoint.
         return if chosen { Need::Optional } else { Need::Skip };
     }
-    let optional = TRACE_PROBES
-        .iter()
-        .any(|probe| probe.optional && probe.program() == program);
-    if optional {
+    let optional = |probe: &TraceProbe| probe.optional && probe.program() == program;
+    // Kernels without BTF have no functions to load a program for.
+    if probes::kernel_function(program).is_some() || TRACE_PROBES.iter().any(optional) {
         Need::Optional
     } else {
         Need::Required
@@ -62,7 +61,7 @@ pub(crate) fn load_trace(
     sizes: &MapSizes,
     twins: KprobeTwins,
 ) -> Result<TraceObject, LoadError> {
-    let mut object = open(path, &sizes.maps, None)?;
+    let mut object = open(path, &sizes.maps, &[], None)?;
     let failed = |reason| LoadError::Maps {
         path: path.to_owned(),
         reason,
@@ -78,7 +77,10 @@ pub(crate) fn load_trace(
             probes::tracepoint_copies_user,
         ),
     };
-    let dropped = load_programs(&mut object, None, |program| trace_need(program, &twins))?;
+    let btf = Btf::from_sys_fs().ok();
+    let dropped = load_programs(&mut object, btf.as_ref(), |program| {
+        trace_need(program, &twins)
+    })?;
     for DroppedProgram { name, reason } in &dropped {
         tracing::warn!("trace program {name} not loaded: {reason}");
     }
@@ -116,7 +118,7 @@ pub(crate) fn load_lsm(
         return Err(failed(reason.to_owned()));
     }
     let maps = shared.iter().map(|(name, map)| (*name, map)).collect();
-    let mut object = open(path, &[], Some(Shared { maps, pin_dir }))?;
+    let mut object = open(path, &[], &[], Some(Shared { maps, pin_dir }))?;
     if let Some(name) = SHARED.iter().find(|name| object.map(name).is_none()) {
         return Err(failed(format!("{} has no {name} map", path.display())));
     }
@@ -156,6 +158,7 @@ mod tests {
             ("trace_sys_enter_openat2", Need::Optional),
             ("trace_sys_exit_setuid", Need::Optional),
             ("trace_sched_process_fork", Need::Required),
+            ("trace_raw_sendmsg", Need::Optional),
             ("a_program_of_no_probe", Need::Required),
         ] {
             assert_eq!(trace_need(program, &twins), need, "{program}");

@@ -59,7 +59,7 @@ fn written(write: &PortWrite) -> Value {
         PortWrite::Remove(key) => {
             let rule = PortPolicy {
                 port: key.port,
-                proto: proto_name(key.proto).to_owned(),
+                proto: rule_proto_name(key),
                 direction: direction_name(key.direction).to_owned(),
                 ..PortPolicy::default()
             };
@@ -274,7 +274,7 @@ fn map_values_read_back_as_the_names_of_the_policy() {
             enabled: on,
             default_ingress,
             default_egress,
-            pad: 0,
+            other_protocols: 0,
         });
         assert_eq!(policy.enabled, enabled);
         assert_eq!(
@@ -302,6 +302,7 @@ fn an_ingress_deny_needs_the_egress_hook() {
         enabled: true,
         default_ingress: "deny".to_owned(),
         default_egress: "allow".to_owned(),
+        ..PortPolicyConfig::default()
     };
     assert!(check_policy(&deny, false).is_err());
     assert!(check_policy(&deny, true).is_ok());
@@ -325,4 +326,37 @@ fn a_read_that_fails_leaves_no_part_of_a_batch() {
         assert!(error.starts_with(BATCH_REFUSED), "{error}");
         assert_eq!(policy_dump(&maps), before, "read {failing}");
     }
+}
+
+#[test]
+fn a_rule_for_a_protocol_without_ports_goes_in_and_comes_back_by_its_name() {
+    let mut maps = holding(&[]);
+    for (proto, number, name) in [("gre", 47, "gre"), ("50", 50, "esp"), ("253", 253, "253")] {
+        let rule = PortPolicy {
+            port: 0,
+            proto: proto.to_owned(),
+            ..rule(0, "allow")
+        };
+        put(&mut maps, &rule, now()).unwrap();
+        assert_eq!(key_of(&rule).proto, number);
+        let held = rules(&maps, now(), 10).unwrap();
+        assert!(held.iter().any(|held| held.port == 0 && held.proto == name));
+    }
+}
+
+#[test]
+fn the_choices_of_a_default_deny_share_one_field() {
+    let mut maps = holding(&[]);
+    let policy_with = PortPolicyConfig {
+        enabled: true,
+        default_ingress: "deny".to_owned(),
+        default_egress: "deny".to_owned(),
+        other_protocols_ingress: "deny".to_owned(),
+        other_protocols_egress: "essential".to_owned(),
+        control_plane_egress: "agents_only".to_owned(),
+    };
+    write_policy(&mut maps, &policy_with).unwrap();
+    let value = maps.port_policy_config.get(&0).unwrap().unwrap();
+    assert_eq!(value.other_protocols, 0x0001_0102);
+    assert_eq!(policy(&maps).unwrap(), policy_with);
 }

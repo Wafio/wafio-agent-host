@@ -21,6 +21,8 @@ pub const ACTION_WOULD_DROP: u32 = 4;
 /// `IpListVal::rule_type`.
 pub const RULE_BLOCKLIST: u32 = 1;
 pub const RULE_ALLOWLIST: u32 = 2;
+/// A jail entry a holder of the jail token added; the only kind that a full jail gives up.
+pub const RULE_JAIL_PUSH: u32 = 4;
 
 /// `PerfEventData::reason`.
 pub const REASON_BLOCKLIST: u8 = 1;
@@ -63,6 +65,18 @@ pub const CONN_VERIFIED: u32 = 1 << 29;
 pub const CONN_REPLY: u32 = 1 << 30;
 /// This host opened the flow.
 pub const CONN_OUTBOUND: u32 = 1 << 31;
+
+/// `PortPolicyConfig::other_protocols`: what a default deny does with protocols no rule names. Ingress in bits 0 to 7,
+/// egress in bits 8 to 15.
+pub const OTHER_PROTOCOLS_ALLOW: u32 = 0;
+pub const OTHER_PROTOCOLS_ESSENTIAL: u32 = 1;
+pub const OTHER_PROTOCOLS_DENY: u32 = 2;
+/// In bits 16 to 23 of the same field: only root and the users in `FirewallMaps::agent_uids` open connections to the
+/// control plane past the egress policy.
+pub const CONTROL_PLANE_AGENTS_ONLY: u32 = 1;
+
+/// `PerfEventData::tcp_flags` of an ICMP message that was cut off before its type.
+pub const ICMP_TYPE_UNREAD: u8 = 255;
 
 /// How long a flow without packets stays in the connection table.
 pub const CONN_TCP_TTL_NS: u64 = 300_000_000_000;
@@ -126,7 +140,7 @@ c_structs! {
         pad: u8,
     }
 
-    /// One record of the perf buffers.
+    /// One record of the perf buffers. `tcp_flags` of an ICMP message is its type.
     struct PerfEventData: 64 {
         timestamp_ns: u64,
         src_ip: IpKey,
@@ -299,7 +313,7 @@ c_structs! {
         enabled: u32,
         default_ingress: u32,
         default_egress: u32,
-        pad: u32,
+        other_protocols: u32,
     }
 
     struct PortScanConfig: 16 {

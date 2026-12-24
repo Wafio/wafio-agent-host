@@ -88,6 +88,8 @@ fn features_of(object: ObjectFeatures) -> FeatureSet {
         geo_allow: object.geo_allow,
         allowlist_ports: object.allowlist_ports,
         egress_ipv6: object.egress_ipv6,
+        other_protocols: object.other_protocols,
+        control_plane_egress: object.control_plane_egress,
     }
 }
 
@@ -99,6 +101,8 @@ fn features_of_maps(maps: &FirewallMaps) -> FeatureSet {
         geo_allow: maps.geo_config.is_some(),
         allowlist_ports: maps.allow4.is_some() && maps.allow6.is_some(),
         egress_ipv6: maps.egress_subnet6.is_some(),
+        other_protocols: true,
+        control_plane_egress: maps.agent_uids.is_some(),
     }
 }
 
@@ -111,6 +115,7 @@ fn write_startup(maps: &mut FirewallMaps) {
         enabled: false,
         default_ingress: "allow".to_owned(),
         default_egress: "allow".to_owned(),
+        ..PortPolicyConfig::default()
     };
     if let Err(error) = port_rules::write_policy(maps, &off) {
         tracing::warn!("WARN: write the startup port policy config: {error}");

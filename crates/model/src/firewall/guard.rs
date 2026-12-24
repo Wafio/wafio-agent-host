@@ -40,6 +40,10 @@ pub struct FeatureSet {
     pub geo_allow: bool,
     pub allowlist_ports: bool,
     pub egress_ipv6: bool,
+    /// Rules with port 0 and the choice for protocols other than TCP and UDP.
+    pub other_protocols: bool,
+    /// The pass to the control plane can be limited to the agents.
+    pub control_plane_egress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -70,6 +74,8 @@ pub enum GuardCode {
     WildcardBlockNeedsAllowlist,
     EgressBlockTooBroad,
     PortPolicyInvalid,
+    OtherProtocolsInvalid,
+    ControlPlaneEgressInvalid,
     DataplaneOutdated,
     ControlPlaneUnpinned,
     InvalidIp,
@@ -91,8 +97,11 @@ pub enum GuardCode {
     GeoRangesExceedCapacity,
 
     EgressControlPlaneRuleMissing,
+    EgressControlPlaneRuleOpen,
     EgressDnsRuleMissing,
     EgressWildcardBlock,
+    OtherProtocolsTunnel,
+    OtherProtocolsPing,
     SshPortAssumed,
     GeoAllowActive,
     GeoAllowNoEscape,
@@ -106,6 +115,8 @@ impl GuardCode {
             Self::WildcardBlockNeedsAllowlist => "WILDCARD_BLOCK_NEEDS_ALLOWLIST",
             Self::EgressBlockTooBroad => "EGRESS_BLOCK_TOO_BROAD",
             Self::PortPolicyInvalid => "PORT_POLICY_INVALID",
+            Self::OtherProtocolsInvalid => "OTHER_PROTOCOLS_INVALID",
+            Self::ControlPlaneEgressInvalid => "CONTROL_PLANE_EGRESS_INVALID",
             Self::DataplaneOutdated => "FIREWALL_DATAPLANE_OUTDATED",
             Self::ControlPlaneUnpinned => "CONTROL_PLANE_UNPINNED",
             Self::InvalidIp => "INVALID_IP",
@@ -126,8 +137,11 @@ impl GuardCode {
             Self::GeoAllowNoRanges => "GEO_ALLOW_NO_RANGES",
             Self::GeoRangesExceedCapacity => "GEO_RANGES_EXCEED_CAPACITY",
             Self::EgressControlPlaneRuleMissing => "EGRESS_CONTROL_PLANE_RULE_MISSING",
+            Self::EgressControlPlaneRuleOpen => "EGRESS_CONTROL_PLANE_RULE_OPEN",
             Self::EgressDnsRuleMissing => "EGRESS_DNS_RULE_MISSING",
             Self::EgressWildcardBlock => "EGRESS_WILDCARD_BLOCK",
+            Self::OtherProtocolsTunnel => "OTHER_PROTOCOLS_TUNNEL",
+            Self::OtherProtocolsPing => "OTHER_PROTOCOLS_PING",
             Self::SshPortAssumed => "SSH_PORT_ASSUMED",
             Self::GeoAllowActive => "GEO_ALLOW_ACTIVE",
             Self::GeoAllowNoEscape => "GEO_ALLOW_NO_ESCAPE",

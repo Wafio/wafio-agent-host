@@ -47,6 +47,9 @@ pub struct EnforcementPolicy {
     /// The operator confirmed a kill that no `match_` field narrows.
     #[serde(skip_serializing_if = "wire::is_empty")]
     pub kill_acknowledged: bool,
+    /// `standard` or `full`; any other text is standard.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub enforcement_coverage: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mitre_technique_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -81,6 +84,11 @@ impl EnforcementPolicy {
     /// An empty or unknown text is `Info`.
     pub fn parsed_min_severity(&self) -> Severity {
         Severity::from_name(&self.min_severity).unwrap_or_default()
+    }
+
+    /// The policy also matches the calls and the other names of a file that standard coverage leaves out.
+    pub fn has_full_coverage(&self) -> bool {
+        self.enforcement_coverage == "full"
     }
 
     /// An empty mode is what policies older than the field meant: substring.

@@ -24,6 +24,8 @@ pub struct FirewallMaps {
     pub rate_state: BoxMap<IpKey, RateState>,
     pub syn_state: BoxMap<IpKey, SynState>,
     pub conntrack: BoxMap<ConnKey, ConnVal>,
+    /// Inbound flows that take no handshake: every protocol but TCP. Without it they are in `conntrack`.
+    pub conntrack_in: Option<BoxMap<ConnKey, ConnVal>>,
     pub port_scan: BoxMap<IpKey, PortScanState>,
     pub port_scan_config: BoxMap<u32, PortScanConfig>,
     pub anomaly_config: BoxMap<u32, AnomalyConfig>,
@@ -40,6 +42,8 @@ pub struct FirewallMaps {
     pub egress_subnet4: Option<BoxMap<Prefix4Key, IpListVal>>,
     pub egress_subnet6: Option<BoxMap<Prefix6Key, IpListVal>>,
     pub cp_endpoints: Option<BoxMap<CpEndpointKey, u32>>,
+    /// The users of the agents, for [`CONTROL_PLANE_AGENTS_ONLY`](crate::abi::CONTROL_PLANE_AGENTS_ONLY).
+    pub agent_uids: Option<BoxMap<u32, u32>>,
     pub bandwidth: BoxMap<IpKey, BandwidthState>,
     pub metrics: BoxMap<u32, PerCpu<MetricsVal>>,
     /// Inserts the full state maps refused. Slot 0: rate, slot 1: SYN, slot 2: port scan.
@@ -61,6 +65,7 @@ impl FirewallMaps {
             rate_state: from.required("wafio_rate_state", hash)?,
             syn_state: from.required("wafio_syn_state", hash)?,
             conntrack: from.required("wafio_conntrack", hash)?,
+            conntrack_in: from.optional("wafio_conntrack_in", hash)?,
             port_scan: from.required("wafio_portscan", hash)?,
             port_scan_config: from.required("wafio_portscan_config", array)?,
             anomaly_config: from.required("wafio_anomaly_config", array)?,
@@ -77,6 +82,7 @@ impl FirewallMaps {
             egress_subnet4: from.optional("wafio_egress_subnet_v4", lpm)?,
             egress_subnet6: from.optional("wafio_egress_subnet_v6", lpm)?,
             cp_endpoints: from.optional("wafio_cp_endpoints", hash)?,
+            agent_uids: from.optional("wafio_agent_uids", hash)?,
             bandwidth: from.required("wafio_bandwidth", hash)?,
             metrics: from.required("wafio_metrics", per_cpu_array)?,
             state_full: from.optional("wafio_state_full", per_cpu_array)?,

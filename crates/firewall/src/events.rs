@@ -103,6 +103,12 @@ fn tcp_flags(flags: u8) -> Box<str> {
     set.join("|").into()
 }
 
+/// Only a drop by the port policy carries it.
+fn icmp_type(record: &PerfEventData) -> Option<u8> {
+    let judged = record.reason == abi::REASON_PORT_POLICY && matches!(record.proto, 1 | 58);
+    (judged && record.tcp_flags != abi::ICMP_TYPE_UNREAD).then_some(record.tcp_flags)
+}
+
 pub(crate) fn decode(record: &PerfEventData, now: Now) -> FirewallEvent {
     // A packet the parser refused has no address.
     let address = |ip: abi::IpKey| ip.address().unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
@@ -126,6 +132,7 @@ pub(crate) fn decode(record: &PerfEventData, now: Now) -> FirewallEvent {
         } else {
             Box::default()
         },
+        icmp_type: icmp_type(record),
         pkt_len: record.pkt_len,
         rule_id: record.rule_id,
         geo_mode,

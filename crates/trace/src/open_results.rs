@@ -21,7 +21,7 @@ pub(crate) fn arm(maps: &mut RuntimeMaps, exit_probes: bool) -> bool {
         );
         return false;
     }
-    if let Err(error) = control.insert(&0, &TraceOpenCtl { defer: 1, pad: 0 }) {
+    if let Err(error) = control.insert(&0, &TraceOpenCtl { defer: 1, late: 0 }) {
         warn!("[trace] open results off: arming the kernel failed: {error}");
         return false;
     }

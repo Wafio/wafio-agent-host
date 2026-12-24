@@ -49,6 +49,8 @@ impl Host {
             geo_allow: true,
             allowlist_ports: true,
             egress_ipv6: true,
+            other_protocols: true,
+            control_plane_egress: true,
         };
         Self(Mutex::new(World {
             firewall: true,

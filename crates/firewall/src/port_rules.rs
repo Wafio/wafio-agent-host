@@ -5,12 +5,14 @@ use std::collections::HashSet;
 use wafio_host_bpf::{FirewallMaps, MapError, abi};
 use wafio_host_model::{
     Timestamp,
-    firewall::{GuardCode, GuardFinding, PortPolicy, PortPolicyConfig},
+    firewall::{
+        ControlPlaneEgress, GuardCode, GuardFinding, OtherProtocols, PortPolicy, PortPolicyConfig,
+    },
 };
 
 use crate::{
     clock::{Now, whole_seconds},
-    keys::{direction_name, port_key, proto_name},
+    keys::{direction_name, port_key, rule_proto_name},
 };
 
 #[cfg(test)]
@@ -226,7 +228,7 @@ fn roll_back(maps: &mut FirewallMaps, before: &[(abi::PortPolicyKey, Option<abi:
             None => maps.port_policy.remove(key).map(drop),
         };
         if let Err(error) = restored {
-            let (port, proto) = (key.port, proto_name(key.proto));
+            let (port, proto) = (key.port, rule_proto_name(key));
             let direction = direction_name(key.direction);
             tracing::error!(
                 "[ebpf] local API: port policy rollback {port}/{proto}/{direction} failed: {error}"
@@ -253,7 +255,7 @@ pub(crate) fn rules(
         if rules.len() < limit {
             rules.push(PortPolicy {
                 port: key.port,
-                proto: proto_name(key.proto).to_owned(),
+                proto: rule_proto_name(key),
                 direction: direction_name(key.direction).to_owned(),
                 action: action_name(value.action).to_owned(),
                 ttl_ms: 0,
@@ -278,6 +280,33 @@ pub(crate) fn policy_of(value: &abi::PortPolicyConfig) -> PortPolicyConfig {
         enabled: value.enabled != 0,
         default_ingress: name(value.default_ingress),
         default_egress: name(value.default_egress),
+        other_protocols_ingress: other_protocols_name(value.other_protocols),
+        other_protocols_egress: other_protocols_name(value.other_protocols >> 8),
+        control_plane_egress: if (value.other_protocols >> 16) & 0xff
+            == abi::CONTROL_PLANE_AGENTS_ONLY
+        {
+            "agents_only".to_owned()
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// Of the low byte of `mode`. Allow is empty, as in a policy without the field.
+fn other_protocols_name(mode: u32) -> String {
+    match mode & 0xff {
+        abi::OTHER_PROTOCOLS_ESSENTIAL => "essential",
+        abi::OTHER_PROTOCOLS_DENY => "deny",
+        _ => "",
+    }
+    .to_owned()
+}
+
+fn other_protocols_mode(name: &str) -> u32 {
+    match OtherProtocols::parse(name).unwrap_or_default() {
+        OtherProtocols::Allow => abi::OTHER_PROTOCOLS_ALLOW,
+        OtherProtocols::Essential => abi::OTHER_PROTOCOLS_ESSENTIAL,
+        OtherProtocols::Deny => abi::OTHER_PROTOCOLS_DENY,
     }
 }
 
@@ -295,11 +324,17 @@ pub(crate) fn write_policy(
     maps: &mut FirewallMaps,
     policy: &PortPolicyConfig,
 ) -> Result<(), MapError> {
+    let control_plane = match ControlPlaneEgress::parse(&policy.control_plane_egress) {
+        Some(ControlPlaneEgress::AgentsOnly) => abi::CONTROL_PLANE_AGENTS_ONLY,
+        _ => 0,
+    };
     let value = abi::PortPolicyConfig {
         enabled: policy.enabled.into(),
         default_ingress: (policy.default_ingress == "deny").into(),
         default_egress: (policy.default_egress == "deny").into(),
-        pad: 0,
+        other_protocols: other_protocols_mode(&policy.other_protocols_ingress)
+            | other_protocols_mode(&policy.other_protocols_egress) << 8
+            | control_plane << 16,
     };
     maps.port_policy_config.insert(&0, &value)
 }

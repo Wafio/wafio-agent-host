@@ -6,7 +6,7 @@ use crate::{
     BoxMap, MapError, PerCpu,
     abi::{
         DeferredSignal, ProtectedImage, ProtectedImageKey, TraceConfig, TraceEnforceRule,
-        TraceOpenCtl, TracePriorityCtl, TracePriorityRule, WafioEvent,
+        TraceHeld, TraceOpenCtl, TracePriorityCtl, TracePriorityRule,
     },
     map::{Objects, array, hash, keys_only, per_cpu_array, refused},
 };
@@ -32,7 +32,7 @@ pub struct EnforceMaps {
     /// Which events take the ring of kill candidates.
     pub priority_rules: Option<BoxMap<u32, TracePriorityRule>>,
     pub priority_ctl: Option<BoxMap<u32, TracePriorityCtl>>,
-    /// Hashed file names of the kill candidates.
+    /// Hashed file names of the kill candidates, with the `PRIORITY_NAME_*` value.
     pub priority_names: Option<BoxMap<u64, u8>>,
     /// Hashed path components the kernel never sheds, with the `KEEP_*` bits.
     pub keep_names: Option<BoxMap<u64, u8>>,
@@ -127,7 +127,7 @@ impl EnforceMaps {
 impl RuntimeMaps {
     fn take(from: &mut Objects<'_>) -> Result<Self, MapError> {
         // The value is the whole event; the agent only counts the keys.
-        let pending = from.optional("trace_open_pending", hash::<u64, WafioEvent>)?;
+        let pending = from.optional("trace_open_pending", hash::<u64, TraceHeld>)?;
         Ok(Self {
             config: from.required("trace_config_map", array)?,
             dropped: from.required("trace_stats", per_cpu_array)?,

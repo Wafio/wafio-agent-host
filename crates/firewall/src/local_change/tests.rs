@@ -271,6 +271,7 @@ fn port_rules_pass_the_lockout_check_and_go_in_together() {
         enabled: true,
         default_ingress: "deny".to_owned(),
         default_egress: "allow".to_owned(),
+        ..PortPolicyConfig::default()
     };
     let ssh = ListChange::UpsertPortPolicies(vec![rule(22, "drop"), rule(22, "allow")]);
     assert_eq!(apply_to(&mut dataplane, ssh).unwrap().done, 1);

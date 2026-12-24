@@ -115,6 +115,7 @@ pub(super) fn firewall_event(value: &Value) -> FirewallEvent {
         action: Cow::Borrowed(leak("action")),
         reason: Cow::Borrowed(leak("reason")),
         tcp_flags: text(value, "tcp_flags"),
+        icmp_type: serde_json::from_value(value["icmp_type"].clone()).expect("icmp_type"),
         pkt_len: number(value, "pkt_len"),
         rule_id: number(value, "rule_id"),
         geo_mode: leak("geo_mode"),

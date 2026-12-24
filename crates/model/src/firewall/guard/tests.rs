@@ -19,6 +19,8 @@ fn host() -> HostFacts {
             geo_allow: true,
             allowlist_ports: true,
             egress_ipv6: true,
+            other_protocols: true,
+            control_plane_egress: true,
         },
         now: now(),
         ..HostFacts::default()
@@ -200,6 +202,8 @@ fn every_refusal() -> Vec<GuardFinding> {
         json!({"blocklist": [{"ip": "0.0.0.0/0"}]}),
         json!({"egress_blocklist": [{"ip": "0.0.0.0/1"}]}),
         json!({"port_policies": [{"port": 0, "action": "allow"}]}),
+        json!({"port_policy_config": {"other_protocols_egress": "drop"}}),
+        json!({"port_policy_config": {"control_plane_egress": "root"}}),
         json!({"blocklist": [{"ip": "nonsense"}]}),
         json!({"allowlist": deep}),
         json!({"blocklist": deep}),
@@ -253,6 +257,10 @@ fn every_refusal() -> Vec<GuardFinding> {
 fn golden_codes_and_base_texts() {
     let found = every_refusal();
     for golden in load::<Vec<GoldenCode>>("codes") {
+        // Only the control plane refuses a state for this one.
+        if golden.code == "PORT_POLICIES_FULL" {
+            continue;
+        }
         // These are worded where the maps are written and the GeoIP data is read.
         let agent_only = [
             GuardCode::IpListBatch,

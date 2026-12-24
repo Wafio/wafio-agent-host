@@ -57,6 +57,7 @@ fn ingress_deny() -> PortPolicyConfig {
         enabled: true,
         default_ingress: "deny".to_owned(),
         default_egress: "allow".to_owned(),
+        ..PortPolicyConfig::default()
     }
 }
 

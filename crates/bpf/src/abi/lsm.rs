@@ -24,11 +24,15 @@ pub const LSM_HOOK_SOCKET: u32 = 11;
 pub const LSM_NEED_UID: u32 = 1;
 pub const LSM_NEED_IP: u32 = 2;
 pub const LSM_NEED_PORT: u32 = 4;
+/// The policy has full coverage.
+pub const LSM_FULL: u32 = 8;
 
 /// Why an operation was denied: a policy, a kill on its way, an arm.
 pub const LSM_STAT_POLICY: u32 = 0;
 pub const LSM_STAT_PENDING: u32 = 1;
 pub const LSM_STAT_ARMED: u32 = 2;
+/// Not denied: a condition of a policy could not be checked.
+pub const LSM_STAT_UNSURE: u32 = 3;
 
 /// Bits of `LsmArm::flags`.
 pub const LSM_ARM_ON: u32 = 1;

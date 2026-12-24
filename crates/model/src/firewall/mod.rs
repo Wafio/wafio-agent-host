@@ -6,6 +6,7 @@ mod geo;
 mod guard;
 mod lists;
 mod ports;
+mod protocols;
 mod report;
 mod snapshot;
 mod state;
@@ -22,6 +23,7 @@ pub use lists::{
     count_list_prefixes, lockout_escape, normalize_scopes,
 };
 pub use ports::{PortPolicy, PortPolicyConfig, PortPolicyKey, PortPolicySnapshot};
+pub use protocols::{ControlPlaneEgress, OtherProtocols, protocol_name, protocol_without_ports};
 pub use report::{
     ApplyReport, BASELINE_COVERAGE_NOTES, FirewallEvent, FirewallMetrics, GeoDegraded,
 };

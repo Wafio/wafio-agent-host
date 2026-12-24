@@ -8,7 +8,9 @@ use super::{
 use crate::firewall::{
     AllowlistEntry, DesiredState, GeoMode, PortPolicy, PortPolicyConfig,
     lists::{check_allow_nesting, check_allowlist_ports, check_block_nesting},
-    normalize_country, quoted,
+    normalize_country,
+    protocols::{ControlPlaneEgress, OtherProtocols, protocol_without_ports},
+    quoted,
 };
 
 const BROAD_BLOCK: &str = "blocking every address of a family (0.0.0.0/0 or ::/0), or half of it or more, requires a \
@@ -24,6 +26,7 @@ pub(super) fn review(state: &DesiredState, host: &HostFacts) -> Findings {
     let rules = review.port_rules();
     review.geo_names();
     review.lists();
+    review.policy_choices();
     review.ingress_deny(rules.as_ref());
     review.egress_deny(rules.as_ref());
     review.blocklist();
@@ -31,6 +34,7 @@ pub(super) fn review(state: &DesiredState, host: &HostFacts) -> Findings {
     review.geo_allow();
     review.egress_deny_warnings(rules.as_ref());
     review.egress_wildcard_warning();
+    review.other_protocol_warnings(rules.as_ref());
     review.dataplane();
     review.findings
 }
@@ -140,6 +144,35 @@ impl<'a> Review<'a> {
         self.check(allow);
         let block = self.state.blocklist.as_deref().unwrap_or_default();
         self.check(check_block_nesting(block, now));
+    }
+
+    fn policy_choices(&mut self) {
+        let Some(policy) = &self.state.port_policy_config else {
+            return;
+        };
+        let modes = [
+            &policy.other_protocols_ingress,
+            &policy.other_protocols_egress,
+        ];
+        if let Some(mode) = modes
+            .into_iter()
+            .find(|mode| OtherProtocols::parse(mode).is_none())
+        {
+            let got = quoted(mode);
+            self.refuse(
+                GuardCode::OtherProtocolsInvalid,
+                format!(
+                    "other_protocols_ingress and other_protocols_egress must be allow, essential or deny (got {got})"
+                ),
+            );
+        }
+        if ControlPlaneEgress::parse(&policy.control_plane_egress).is_none() {
+            let got = quoted(&policy.control_plane_egress);
+            self.refuse(
+                GuardCode::ControlPlaneEgressInvalid,
+                format!("control_plane_egress must be any_process or agents_only (got {got})"),
+            );
+        }
     }
 
     fn ingress_deny(&mut self, rules: Option<&PortTable>) {
@@ -349,7 +382,18 @@ impl<'a> Review<'a> {
             0 => DEFAULT_CONTROL_PLANE_PORT,
             port => port,
         };
-        if !rules.always_allows(port, Protocol::Tcp, Direction::Egress) {
+        if self.agents_only() {
+            // The agents have their pass; a rule for the port would give it to every process.
+            if rules.ever_allows(port, Protocol::Tcp, Direction::Egress) {
+                self.warn(
+                    GuardCode::EgressControlPlaneRuleOpen,
+                    format!(
+                        "An outbound rule on {port}/tcp lets every program reach the control plane, so 'WAFio agents \
+                         only' has no effect."
+                    ),
+                );
+            }
+        } else if !rules.always_allows(port, Protocol::Tcp, Direction::Egress) {
             self.warn(
                 GuardCode::EgressControlPlaneRuleMissing,
                 format!(
@@ -366,6 +410,70 @@ impl<'a> Review<'a> {
                  and most outbound clients stop.",
             );
         }
+    }
+
+    fn agents_only(&self) -> bool {
+        self.state
+            .port_policy_config
+            .as_ref()
+            .is_some_and(|policy| {
+                ControlPlaneEgress::parse(&policy.control_plane_egress)
+                    == Some(ControlPlaneEgress::AgentsOnly)
+            })
+    }
+
+    /// The check cannot see tunnels, so it names them until a tunnel protocol has an allow rule.
+    fn other_protocol_warnings(&mut self, rules: Option<&PortTable>) {
+        let (Some(policy), Some(rules)) = (&self.state.port_policy_config, rules) else {
+            return;
+        };
+        let sides = [
+            (
+                &policy.default_ingress,
+                &policy.other_protocols_ingress,
+                Direction::Ingress,
+            ),
+            (
+                &policy.default_egress,
+                &policy.other_protocols_egress,
+                Direction::Egress,
+            ),
+        ];
+        let (mut tunnel, mut ping4, mut ping6) = (false, false, false);
+        for (default, mode, direction) in sides {
+            let mode = OtherProtocols::parse(mode).unwrap_or_default();
+            if !policy.enabled || default != "deny" || mode == OtherProtocols::Allow {
+                continue;
+            }
+            let allowed = |name: &str| {
+                protocol_without_ports(name).is_some_and(|number| {
+                    rules.always_allows(0, Protocol::Other(number), direction)
+                })
+            };
+            tunnel |= !["esp", "gre", "ipip"].into_iter().any(allowed);
+            ping4 |= mode == OtherProtocols::Deny && !allowed("icmp");
+            ping6 |= mode == OtherProtocols::Deny && !allowed("icmpv6");
+        }
+        if tunnel {
+            self.warn(
+                GuardCode::OtherProtocolsTunnel,
+                "If you manage this host through an IPsec, GRE or IPIP tunnel that ends on it, first add an allow rule \
+                 for the tunnel protocol (esp, gre or ipip): the default deny drops it.",
+            );
+        }
+        let (family, add) = match (ping4, ping6) {
+            (false, false) => return,
+            (true, true) => ("", "icmp (icmpv6 for IPv6)"),
+            (true, false) => (" over IPv4", "icmp"),
+            (false, true) => (" over IPv6", "icmpv6"),
+        };
+        self.warn(
+            GuardCode::OtherProtocolsPing,
+            format!(
+                "\"deny\" stops ping{family}, so monitoring that pings this host{family} fails. Add an allow rule for \
+                 {add}, or choose essential."
+            ),
+        );
     }
 
     fn egress_wildcard_warning(&mut self) {
