@@ -200,19 +200,11 @@ func TestVMScenarioControlPlaneForContainers(t *testing.T) {
 			c.join("wbp"+strings.TrimPrefix(c.hostIf, "wbh"), n.hostAddr)
 			return c
 		}, "timeout"},
-		{"macvlan", func(t *testing.T, n *labNet) *labNet {
-			c := newLabPair(t, "wm", 21)
-			attrs := netlink.NewLinkAttrs()
-			attrs.Name, attrs.ParentIndex = "wmv"+strings.TrimPrefix(c.hostIf, "wmh"), labLink(t, n.hostIf).Attrs().Index
-			vlan := &netlink.Macvlan{LinkAttrs: attrs, Mode: netlink.MACVLAN_MODE_BRIDGE}
-			if err := netlink.LinkAdd(vlan); err != nil {
-				t.Skipf("no macvlan on this kernel: %v", err)
-			}
-			if err := netlink.LinkSetNsPid(vlan, c.cmd.Process.Pid); err != nil {
-				t.Fatal(err)
-			}
-			c.join(attrs.Name, n.hostAddr)
-			return c
+		{"macvlan", labMacvlan, "timeout"},
+		{"macvlan, unprivileged", func(t *testing.T, n *labNet) *labNet {
+			labPeerUsers = 100000
+			t.Cleanup(func() { labPeerUsers = 0 })
+			return labMacvlan(t, n)
 		}, "timeout"},
 	} {
 		t.Run(tc.network, func(t *testing.T) {
@@ -233,6 +225,23 @@ func TestVMScenarioControlPlaneForContainers(t *testing.T) {
 			dial("agents only", map[int]string{root: "ok", other: tc.other})
 		})
 	}
+}
+
+// labMacvlan is a container with a macvlan of the protected interface.
+func labMacvlan(t *testing.T, n *labNet) *labNet {
+	t.Helper()
+	c := newLabPair(t, "wm", 21)
+	attrs := netlink.NewLinkAttrs()
+	attrs.Name, attrs.ParentIndex = "wmv"+strings.TrimPrefix(c.hostIf, "wmh"), labLink(t, n.hostIf).Attrs().Index
+	vlan := &netlink.Macvlan{LinkAttrs: attrs, Mode: netlink.MACVLAN_MODE_BRIDGE}
+	if err := netlink.LinkAdd(vlan); err != nil {
+		t.Skipf("no macvlan on this kernel: %v", err)
+	}
+	if err := netlink.LinkSetNsPid(vlan, c.cmd.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	c.join(attrs.Name, n.hostAddr)
+	return c
 }
 
 func labLink(t *testing.T, name string) netlink.Link {

@@ -65,6 +65,10 @@ func newLabNet(t *testing.T) *labNet {
 	return newLabPair(t, "wl", 18)
 }
 
+// labPeerUsers starts a peer in a user namespace of its own, whose root is this
+// user of the host; 0 is without one.
+var labPeerUsers int
+
 // newLabPair is newLabNet with the prefix of the interface names and the second
 // byte of the addresses, for a scenario with two pairs.
 func newLabPair(t *testing.T, prefix string, block byte) *labNet {
@@ -95,6 +99,12 @@ func newLabPair(t *testing.T, prefix string, block byte) *labNet {
 		labAddrEnv+"="+n.peerAddr.String()+"/24,"+n.peerAddr2.String()+"/24")
 	// The child's own network namespace, and no child outliving the test.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, Pdeathsig: syscall.SIGKILL}
+	if labPeerUsers != 0 {
+		ids := []syscall.SysProcIDMap{{HostID: labPeerUsers, Size: 65536}}
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
+		cmd.SysProcAttr.UidMappings, cmd.SysProcAttr.GidMappings = ids, ids
+		cmd.SysProcAttr.Credential = &syscall.Credential{NoSetGroups: true}
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

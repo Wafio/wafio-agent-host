@@ -201,7 +201,8 @@ control plane to the agents under egress Deny All. Root and the user of a servic
 starts in the cgroup of `wafio-waf-agent.service` connect, also right after a restart
 of the service, and another user needs a rule. In
 `TestVMScenarioControlPlaneForContainers` a routed container connects as any user, one on
-the bridge of the interface or with a macvlan of it as root only.
+the bridge of the interface or with a macvlan of it as root only. Root counts as such
+inside a user namespace of the container's own too.
 
 ### Running them in QEMU
 
