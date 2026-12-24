@@ -304,12 +304,19 @@ follows it only records an alert, and the log entry says so:
   only its file name is known, so `./payload` run from any directory can match a
   policy that names `/usr/bin/payload`;
 - the text of a symlink;
-- a path or address the kernel could not read from the process.
+- a path or address the kernel could not read from the process;
+- a file the kernel opened for a program that did not ask for it: for the reader of a
+  fanotify event, or for the core dump of a dying process;
+- a file whose path is not known: one opened by a handle after its directory left the
+  memory, or one more than 1,023 bytes or about 60 directories deep. Every policy that
+  names a file for an open records these.
 
 An open is certain however its path was written when the kernel named the file. It does
-not when the open failed or used `O_PATH`, or when that path is longer than 1,023 bytes;
-the event keeps the first 255. The kernel names files only while a policy with full
-coverage can match an open, which then costs up to 1 microsecond more.
+not when the open failed or used `O_PATH`. The event keeps the first 255 bytes of that
+path, which starts at the root of the mount namespace, also in a chroot. The same file has
+another path behind a hard link, a bind mount or a second mount of its file system, and a
+policy that names the first path does not match it there. The kernel names files only while
+a policy with full coverage can match an open, which then costs about 1 microsecond more.
 
 A relative exec path stays as the process wrote it in the event, which also carries
 the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
@@ -595,7 +602,7 @@ for example `setuid(0) requested [setresuid]`:
 | `connect` | a send with `MSG_FASTOPEN`; a TCP connection of a 32-bit program, through io_uring or made for a mount (`mount.cifs`) | always |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
-| `openat` | an open of a 32-bit program, through io_uring or by a file handle | a policy with full coverage can match it; the event has the path of the file only |
+| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; the event has only the path of the file, or none when that is not known |
 | `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
