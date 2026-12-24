@@ -90,9 +90,20 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
 ```
 
 - Local API: `127.0.0.1:18089` (`--listen`). Every route except `/healthz` needs
-  the per-start token written to `/run/wafio/host-agent.token` (`0600`).
-  `host-agent-jail.token` beside it opens only the IP-jail push, for the group
-  of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of `WAFIO_LOCAL_API_TOKEN_GROUP`).
+  the per-start token written to `/run/wafio-host-agent/host-agent.token` (root
+  only). `/run/wafio/host-agent.token` holds a token that opens only the IP-jail
+  push, for the group of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of
+  `WAFIO_LOCAL_API_TOKEN_GROUP`, which the installers set to `wafio` for the WAF
+  agent). A push with that token never ends a jail earlier. With a token file,
+  `--local-api-token-group` or another group set by hand, the full token is not
+  moved: it stays at that file (default `/run/wafio/host-agent.token`), and the
+  jail token is `host-agent-jail.token` beside it.
+- The IP jail is meant for the client addresses the WAF agent sees. It drops what
+  a jailed address sends, replies to connections this host opened included (not
+  the control plane's). Keep the addresses this host depends on, such as DNS
+  servers and databases, in the IP allowlist: an entry without ports passes before
+  the jail. A family-wide entry (`0.0.0.0/0`, `::/0`) does not protect them, and
+  an entry with ports only protects what is sent to those ports.
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`
@@ -856,7 +867,7 @@ here, and no protection goes off without a signal.
 | `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
-| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry); if the jail is still full the local API answers `409 IP_LIST_FULL` and the refusal is counted. A jailed address is never evicted, and the WAF agent still blocks at L7. |
+| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry). A push with the jail token then takes the place of the entries that token pushed longest ago (a 64th of the map at a time, without the one second limit). If there is still no room the local API answers `409 IP_LIST_FULL` and the refusal is counted. An entry made with the full token is never evicted, and the WAF agent still blocks at L7. |
 | `trace_open_pending` (hash) | The open result is unknown. The event leaves without a result and counts in `open_result_unknown`. An open whose path could not be read at entry (its page is not mapped yet) then leaves with an empty path as well, marked `[path unreadable]` in its description. Such an open is INFO, and the control plane stores a file event only from MEDIUM up or when a policy acted on it, so it is normally not stored: the only sign of a full map is a rising `open_result_unknown`. |
 | `trace_events` (ring) | Low-severity events are shed at 6/8 full and the losses are counted. |
 

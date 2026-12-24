@@ -97,11 +97,11 @@ func init() {
 	// Local API token: generated each start, required as Bearer on
 	// every local route except /healthz.
 	rootCmd.Flags().StringVar(&cfg.LocalAPITokenFile, "local-api-token-file", "",
-		"where the per-start local API token is written (default "+agentcore.DefaultLocalAPITokenFile+"; env "+agentcore.EnvLocalAPITokenFile+")")
+		"where the per-start local API token is written (default /run/wafio-host-agent/host-agent.token, or "+agentcore.DefaultLocalAPITokenFile+" with a group set by hand; env "+agentcore.EnvLocalAPITokenFile+")")
 	rootCmd.Flags().StringVar(&cfg.LocalAPITokenGroup, "local-api-token-group", "",
-		"group allowed to read the token file (mode 0640 instead of 0600), e.g. the WAF agent's service group for IP-jail pushes (env "+agentcore.EnvLocalAPITokenGroup+")")
+		"group allowed to read the token file (mode 0640 instead of 0600); wafio from the environment opens only the jail token (env "+agentcore.EnvLocalAPITokenGroup+")")
 	rootCmd.Flags().StringVar(&cfg.LocalAPIJailTokenGroup, "local-api-jail-token-group", "",
-		"group allowed to read host-agent-jail.token (beside the token file), which authorizes the jail push alone (default: --local-api-token-group; env "+agent.EnvLocalAPIJailTokenGroup+")")
+		"group allowed to read the jail-push token, which authorizes the jail push alone, in "+agentcore.DefaultLocalAPITokenFile+" (default: --local-api-token-group; env "+agent.EnvLocalAPIJailTokenGroup+")")
 
 	// Control plane identity and the HTTP fallback transport.
 	rootCmd.Flags().StringVar(&cfg.ServerURL, "server-url", "", "WAFio control plane base URL (e.g. https://wafio.example.com) for the HTTP telemetry fallback; used only when the gRPC stream is not configured or cannot start, and needs --host-key")
@@ -204,12 +204,10 @@ func applyEnvFallbacks() {
 	if cfg.LocalAPITokenFile == "" {
 		cfg.LocalAPITokenFile = os.Getenv(agentcore.EnvLocalAPITokenFile)
 	}
-	if cfg.LocalAPITokenFile == "" {
-		cfg.LocalAPITokenFile = agentcore.DefaultLocalAPITokenFile
-	}
 	if cfg.LocalAPIJailTokenGroup == "" {
 		cfg.LocalAPIJailTokenGroup = os.Getenv(agent.EnvLocalAPIJailTokenGroup)
 	}
+	cfg.LocalAPITokenGroupByFlag = cfg.LocalAPITokenGroup != ""
 	if cfg.LocalAPITokenGroup == "" {
 		cfg.LocalAPITokenGroup = os.Getenv(agentcore.EnvLocalAPITokenGroup)
 	}

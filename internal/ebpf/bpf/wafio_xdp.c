@@ -85,9 +85,9 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } wafio_block6 SEC(".maps");
 
-/* Jail (wafio_common.h): addresses jailed by the WAF agent. A HASH map, so a
- * full jail refuses the next entry (the agent sees E2BIG and counts it) instead
- * of evicting a jailed address. */
+/* Jail (wafio_common.h): addresses jailed by the WAF agent. A HASH map, so the
+ * kernel never evicts a jailed address: a full jail refuses the next entry with
+ * E2BIG, and the agent decides what goes (RULE_JAIL_PUSH entries first). */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, MAX_JAIL_SIZE);

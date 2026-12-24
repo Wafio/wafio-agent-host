@@ -173,6 +173,10 @@ type Manager struct {
 	// jailSweptAt is when a full jail was last swept (Unix ns, claimJailSweep).
 	jailFull    atomic.Uint64
 	jailSweptAt atomic.Int64
+	jailMu      sync.Mutex // one jail write at a time, and jailNoneToEvict
+	// jailNoneToEvict: the last sweep for a push freed nothing. Until one does,
+	// a push into a full jail does not sweep more often than others.
+	jailNoneToEvict bool
 
 	// agentUIDs are the users last seen in the WAF agent's service, and
 	// agentUIDsLost says that they could not be read since. Start and the poller

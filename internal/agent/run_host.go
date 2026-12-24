@@ -77,12 +77,14 @@ type HostConfig struct {
 
 	// Local API token. When the local listener runs
 	// (ListenAddr), RunHost generates a random token at start, writes it to
-	// LocalAPITokenFile (empty = DefaultLocalAPITokenFile; mode 0600, or 0640
-	// with LocalAPITokenGroup) and requires it as a Bearer token on every
-	// local route except /healthz. This holds when eBPF or tracing failed to
-	// start: the failure is logged and the listener still runs.
+	// localAPITokenPath and requires it as a Bearer token on every local route
+	// except /healthz. This holds when eBPF or tracing failed to start: the
+	// failure is logged and the listener still runs. splitTokens says when the
+	// token is root's alone and when LocalAPITokenGroup may read it.
 	LocalAPITokenFile  string
 	LocalAPITokenGroup string
+	// LocalAPITokenGroupByFlag: the group came from the command line.
+	LocalAPITokenGroupByFlag bool
 	// ServerRequireHTTPS refuses the HTTP push to a ServerURL that is neither
 	// https nor a loopback address. Off: it is pushed to, with a warning.
 	ServerRequireHTTPS bool
@@ -156,16 +158,19 @@ func RunHost(ctx context.Context, cfg HostConfig) error {
 
 	// Local API: every route except /healthz needs the per-start token
 	// (firewall writes, trace events, the enforcement log).
+	// The listener comes first: an agent that cannot listen, such as a second one
+	// started by hand, leaves the running agent's token files alone.
+	listeners, err := buildListeners(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeListeners(listeners) // before the managers stop
 	localToken, err := localAPITokenFor(cfg)
 	if err != nil {
 		return err
 	}
 	errCh := make(chan error, 1)
-	closeListeners, err := startLocalAPI(ctx, cfg, localToken, localJailTokenFor(cfg), ebpfMgr, traceMgr, errCh)
-	if err != nil {
-		return err
-	}
-	defer closeListeners()
+	startLocalAPI(ctx, cfg, listeners, localToken, localJailTokenFor(cfg), ebpfMgr, traceMgr, errCh)
 
 	select {
 	case <-ctx.Done():
@@ -379,13 +384,13 @@ func pushMayStart(serverURL string, requireHTTPS bool) bool {
 	return true
 }
 
-// startLocalAPI serves the local HTTP API (--listen) behind the token until
-// ctx ends. A serve error other than a closed listener goes to errCh. The
-// returned function closes the listeners; it is a no-op when the API is off.
-func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) (func(), error) {
+// startLocalAPI serves the local HTTP API on the listeners (buildListeners)
+// behind the token until ctx ends. A serve error other than a closed listener
+// goes to errCh. The caller closes the listeners.
+func startLocalAPI(ctx context.Context, cfg HostConfig, listeners []httpListener, token, jailToken string, ebpfMgr *wafebpf.Manager, traceMgr *wafebpf.TraceManager, errCh chan<- error) {
 	if !servesLocalAPI(cfg) {
 		log.Printf("local API: off (--listen is empty); the control plane is the only control path")
-		return func() {}, nil
+		return
 	}
 	var ebpfHTTP *wafebpf.FastHTTPHandler
 	if ebpfMgr != nil {
@@ -400,7 +405,7 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 
 	server := &fasthttp.Server{
 		Name:                         "wafio-agent",
-		Handler:                      withLocalAPIAuth(token, jailToken, agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
+		Handler:                      withLocalAPIAuth(token, jailToken, localAPITokenPath(cfg), agentHandler(ebpfHTTP, traceHTTP, sseHTTP)),
 		HeaderReceived:               localAPIBodyLimit(token),
 		MaxRequestBodySize:           localAPIMaxOtherBody,
 		DisablePreParseMultipartForm: true,
@@ -410,10 +415,6 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 		ReadTimeout:                  30 * time.Second,
 		WriteTimeout:                 0, // disabled for SSE streaming
 		IdleTimeout:                  120 * time.Second,
-	}
-	listeners, err := buildListeners(cfg)
-	if err != nil {
-		return nil, err
 	}
 	for _, entry := range listeners {
 		ln := &connLimit{Listener: entry.ln, max: localAPIMaxConnections}
@@ -429,11 +430,12 @@ func startLocalAPI(ctx context.Context, cfg HostConfig, token, jailToken string,
 		<-ctx.Done()
 		_ = server.Shutdown()
 	}()
-	return func() {
-		for _, entry := range listeners {
-			_ = entry.ln.Close() // shutdown path; nothing left to report
-		}
-	}, nil
+}
+
+func closeListeners(listeners []httpListener) {
+	for _, entry := range listeners {
+		_ = entry.ln.Close() // shutdown path; nothing left to report
+	}
 }
 
 // hostGeoIPPath is the MaxMind database path of the host agent: the flag, else
