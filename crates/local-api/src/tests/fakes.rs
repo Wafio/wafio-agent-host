@@ -308,7 +308,7 @@ impl Tracer for FakeTrace {
         TraceStatus {
             termination_mode: "unsupported",
             forward_filter_digest: "of-the-control-plane".to_owned(),
-            expected_probes: 47,
+            expected_probes: 101,
             queue_depth: 3,
             policies_total: 1,
             loss_window_sec: 3600,

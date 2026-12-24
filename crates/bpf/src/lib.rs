@@ -11,6 +11,7 @@ mod demand;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+mod fdinfo;
 mod firewall_maps;
 mod firewall_program;
 mod inode;
@@ -21,15 +22,17 @@ mod netlink;
 mod probes;
 mod reader;
 mod sizing;
+mod sys;
 mod trace_maps;
 mod trace_program;
 
 pub use demand::{DemandProbes, ProbeNeeds};
+pub(crate) use error::errno_of;
 pub use error::{AttachError, DetachError, LoadError, MapError, ReadError, SizingError};
 pub use firewall_maps::FirewallMaps;
 pub use firewall_program::{
-    FirewallAttachReport, FirewallProgram, ObjectFeatures, TcAttachment, TcHooks, UnfilteredFamily,
-    XdpMode,
+    FirewallAttachReport, FirewallHook, FirewallProgram, HookRepair, ObjectFeatures, TcAttachment,
+    TcHooks, UnfilteredFamily, XdpMode,
 };
 pub use inode::inode_generation;
 pub use lsm_maps::LsmMaps;

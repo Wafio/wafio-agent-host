@@ -2,16 +2,20 @@
 //! other software put on the hooks. It changes the programs and qdiscs of the machine, so it runs in a throwaway VM:
 //! `scripts/kernel-lab/run.sh`.
 
+mod links;
 mod tc;
 
 use std::{
     collections::BTreeSet,
     env,
     fmt::Debug,
-    fs,
+    fs::{self, Permissions},
     net::{IpAddr, Ipv4Addr, UdpSocket},
-    os::fd::AsFd,
-    path::PathBuf,
+    os::{
+        fd::AsFd,
+        unix::fs::{PermissionsExt, chown, symlink},
+    },
+    path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver},
     thread,
@@ -21,11 +25,11 @@ use std::{
 use aya::programs::{SchedClassifier, links::LinkType, loaded_links, loaded_programs};
 use rustix::process::{Resource, Rlimit, setrlimit};
 use wafio_host_bpf::{
-    FirewallAttachReport, FirewallProgram, HostMemory, KprobeTwins, MapScale, MapSizes,
+    FirewallAttachReport, FirewallHook, FirewallProgram, HostMemory, KprobeTwins, MapScale, MapSizes,
     MemorySource, PerfReader, RingReader, Stop, TcAttachment, TcHooks, TraceProgram, XdpMode,
     abi::{
-        BlockVal, GlobalConfig, PerfEventData, Prefix4Key, REASON_BLOCKLIST, TraceConfig,
-        WafioEvent,
+        BlockVal, ConnKey, ConnVal, GlobalConfig, PerfEventData, Prefix4Key, REASON_BLOCKLIST,
+        TraceConfig, WafioEvent,
     },
 };
 
@@ -38,6 +42,8 @@ const BOTH_HOOKS: TcHooks = TcHooks {
 };
 /// `TRACE_EVENT_EXECVE` of `wafio_trace.h`.
 const EXECVE: u32 = 1;
+const XDP_DROP: u32 = 1;
+const XDP_PASS: u32 = 2;
 
 struct Lab {
     objects: PathBuf,
@@ -137,6 +143,17 @@ fn xdp_links() -> Vec<u32> {
         .collect()
 }
 
+/// An Ethernet frame with a UDP datagram from port 4000 to port 9, without checksums.
+fn datagram(source: Ipv4Addr, destination: Ipv4Addr) -> Vec<u8> {
+    let mut packet = vec![0; 12];
+    packet.extend([0x08, 0x00]);
+    packet.extend([0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0]);
+    packet.extend(source.octets());
+    packet.extend(destination.octets());
+    packet.extend([0x0f, 0xa0, 0, 9, 0, 8, 0, 0]);
+    packet
+}
+
 /// Sends one datagram from the blocked address until the firewall reports the drop.
 fn read_a_drop(reader: PerfReader) {
     let (records, received) = mpsc::channel();
@@ -193,13 +210,28 @@ fn firewall_reports_a_drop_and_leaves_nothing(lab: &Lab, lo: &mut tc::Lo) {
     };
     let block4 = maps.block4.as_mut().unwrap();
     block4.insert(&blocked, &BlockVal::default()).unwrap();
+    let verdict = |hook, source| {
+        let packet = datagram(source, Ipv4Addr::LOCALHOST);
+        firewall.test_run(hook, &packet).unwrap()
+    };
+    assert_eq!(verdict(FirewallHook::Xdp, BLOCKED), XDP_DROP);
+    let other = Ipv4Addr::new(127, 0, 0, 3);
+    assert_eq!(verdict(FirewallHook::Xdp, other), XDP_PASS);
+    for hook in [FirewallHook::TcIngress, FirewallHook::TcEgress] {
+        println!("LAB-INFO {hook} verdict {}", verdict(hook, other));
+    }
     read_a_drop(firewall.take_events().unwrap());
     drop(maps);
 
     firewall.detach().unwrap();
     assert_eq!(lo.qdisc(), None, "the clsact the agent added");
-    assert!(!lab.pins.exists(), "the pin directory");
+    assert_eq!(left_under(&lab.pins), 0, "the pins");
     nothing_left(&BTreeSet::new());
+}
+
+/// The directory stays at stop, empty of the pins of a load.
+fn left_under(dir: &Path) -> usize {
+    fs::read_dir(dir).unwrap().count()
 }
 
 fn filters_of_other_software_survive(lab: &Lab, lo: &mut tc::Lo, other: &SchedClassifier) {
@@ -262,6 +294,103 @@ fn a_removed_filter_is_seen(lab: &Lab, lo: &mut tc::Lo) {
     }
     firewall.detach().unwrap();
     assert_eq!(lo.qdisc(), None);
+    nothing_left(&BTreeSet::new());
+}
+
+fn a_detached_hook_is_seen_and_put_back(lab: &Lab, lo: &mut tc::Lo) {
+    let (xdp, tc) = (lab.object("wafio_xdp.o"), lab.object("wafio_tc.o"));
+    FirewallProgram::preflight(&xdp, &tc, "lo", &lab.pins).unwrap();
+    let missing = FirewallProgram::preflight(&xdp, &tc, "none0", &lab.pins).unwrap_err();
+    assert_eq!(missing.to_string(), "interface \"none0\": Link not found");
+
+    let mut firewall = lab.firewall();
+    lab.attach(&mut firewall);
+    assert_eq!(firewall.lost_hooks().unwrap(), []);
+    let held = FirewallProgram::preflight(&xdp, &tc, "lo", &lab.pins).unwrap_err();
+    assert!(held.to_string().starts_with("XDP on lo is held by program "), "{held}");
+
+    assert_eq!(links::detach(LinkType::Xdp), 1);
+    if lab.tcx() {
+        assert_eq!(links::detach(LinkType::Tcx), 2);
+    } else {
+        lo.remove_qdisc("clsact");
+    }
+    let all = [
+        FirewallHook::Xdp,
+        FirewallHook::TcIngress,
+        FirewallHook::TcEgress,
+    ];
+    assert_eq!(firewall.lost_hooks().unwrap(), all);
+    assert_eq!(firewall.tc_hooks().unwrap(), TcHooks::default());
+
+    let repaired = firewall.repair(&[FirewallHook::TcEgress]).unwrap();
+    assert!(repaired.failures.is_empty(), "{:?}", repaired.failures);
+    assert_eq!(repaired.restored, all[..2]);
+    assert_eq!(firewall.lost_hooks().unwrap(), all[2..]);
+    let repaired = firewall.repair(&[]).unwrap();
+    assert!(repaired.failures.is_empty(), "{:?}", repaired.failures);
+    assert_eq!(repaired.restored, all[2..]);
+    assert_eq!(firewall.tc_hooks().unwrap(), BOTH_HOOKS);
+    assert_eq!(firewall.rearm_xdp(), []);
+
+    firewall.detach().unwrap();
+    assert_eq!(lo.qdisc(), None);
+    nothing_left(&BTreeSet::new());
+}
+
+/// The next run reads what this one leaves pinned, and only when nobody else could have written it.
+fn the_connections_stay_for_the_next_run(lab: &Lab) {
+    let pin = lab.pins.join("wafio_conntrack");
+    let mut first = lab.firewall();
+    let mut maps = first.take_maps().unwrap();
+    let key = ConnKey {
+        proto: 6,
+        ..ConnKey::default()
+    };
+    maps.conntrack.insert(&key, &ConnVal::default()).unwrap();
+    first.pin_connections().unwrap();
+    first.pin_connections().unwrap();
+    first.detach().unwrap();
+    drop(maps);
+
+    // A load leaves the pin of the last run alone.
+    let second = lab.firewall();
+    assert_eq!(left_under(&lab.pins), 1);
+    let mut earlier = second.take_earlier_connections().unwrap().unwrap();
+    assert!(earlier.get(&key).unwrap().is_some());
+    let written = earlier.insert(&key, &ConnVal::default());
+    assert!(written.is_err(), "opened read only");
+    assert!(earlier.remove(&key).is_err(), "opened read only");
+
+    let refused = |why: &str| {
+        let error = second.take_earlier_connections().err().unwrap();
+        assert!(error.to_string().ends_with(why), "{error}");
+    };
+    let not_private = "is not private to the agent";
+    chown(&pin, Some(65534), None).unwrap();
+    refused(not_private);
+    chown(&pin, Some(0), None).unwrap();
+    let mode = |mode| fs::set_permissions(&lab.pins, Permissions::from_mode(mode)).unwrap();
+    mode(0o770);
+    refused(not_private);
+    mode(0o700);
+    let moved = lab.pins.join("moved");
+    fs::rename(&pin, &moved).unwrap();
+    symlink(&moved, &pin).unwrap();
+    refused(not_private);
+    fs::remove_file(&pin).unwrap();
+    assert!(second.take_earlier_connections().unwrap().is_none());
+
+    let mut object = aya::Ebpf::load_file(lab.object("wafio_xdp.o")).unwrap();
+    let other = object.map_mut("wafio_rate_state").unwrap();
+    other.pin(&pin).unwrap();
+    refused("holds other entries");
+
+    fs::remove_file(&pin).unwrap();
+    fs::remove_file(&moved).unwrap();
+    drop(object);
+    drop(earlier);
+    second.detach().unwrap();
     nothing_left(&BTreeSet::new());
 }
 
@@ -356,7 +485,7 @@ fn trace_and_lsm_report_an_exec_and_leave_nothing(lab: &Lab) {
     );
     assert!(report.open_results && report.protection_inherited);
     let lsm = trace.load_lsm(&lab.object("wafio_lsm.o")).unwrap();
-    assert!(!lab.pins.exists(), "the pin directory after the pins");
+    assert_eq!(left_under(&lab.pins), 0, "the pins after the LSM load");
     println!(
         "LAB-INFO LSM hooks {:?}, dropped {:?}",
         lsm.hooks,
@@ -392,6 +521,8 @@ fn the_four_objects_attach_report_events_and_detach() {
 
     firewall_reports_a_drop_and_leaves_nothing(&lab, &mut lo);
     a_removed_filter_is_seen(&lab, &mut lo);
+    a_detached_hook_is_seen_and_put_back(&lab, &mut lo);
+    the_connections_stay_for_the_next_run(&lab);
     beside_other_software(&lab, &mut lo);
     trace_and_lsm_report_an_exec_and_leave_nothing(&lab);
     println!("LAB-INFO all scenarios passed");

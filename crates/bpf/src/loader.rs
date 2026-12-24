@@ -23,15 +23,10 @@ use aya::{
     programs::{Program, ProgramError},
 };
 
-pub(crate) use firewall::{FirewallObjects, load_firewall};
+pub(crate) use firewall::{FirewallObjects, load_firewall, rearm};
 pub(crate) use trace::{SharedMaps, TraceObject, load_lsm, load_trace};
 
-use crate::{DroppedProgram, LoadError, SizedMap, probes};
-
-/// Every name a load pins under the pin directory.
-pub(crate) fn pin_names() -> impl Iterator<Item = &'static str> {
-    firewall::SHARED.into_iter().chain(trace::SHARED)
-}
+use crate::{DroppedProgram, LoadError, SizedMap, errno_of, probes};
 
 /// Maps of a loaded object that the next one uses instead of creating its own.
 struct Shared<'a> {
@@ -120,6 +115,7 @@ fn declares(path: &Path, map: &str) -> Result<bool, LoadError> {
     let object = aya_obj::Object::parse(&read(path)?).map_err(|error| LoadError::Parse {
         path: path.to_owned(),
         reason: chain(&error),
+        errno: errno_of(&error),
     })?;
     Ok(object.maps.contains_key(map))
 }
@@ -150,10 +146,18 @@ fn open(
         loader.map_pin_path(pin.name, pin.path.as_path());
     }
     loader.load(&data).map_err(|error| {
-        let (path, reason) = (path.to_owned(), chain(&error));
+        let (path, reason, errno) = (path.to_owned(), chain(&error), errno_of(&error));
         match error {
-            EbpfError::MapError(_) => LoadError::Maps { path, reason },
-            _ => LoadError::Parse { path, reason },
+            EbpfError::MapError(_) => LoadError::Maps {
+                path,
+                reason,
+                errno,
+            },
+            _ => LoadError::Parse {
+                path,
+                reason,
+                errno,
+            },
         }
     })
 }
@@ -198,11 +202,14 @@ fn load_programs(
         let function = probes::lsm_hook(&name).or_else(|| probes::kernel_function(&name));
         match load_program(program, function.zip(btf)) {
             Ok(()) => {}
-            Err(reason) if need == Need::Optional => dropped.push(DroppedProgram { name, reason }),
-            Err(reason) => {
+            Err((reason, _)) if need == Need::Optional => {
+                dropped.push(DroppedProgram { name, reason });
+            }
+            Err((reason, errno)) => {
                 return Err(LoadError::Program {
                     program: name,
                     reason,
+                    errno,
                 });
             }
         }
@@ -210,8 +217,14 @@ fn load_programs(
     Ok(dropped)
 }
 
-fn load_program(program: &mut Program, function: Option<(&str, &Btf)>) -> Result<(), String> {
-    let function = || function.ok_or("no known kernel function for the program, or no kernel BTF");
+/// The reason of a refusal and the errno of the kernel.
+type Refusal = (String, Option<i32>);
+
+fn load_program(program: &mut Program, function: Option<(&str, &Btf)>) -> Result<(), Refusal> {
+    let function = || {
+        let missing = "no known kernel function for the program, or no kernel BTF";
+        function.ok_or_else(|| (missing.to_owned(), None))
+    };
     let loaded = match program {
         Program::Xdp(program) => program.load(),
         Program::SchedClassifier(program) => program.load(),
@@ -230,14 +243,23 @@ fn load_program(program: &mut Program, function: Option<(&str, &Btf)>) -> Result
             let (name, btf) = function()?;
             program.load(name, btf)
         }
-        _ => return Err("a program of a type the agent does not load".to_owned()),
+        _ => {
+            return Err((
+                "a program of a type the agent does not load".to_owned(),
+                None,
+            ));
+        }
     };
-    loaded.map_err(|error| match error {
-        ProgramError::LoadError {
-            io_error,
-            verifier_log,
-        } => format!("{io_error}: {}", tail(&verifier_log.to_string())),
-        other => chain(&other),
+    loaded.map_err(|error| {
+        let errno = errno_of(&error);
+        let reason = match error {
+            ProgramError::LoadError {
+                io_error,
+                verifier_log,
+            } => format!("{io_error}: {}", tail(&verifier_log.to_string())),
+            other => chain(&other),
+        };
+        (reason, errno)
     })
 }
 

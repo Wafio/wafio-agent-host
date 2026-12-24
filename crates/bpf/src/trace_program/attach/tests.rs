@@ -51,15 +51,13 @@ fn a_rejected_program_and_a_missing_event_program_fail() {
 fn only_a_tracepoint_that_may_be_absent_and_is_counts_as_absent() {
     let mut run = Run::default();
 
-    run.failed(probe("sys_enter_open"), &not_found(io::ErrorKind::NotFound));
+    let failure = |kind| Failure::of(&not_found(kind));
+    run.failed(probe("sys_enter_open"), &failure(io::ErrorKind::NotFound));
     run.failed(
         probe("sys_enter_open"),
-        &not_found(io::ErrorKind::PermissionDenied),
+        &failure(io::ErrorKind::PermissionDenied),
     );
-    run.failed(
-        probe("sys_enter_execve"),
-        &not_found(io::ErrorKind::NotFound),
-    );
+    run.failed(probe("sys_enter_execve"), &failure(io::ErrorKind::NotFound));
 
     assert_eq!(run.absent, 1);
     let missing: Vec<&String> = run.missing.keys().collect();
@@ -87,4 +85,22 @@ fn the_report_counts_the_probes_this_kernel_is_expected_to_have() {
     assert_eq!(report.expected, TRACE_PROBES.len() - 2);
     assert!(report.open_results);
     assert!(report.protection_inherited);
+}
+
+#[test]
+fn a_probe_with_two_hooks_of_one_name_is_known_by_its_label() {
+    let late = TRACE_PROBES
+        .iter()
+        .find(|probe| probe.label() == "sched_process_exec_late")
+        .unwrap();
+    let mut run = Run::default();
+
+    run.missing_program(late, None);
+    run.attached(probe("sched_process_exec"), Box::new(()));
+
+    assert_eq!(
+        run.missing.keys().collect::<Vec<_>>(),
+        ["sched_process_exec_late"]
+    );
+    assert_eq!(run.attached, ["sched_process_exec"]);
 }

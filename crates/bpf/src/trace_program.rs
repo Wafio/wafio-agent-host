@@ -4,7 +4,6 @@ mod attach;
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -12,6 +11,7 @@ use aya::Ebpf;
 
 use crate::{
     AttachError, DetachError, LoadError, LsmMaps, MapError, MapSizes, RingReader, TraceMaps,
+    fdinfo,
     loader::{self, SharedMaps, TraceObject},
     probes::KprobeSymbols,
 };
@@ -159,31 +159,37 @@ impl TraceProgram {
             return Err(AttachError::Program {
                 program: "tracepoints".to_owned(),
                 reason: "no tracepoints could be attached".to_owned(),
+                errno: None,
             });
         }
         Ok((links, report))
     }
 
-    /// Loads and attaches the BPF-LSM object on the protected set and the config of the trace object. The LSM programs
+    /// Loads and attaches the BPF-LSM object on the protected set and the config of the trace object. The pin
+    /// directory stays. The LSM programs
     /// detach when this `TraceProgram` drops: keep it until the stop.
     pub fn load_lsm(&mut self, path: &Path) -> Result<LsmMaps, LoadError> {
-        let loaded = loader::load_lsm(&self.shared, path, &self.pin_dir);
-        // The pins are gone by now; a directory something else uses refuses the removal.
-        let _ = fs::remove_dir(&self.pin_dir);
-        let (mut object, mut dropped) = loaded?;
+        let (mut object, mut dropped) = loader::load_lsm(&self.shared, path, &self.pin_dir)?;
         let hooks = attach::lsm(&mut object, &mut dropped);
         if hooks.is_empty() {
             return Err(LoadError::Program {
                 program: "wafio_lsm".to_owned(),
                 reason: "no LSM program attached".to_owned(),
+                errno: None,
             });
         }
         let maps = LsmMaps::take(&mut object, hooks, dropped).map_err(|error| LoadError::Maps {
             path: path.to_owned(),
             reason: error.to_string(),
+            errno: None,
         })?;
         self.lsm = Some(object);
         Ok(maps)
+    }
+
+    /// Runs of the trace programs that the kernel left out since they were loaded. The events of those runs are lost.
+    pub fn skipped_runs(&self) -> u64 {
+        fdinfo::skipped_runs()
     }
 
     /// The LSM programs go first: they read maps of the trace object. The probes detach with their [`TraceLinks`].

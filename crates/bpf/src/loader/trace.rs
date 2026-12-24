@@ -9,7 +9,7 @@ use aya::{Btf, Ebpf, maps::MapData};
 
 use super::{Need, Shared, chain, load_programs, open};
 use crate::{
-    DroppedProgram, KprobeTwins, LoadError, LoadReport, MapSizes,
+    DroppedProgram, KprobeTwins, LoadError, LoadReport, MapSizes, errno_of,
     map::map_data,
     probes::{self, KprobeSymbols, TRACE_PROBES, TraceProbe},
 };
@@ -40,6 +40,9 @@ pub(crate) struct TraceObject {
 }
 
 fn trace_need(program: &str, twins: &KprobeSymbols) -> Need {
+    if program == probes::MULTI_ONLY {
+        return Need::Skip;
+    }
     if program.starts_with("trace_ksys_") {
         let chosen = TRACE_PROBES
             .iter()
@@ -47,7 +50,9 @@ fn trace_need(program: &str, twins: &KprobeSymbols) -> Need {
         // A twin nobody attaches stays out of the kernel; a refused one falls back to its tracepoint.
         return if chosen { Need::Optional } else { Need::Skip };
     }
-    let optional = |probe: &TraceProbe| probe.optional && probe.program() == program;
+    let optional = |probe: &TraceProbe| {
+        (probe.optional && probe.program() == program) || probe.instead.contains(&program)
+    };
     // Kernels without BTF have no functions to load a program for.
     if probes::kernel_function(program).is_some() || TRACE_PROBES.iter().any(optional) {
         Need::Optional
@@ -65,6 +70,7 @@ pub(crate) fn load_trace(
     let failed = |reason| LoadError::Maps {
         path: path.to_owned(),
         reason,
+        errno: None,
     };
     if object.map(EVENTS).is_none() {
         return Err(failed(format!("map \"{EVENTS}\" not found in BPF object")));
@@ -111,6 +117,7 @@ pub(crate) fn load_lsm(
     let failed = |reason| LoadError::Maps {
         path: path.to_owned(),
         reason,
+        errno: None,
     };
     if shared.len() != SHARED.len() {
         let reason =
@@ -128,6 +135,7 @@ pub(crate) fn load_lsm(
     let btf = Btf::from_sys_fs().map_err(|error| LoadError::Parse {
         path: PathBuf::from("/sys/kernel/btf/vmlinux"),
         reason: chain(&error),
+        errno: errno_of(&error),
     })?;
     let dropped = load_programs(&mut object, Some(&btf), |program| {
         if probes::lsm_hook(program).is_some() {
@@ -159,6 +167,10 @@ mod tests {
             ("trace_sys_exit_setuid", Need::Optional),
             ("trace_sched_process_fork", Need::Required),
             ("trace_raw_sendmsg", Need::Optional),
+            ("trace_raw_sendmsg_multi", Need::Skip),
+            ("trace_ia32_sys_functions", Need::Optional),
+            ("trace_ipv4_sendmsg", Need::Optional),
+            ("trace_exec_late", Need::Optional),
             ("a_program_of_no_probe", Need::Required),
         ] {
             assert_eq!(trace_need(program, &twins), need, "{program}");

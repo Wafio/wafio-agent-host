@@ -99,7 +99,8 @@ fn attach_both(run: &mut Legacy, interface: &mut Interface) -> Result<(), String
     for (side, program_id) in [(INGRESS, 11), (EGRESS, 12)] {
         let stdin = std::io::stdin();
         interface.program_id = program_id;
-        run.attach(interface, side, stdin.as_fd(), program_id)?;
+        run.attach(interface, side, stdin.as_fd(), program_id)
+            .map_err(|refused| refused.reason)?;
     }
     Ok(())
 }
@@ -262,4 +263,34 @@ fn a_hook_is_held_while_its_filter_is_listed() {
     assert!(run.hooks(&mut interface).is_err());
     // TCX links are not listed here.
     assert_eq!(Legacy::default().hooks(&mut interface).unwrap(), both);
+}
+
+#[test]
+fn a_filter_of_someone_else_on_our_handle_is_named() {
+    let mut interface = Interface::new(Qdisc::Clsact);
+    let theirs = listed(INGRESS.handle, 4, "theirs", 9);
+    interface.filters.push((Hook::Ingress, theirs));
+
+    let error = attach_both(&mut Legacy::default(), &mut interface).unwrap_err();
+
+    assert!(
+        error.starts_with("add wafio_ingress filter: held by filter \"theirs\" (program id 9): "),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_filter_that_is_gone_is_forgotten_and_one_that_cannot_be_listed_is_not() {
+    let mut interface = Interface::new(Qdisc::Clsact);
+    let mut run = Legacy::default();
+    attach_both(&mut run, &mut interface).unwrap();
+    interface.filters.retain(|(at, _)| *at != Hook::Egress);
+
+    interface.fail_listing = true;
+    run.forget_gone(&mut interface);
+    assert!(run.has(INGRESS) && run.has(EGRESS));
+
+    interface.fail_listing = false;
+    run.forget_gone(&mut interface);
+    assert!(run.has(INGRESS) && !run.has(EGRESS));
 }

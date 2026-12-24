@@ -11,21 +11,13 @@ use std::{
 use aya::Pod;
 use rustix::io::Errno;
 
+use crate::sys::{SYS_BPF, syscall};
+
 /// The most entries one call asks for, and the most bytes their buffers take.
 const CHUNK: usize = 4096;
 const BUFFER_BYTES: usize = 1 << 20;
 
 const LOOKUP_BATCH: c_long = 24;
-#[cfg(target_arch = "x86_64")]
-const SYS_BPF: c_long = 321;
-#[cfg(target_arch = "aarch64")]
-const SYS_BPF: c_long = 280;
-
-// From the C library std already links; the workspace takes no libc crate.
-#[allow(unsafe_code)]
-unsafe extern "C" {
-    fn syscall(number: c_long, ...) -> c_long;
-}
 
 /// The `batch` member of `union bpf_attr`.
 #[repr(C)]
