@@ -59,7 +59,7 @@ impl TraceRuntime {
         settings: TraceSettings,
     ) -> Result<(Self, Readers), StartError> {
         let config = start_config(&mut maps, settings.agent_pid);
-        let open_results = open_results::arm(&mut maps, settings.attach.open_results);
+        let open_results = open_results::arm(&mut maps, &settings.attach);
         check_protection(&protect, settings.attach.protection_inherited);
         let parts = Parts {
             maps,
