@@ -3511,10 +3511,11 @@ int trace_ipv6_fastopen(struct pt_regs *ctx)
     return trace_tcp_connect(ctx, 10);
 }
 
-/* security_socket_connect(socket, address, length): the connect() for which the kernel
- * took another address than trace_sys_enter_connect read, because the program changed it
- * in between or its page was not in memory. A cgroup program, which may send every
- * connection of a host elsewhere, changes the address after this. */
+/* security_socket_connect(socket, address, length): the address that the kernel took, when
+ * no other probe has it. The program can change the one that trace_sys_enter_connect read,
+ * its page may not have been in memory, and a connect of UDP from a 32-bit program or
+ * through io_uring passes no other probe. A cgroup program, which may send every connection
+ * of a host elsewhere, changes the address after this. */
 SEC("kprobe/security_socket_connect")
 int trace_socket_connect(struct pt_regs *ctx)
 {
@@ -3525,17 +3526,24 @@ int trace_socket_connect(struct pt_regs *ctx)
     if (to.sin6_family == 2 ? len < sizeof(struct trace_sockaddr_in)
                             : to.sin6_family != 10 || len < TRACE_SOCKADDR_IN6_MIN)
         return 0;
-    struct trace_called *c = trace_call_noted(TRACE_NR_CONNECT);
-    if (!c || !trace_running_call(&call) || call.nr != TRACE_NR_CONNECT)
+    if (!trace_running_call(&call) || !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
         return 0;
     bpf_probe_read_kernel(&to, TRACE_SOCKADDR_IN6_MIN, (const void *)ctx->si);
-    if (trace_called_to(c, &to))
-        return 0;
+    const struct sock *sk = BPF_CORE_READ((struct socket *)ctx->di, sk);
+    struct trace_called *c = trace_call_noted(TRACE_NR_CONNECT);
+    if (c && call.nr == TRACE_NR_CONNECT) {
+        if (trace_called_to(c, &to))
+            return 0;
+    } else {
+        __u16 protocol = BPF_CORE_READ(sk, sk_protocol);
+        if (protocol == IPPROTO_TCP || protocol == IPPROTO_MPTCP) /* trace_tcp_connect */
+            return 0;
+    }
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
     if (!evt) return 0;
 
-    evt->detail = trace_call_fd(&call, BPF_CORE_READ((struct socket *)ctx->di, sk));
+    evt->detail = trace_call_fd(&call, sk);
     trace_mark_call(evt, TRACE_CALL_CONNECTED);
     trace_set_addr(evt, &to);
     return trace_connect_submit(evt);
