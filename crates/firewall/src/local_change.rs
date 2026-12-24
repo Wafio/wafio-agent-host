@@ -138,7 +138,7 @@ fn checks_lockout(change: &ListChange) -> bool {
 }
 
 /// The state the host runs now, as the lockout check reads it. Objects without the list tries have no lists.
-fn current(dataplane: &mut Dataplane, now: Now) -> Result<DesiredState, MapError> {
+pub(crate) fn current(dataplane: &mut Dataplane, now: Now) -> Result<DesiredState, MapError> {
     let maps = &mut dataplane.maps;
     let unless_missing = |result: Result<Vec<_>, ListError>| match result {
         Err(ListError::MapsMissing) => Ok(Vec::new()),

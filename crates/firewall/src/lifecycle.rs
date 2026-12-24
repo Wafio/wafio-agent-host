@@ -145,6 +145,8 @@ impl Firewall {
         let attached = Attached {
             interface_index: report.interface_index,
             started_at: Now::read().wall,
+            xdp_mode: report.xdp_mode,
+            xdp_lost: false,
             unfiltered: report.xdp_unfiltered,
         };
         *lock(&self.inner.program) = Some(program);
@@ -161,7 +163,7 @@ impl Firewall {
             "eBPF started: iface={} (idx {}) xdp={} pin={}",
             settings.interface,
             report.interface_index,
-            xdp_mode_name(settings.xdp_mode),
+            xdp_mode_name(report.xdp_mode),
             settings.pin_dir.display()
         );
         Ok(())

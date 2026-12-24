@@ -80,6 +80,8 @@ pub(crate) fn attach(firewall: &Firewall, index: u32) {
     let attached = Attached {
         interface_index: index,
         started_at: Timestamp::ZERO,
+        xdp_mode: XdpMode::Driver,
+        xdp_lost: false,
         unfiltered: Vec::new(),
     };
     lock(&firewall.inner.up).as_mut().unwrap().attached = Some(attached);

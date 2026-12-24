@@ -34,6 +34,7 @@ mod prepare;
 mod prune;
 mod ranges;
 mod reads;
+mod recovery;
 mod settings;
 mod snapshot;
 mod ssh_ports;
