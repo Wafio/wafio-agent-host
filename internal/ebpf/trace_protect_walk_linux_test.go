@@ -351,6 +351,51 @@ func TestReplacedImageCountsOnceItsNamesAreGone(t *testing.T) {
 	protected("once the last name is gone", 1)
 }
 
+// The end of an unpack can remove <path>.dpkg-tmp between the two reads of a
+// check: the image was read with that name, which is gone when it is looked up.
+func TestReplacedImageWhoseDpkgNameGoesBetweenTwoReads(t *testing.T) {
+	asTrustedOwner(t)
+	configured := writeFile(t, filepath.Join(imageTestDir(t), "app"), sleepBinary(t), 0o755)
+	child := startChild(t, configured)
+	proc := selfProc(t)
+	dir := filepath.Join(proc, strconv.Itoa(child.Process.Pid))
+	if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(child.Process.Pid)), dir); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{configured}, ReplaceDefaults: true})
+	step := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := configured + ".dpkg-tmp"
+	step(os.Link(configured, old))
+	step(os.Remove(configured))
+	writeFile(t, configured, "new version", 0o755)
+	s.refreshExeLeads(proc)
+	link, err := os.Readlink(filepath.Join(dir, "exe"))
+	step(err)
+	for _, tc := range []struct {
+		name string
+		then func() error
+		want tri
+	}{
+		{"another name is left", func() error { return errors.Join(os.Link(old, configured+".bak"), os.Remove(old)) }, triNo},
+		{"no name is left", func() error { return os.Remove(old) }, triYes},
+	} {
+		during, err := os.Stat(filepath.Join(dir, "exe"))
+		step(err)
+		step(tc.then())
+		if ok, _ := runningIsHostExe(proc, dir, during, link, s.walkOf(configured)); ok != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, ok, tc.want)
+		}
+		if tc.want == triNo {
+			step(os.Rename(configured+".bak", old))
+		}
+	}
+}
+
 // A process that execs itself over and over with a loader variable set is never
 // read as protected, whatever part of an exec a read meets. Without the variable
 // the same loop is, between two execs.

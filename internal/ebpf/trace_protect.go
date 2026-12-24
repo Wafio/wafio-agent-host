@@ -819,12 +819,12 @@ var hostExeCheck = func(procRoot, dir, link string, walk *exeWalk) (tri, string,
 			return triNo, "", running
 		}
 	}
-	ok, path := runningIsHostExe(procRoot, running, link, walk)
+	ok, path := runningIsHostExe(procRoot, dir, running, link, walk)
 	return ok, path, running
 }
 
 // runningIsHostExe is hostExeCheck for the running image, once it is read.
-func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *exeWalk) (tri, string) {
+func runningIsHostExe(procRoot, dir string, running os.FileInfo, link string, walk *exeWalk) (tri, string) {
 	exe, deleted := protectedExeCandidate(link)
 	// A name may itself end in " (deleted)": the image is then the file at the
 	// full link text, not a replaced one.
@@ -839,7 +839,11 @@ func runningIsHostExe(procRoot string, running os.FileInfo, link string, walk *e
 	if deleted && !unlinked(running) {
 		backup, err := os.Stat(filepath.Join(procRoot, "1", "root", exe+".dpkg-tmp"))
 		if err != nil || !os.SameFile(running, backup) {
-			return triNo, ""
+			// dpkg removes that name at the end of the unpack, which can fall
+			// between the two reads: the image has no name left then.
+			if running, err = os.Stat(filepath.Join(dir, "exe")); err != nil || !unlinked(running) {
+				return triNo, ""
+			}
 		}
 	}
 	if walk != nil {
