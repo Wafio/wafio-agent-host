@@ -12,20 +12,19 @@ import (
 )
 
 // chainSet is the kill chains the agent ran from a kernel time on; a nil
-// engine is none.
+// engine is none. The engine of a replaced set starts without chain state:
+// only events read late build one.
 type chainSet struct {
 	engine *tracefilter.CorrelationEngine
 	from   uint64
 }
 
-// chainSetsKept bounds the sets kept. An event older than all of them, or than
-// the first, is no step of a chain.
-const chainSetsKept = 16
-
 // SetCorrelationRules replaces the kill chains the agent runs on its events
 // (none: nil or empty). The same rules again change nothing; other rules
 // start the chain state over and take every arm away. The chains of before are
-// kept for the events of their time (correlate).
+// kept for the events of their time (correlate), as long as the Kill versions
+// of the policies (retimeLocked). An event older than the chains kept is no
+// step of one.
 func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule) {
 	digest, _ := json.Marshal(rules)
 	tm.correlationMu.Lock()
@@ -40,11 +39,17 @@ func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule
 	}
 	var sets []chainSet
 	if before := tm.correlation.Load(); before != nil {
-		sets = slices.Clip(*before)
+		sets = slices.Clone(*before)
+		// The replaced set keeps its rules, not the state of their processes.
+		if last := &sets[len(sets)-1]; last.engine != nil {
+			last.engine = tracefilter.NewCorrelationEngine(last.engine.Rules()...)
+		}
 	}
-	now, _ := monotonicNow()
+	now := tm.policyEngine.now()
 	sets = append(sets, chainSet{engine: engine, from: now})
-	sets = sets[max(0, len(sets)-chainSetsKept):]
+	for len(sets) > 1 && (len(sets)-1 > pastVersionsKept || sets[1].from+pastVersionsAge < now) {
+		sets = sets[1:]
+	}
 	tm.correlation.Store(&sets)
 	tm.correlationRules.Store(int32(len(rules)))
 	tm.correlationKills.Store(len(rules) > 0)
@@ -100,10 +105,17 @@ func (tm *TraceManager) correlate(evt *TraceEvent, at uint64) {
 			return
 		}
 		killed = slices.ContainsFunc(steps, func(s tracefilter.CorrelationStep) bool { return s.Completed && s.Rule.Kills() })
+		// A chain that ran on through later changes has this step there too.
+		for _, later := range sets[i+1 : len(sets)-1] {
+			if later.engine != nil {
+				later.engine.Steps(ev)
+			}
+		}
 	}
 	applyCorrelation(evt, ev, engine, correlationEffects{
 		kill: func(evt *TraceEvent, label string, stepDenied bool) {
 			if !killed {
+				tm.policyEngine.RecordSparedChain(label, *evt)
 				return
 			}
 			evt.Action, evt.ActionName, evt.PolicyID = ActionKill, actionName(ActionKill), 0

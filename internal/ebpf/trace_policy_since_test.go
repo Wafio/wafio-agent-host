@@ -193,3 +193,45 @@ func TestKillVersionsFollowSinglePolicyChanges(t *testing.T) {
 		t.Errorf("a deleted policy: %d in force, %d gone", len(pe.inForce), len(pe.past))
 	}
 }
+
+// Events read late come in bulk: the log gets one entry for a process and policy.
+func TestSparedKillIsLoggedOnceForAProcess(t *testing.T) {
+	pe, load, _ := sinceEngine(t)
+	load(100)
+	load(5000, killPolicy())
+	for range 50 {
+		for pid := range uint32(2) {
+			got, _ := pe.Evaluate(TraceEvent{EventName: "openat", Filename: "/srv/d/f", PID: pid + 1, MonotonicNs: 4999})
+			if got != ActionAlert {
+				t.Fatalf("got %s, want alert", actionName(got))
+			}
+		}
+	}
+	if n := len(pe.DrainEnforcementLog(1000)); n != 2 {
+		t.Errorf("%d log entries for 2 processes", n)
+	}
+}
+
+// The versions of then are read once for an event, not once for each policy
+// that matches it now.
+func TestKillVersionsAreReadOnceForAnEvent(t *testing.T) {
+	const policies = 200
+	set := func(dir string) (all []EnforcementPolicy) {
+		for i := range policies {
+			p := killPolicy()
+			p.ID, p.MatchFilename = uint32(i+1), dir
+			all = append(all, p)
+		}
+		return all
+	}
+	pe, load, _ := sinceEngine(t)
+	load(100, set("/srv/old/")...)
+	load(5000, set("/srv/new/")...)
+	// Matching a path with a capital allocates, so allocations count matches.
+	allocs := testing.AllocsPerRun(10, func() {
+		pe.Evaluate(TraceEvent{EventName: "openat", Filename: "/srv/New/x", MonotonicNs: 4999})
+	})
+	if allocs > 10*policies {
+		t.Errorf("%.0f allocations for one event and %d policies", allocs, policies)
+	}
+}

@@ -42,6 +42,8 @@ type PolicyEngine struct {
 	logRev            uint64 // the newest EnforcementLogEntry.rev
 	// failedKills tells a repeated failed kill from the first one.
 	failedKills repeatFilter
+	// spared tells the first event of a process that a Kill policy spared.
+	spared repeatFilter
 
 	// sentBeforeOutcome remembers kill entries that left the log before their
 	// signal outcome (a kernel request, or a userspace kill past
@@ -450,6 +452,8 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 	var full *fullReading         // built for the first policy with full coverage
 	var spared *EnforcementPolicy // a Kill policy that matches, and came too late for this event
 	at := marks.at(evt)
+	// What the versions of then say is the same for every policy: asked once.
+	asked, killedThen := false, false
 
 	for _, p := range pe.policies {
 		if !p.Enabled || (evt.Action != ActionMonitor && p.ID == evt.PolicyID) {
@@ -466,12 +470,17 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 			pAction = ActionAlert
 		}
 		// A Kill does not reach back to an event no Kill policy of its time was for.
-		if pAction == ActionKill && at < pe.inForce[p.ID].from && !pe.killedAtLocked(at, evt, standard, marks, &full) {
-			if spared == nil || p.ID < spared.ID {
-				spared = p
+		if pAction == ActionKill && at < pe.inForce[p.ID].from {
+			if !asked {
+				asked, killedThen = true, pe.killedAtLocked(at, evt, standard, marks, &full)
 			}
-			p.HitCount++
-			continue
+			if !killedThen {
+				if spared == nil || p.ID < spared.ID {
+					spared = p
+				}
+				p.HitCount++
+				continue
+			}
 		}
 		// On a tie, the match that was not held back wins, then the lower ID.
 		pri := ActionPriority(pAction)
@@ -485,16 +494,18 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 		p.HitCount++
 	}
 
-	note := ""
+	note, logged := "", true
 	if spared != nil && bestAction != ActionKill {
 		note = fmt.Sprintf("alert only, no kill: %q matches now, but no Kill policy is known to have covered this when it happened", spared.Name)
 		if bestPolicyID == 0 || bestPri < ActionPriority(ActionAlert) {
 			bestAction, bestPolicyID = ActionAlert, spared.ID
+			// Events read late come in bulk: one entry for a process and policy.
+			logged, _ = pe.spared.note(repeatKey{policyID: spared.ID, pid: evt.PID, start: evt.ProcessStartNs}, time.Now())
 		}
 	}
 
 	// Log any non-monitor enforcement (simulate/alert/kill all produce audit entries)
-	if bestAction != ActionMonitor && bestPolicyID > 0 {
+	if bestAction != ActionMonitor && bestPolicyID > 0 && logged {
 		policyName := ""
 		var mitreID, mitreName, tactic, severity string
 		var tags []string
@@ -1114,6 +1125,20 @@ func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent, step
 	pe.appendLogLocked(EnforcementLogEntry{
 		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
 		Action: "kill", Mode: "correlation", Event: evt, awaitingSince: time.Now(), stepDenied: stepDenied,
+	})
+}
+
+// RecordSparedChain appends the alert of a correlation chain that completes on
+// evt now and did not kill for it when it happened.
+func (pe *PolicyEngine) RecordSparedChain(label string, evt TraceEvent) {
+	evt.Severity, evt.SeverityName = SevCritical, severityName(SevCritical)
+	evt.Action, evt.ActionName, evt.PolicyID = ActionAlert, actionName(ActionAlert), 0
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.appendLogLocked(EnforcementLogEntry{
+		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
+		Action: "alert", Success: true, Mode: "correlation", Event: evt,
+		FailureReason: "alert only, no kill: the chain completes now, but no Kill chain is known to have killed for this when it happened",
 	})
 }
 

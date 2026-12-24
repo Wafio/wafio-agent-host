@@ -423,15 +423,18 @@ for it and the ones in force when it happened did too, whichever policy that
 was. So an edit that keeps an act forbidden still kills for it: an added path or
 event type, another order, a new ID, a set that was rolled back. An event that a
 Kill policy covers now but none did when it happened kills nothing and is logged
-as an alert that says so. That includes an event from before the first set after
-the agent starts. A disabled or deleted policy kills no more. An open that
-waited, on a FIFO for example, is judged by when it returned. The agent keeps up
-to 1024 changed versions of Kill policies for 10 minutes. A repeated push adds
-none, and an event older than what is kept is logged, not killed.
+as an alert that says so, once a minute for a process and policy. That includes
+an event from before the first set after the agent starts. A disabled or deleted
+policy kills no more. An open that waited, on a FIFO for example, is judged by
+when it returned. The agent keeps up to 1024 changed versions of Kill policies
+for 10 minutes. A repeated push adds none, and an event older than what is kept
+is logged, not killed.
 
 Kill chains follow the same rule. An event from before a change of the chains is
 a step only when the chains of its time took it as one, and completes a kill
-only when they killed for it too. A change to any chain starts all chains over.
+only when they killed for it too. A chain that would kill now and did not then is
+logged as an alert. The chains of the last 10 minutes, at most 1024 changes, are
+kept for this. A change to any chain starts all chains over.
 The kernel rules and BPF-LSM act while the call runs.
 
 ### Protected processes
