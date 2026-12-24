@@ -103,6 +103,11 @@ func TestKernelTraceCalls(t *testing.T) {
 		unix.Bind(local, &unix.SockaddrUnix{Name: "@" + dir}), unix.Listen(local, 1)); err != nil {
 		t.Fatal(err)
 	}
+	bound, err = unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	there := &unix.SockaddrInet4{Port: bound.(*unix.SockaddrInet4).Port, Addr: to.Addr}
 	// The second message of a sendmmsg names an address, the first does not.
 	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
 	iov := unix.Iovec{Base: &payload[0], Len: 1}
@@ -233,6 +238,18 @@ func TestKernelTraceCalls(t *testing.T) {
 		}, typ: TraceConnect, call: 24},
 		{name: "connect in a worker of io_uring", do: func() {
 			_ = uringCall(16, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
+		{name: "connect through io_uring at the end of a connect", do: func() {
+			// The poll of the listening socket is over, and its successor starts, when the
+			// connection of this thread arrives there.
+			const poll, connect = 6, 16
+			wait, err := uringSubmit(uringRequest{op: poll, flags: uringLink, fd: listener, poll: unix.POLLIN},
+				uringRequest{op: connect, fd: socket(unix.AF_INET, unix.SOCK_STREAM, 0), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), there)
+			_ = wait()
 		}, typ: TraceConnect, call: 24},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {

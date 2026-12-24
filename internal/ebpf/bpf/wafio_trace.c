@@ -3137,10 +3137,14 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
 #define TRACE_NR_SENDMSG  46
 #define TRACE_NR_ACCEPT4  288
 #define TRACE_NR_SENDMMSG 307
+#define TRACE_NO_CALL     ((__u64)-1)
 #define TRACE_NO_FD       ((__u32)-1)
+#define TRACE_ENOSYS      38
 
-/* The running system call: its number, and its first argument when that is the
- * socket. A kernel thread runs none: its saved registers are not those of a program. */
+/* The system call this thread of a program is in: its number, and its first argument when
+ * that is the socket. The saved ax is -ENOSYS until the call has its result; what io_uring
+ * runs after that, before the return to the program, is not part of the call. A kernel
+ * thread has no program: its saved registers are not those of one. */
 struct trace_running {
     __u64 nr;
     __u32 fd;
@@ -3157,7 +3161,8 @@ static __always_inline int trace_running_call(struct trace_running *c)
                                   bpf_core_type_size(struct pt_regs));
     if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
         return 0;
-    c->nr = BPF_CORE_READ(regs, orig_ax);
+    c->nr = BPF_CORE_READ(regs, ax) == (unsigned long)-TRACE_ENOSYS ? BPF_CORE_READ(regs, orig_ax)
+                                                                    : TRACE_NO_CALL;
     c->fd = TRACE_NO_FD;
     if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
         c->nr == TRACE_NR_SENDMMSG)

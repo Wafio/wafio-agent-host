@@ -413,42 +413,88 @@ func TestOpenedFileHelper(t *testing.T) {
 	_ = open(filepath.Join(dir, "end")) // not there: the event is what counts
 }
 
+// uringRequest is an entry of an io_uring submission queue.
+type uringRequest struct {
+	op, flags byte // the kernel's IORING_OP_* and IOSQE_*
+	fd        int
+	addr      unsafe.Pointer
+	off       uint64
+	size      uint32
+	poll      uint32
+}
+
+const (
+	uringLink  = 1 << 2 // IOSQE_IO_LINK: the next request starts when this one is done
+	uringAsync = 1 << 4 // IOSQE_ASYNC
+)
+
 // uringCall runs an operation of io_uring on a descriptor, in this thread or in a worker
 // of the kernel.
 func uringCall(op byte, worker bool, fd int, addr unsafe.Pointer, off uint64) error {
-	const async, getEvents, sqes = 1 << 4, 1, 0x10000000
-	var params [120]byte
-	ring, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, uintptr(unsafe.Pointer(&params)), 0)
-	if errno != 0 {
-		return errno
-	}
-	u32 := func(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off:]) }
-	const sqTail, sqArray, cqCQEs = 44, 64, 100 // offsets in params
-	size := int(max(u32(params[:], sqArray)+4, u32(params[:], cqCQEs)+2*16))
-	queue, err := unix.Mmap(int(ring), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-	if err != nil {
-		return err
-	}
-	entry, err := unix.Mmap(int(ring), sqes, 64, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = errors.Join(unix.Munmap(queue), unix.Munmap(entry), unix.Close(int(ring))) }()
-	entry[0] = op
+	request := uringRequest{op: op, fd: fd, addr: addr, off: off}
 	if worker {
-		entry[1] = async
+		request.flags = uringAsync
 	}
-	binary.LittleEndian.PutUint32(entry[4:], uint32(fd))
-	binary.LittleEndian.PutUint64(entry[8:], off)
-	binary.LittleEndian.PutUint64(entry[16:], uint64(uintptr(addr)))
-	binary.LittleEndian.PutUint32(queue[u32(params[:], sqTail):], 1)
-	if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, ring, 1, 1, getEvents, 0, 0); errno != 0 {
-		return errno
+	wait, err := uringSubmit(request)
+	if err != nil {
+		return err
 	}
-	if result := int32(u32(queue, int(u32(params[:], cqCQEs))+8)); result < 0 {
-		return unix.Errno(-result)
+	return wait()
+}
+
+// uringSubmit hands one or two requests to io_uring. wait returns their first error.
+func uringSubmit(requests ...uringRequest) (wait func() error, err error) {
+	const getEvents, sqes = 1, 0x10000000
+	n := uint32(len(requests))
+	var params [120]byte
+	ring, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, uintptr(n), uintptr(unsafe.Pointer(&params)), 0)
+	if errno != 0 {
+		return nil, errno
 	}
-	return nil
+	le := binary.LittleEndian
+	const sqTail, sqArray, cqCQEs = 44, 64, 100 // offsets in params
+	array, cqes := le.Uint32(params[sqArray:]), le.Uint32(params[cqCQEs:])
+	queue, err := unix.Mmap(int(ring), 0, int(max(array+4*n, cqes+2*16*n)), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := unix.Mmap(int(ring), sqes, 64*int(n), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range requests {
+		entry := entries[64*i:]
+		entry[0], entry[1] = r.op, r.flags
+		le.PutUint32(entry[4:], uint32(r.fd))
+		le.PutUint64(entry[8:], r.off)
+		le.PutUint64(entry[16:], uint64(uintptr(r.addr)))
+		le.PutUint32(entry[24:], r.size)
+		le.PutUint32(entry[28:], r.poll)
+		le.PutUint32(queue[array+4*uint32(i):], uint32(i))
+	}
+	le.PutUint32(queue[le.Uint32(params[sqTail:]):], n)
+	enter := func(submit, results uint32) error {
+		if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, ring, uintptr(submit), uintptr(results), getEvents, 0, 0); errno != 0 {
+			return errno
+		}
+		return nil
+	}
+	if err := enter(n, 0); err != nil {
+		return nil, err
+	}
+	return func() error {
+		defer func() { _ = errors.Join(unix.Munmap(queue), unix.Munmap(entries), unix.Close(int(ring))) }()
+		if err := enter(0, n); err != nil {
+			return err
+		}
+		for i := range n {
+			if result := int32(le.Uint32(queue[cqes+16*i+8:])); result < 0 {
+				return unix.Errno(-result)
+			}
+		}
+		runtime.KeepAlive(requests)
+		return nil
+	}, nil
 }
 
 // lateOpen opens the FIFO by a path on a page the thread never touched and writes another
