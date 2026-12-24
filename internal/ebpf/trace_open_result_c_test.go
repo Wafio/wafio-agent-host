@@ -284,12 +284,16 @@ int main(void) {
   reach("/lower/shadow");
   EXPECT(shared->n + priority->n == 0 && pending[0].held.evt.args[0] == 0, "a second file replaced the first, which had the path of the call");
 
-  /* What was in the place of the open before is not its file. */
-  setup();
-  enter("/srv/data", 0, 1);
-  strcpy(pending[0].held.file, "/old");
-  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
-  EXPECT(shared->n == 1 && !shared->file[0][0], "an open left with the file of another");
+  /* What was in the place of the open before is not its file, reached or not. */
+  for (int reached = 0; reached < 2; reached++) {
+    setup();
+    enter("/srv/data", 0, 1);
+    strcpy(pending[0].held.file, "/old");
+    if (reached)
+      reach("/srv/data");
+    trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+    EXPECT(shared->n == 1 && !shared->file[0][0], "an open left with the file of another");
+  }
 
   /* Paths are the same when they are up to their end, whatever follows it. */
   for (int end = 0; end < 40; end++) {
