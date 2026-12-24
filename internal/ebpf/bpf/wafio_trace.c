@@ -2822,20 +2822,34 @@ static __always_inline int trace_in_host_ns(void)
     return !BPF_CORE_READ(task, cred, user_ns, level);
 }
 
-/* The id that a host id has in the user namespace of the map, TRACE_ID_KEEP for none:
- * a call names the ids of its caller's namespace, cred and inodes hold the host's.
- * shortcut: none in a map of more than five ranges either (the kernel keeps those
+/* The id that a host id has in the user namespace of the map, TRACE_ID_KEEP for none and
+ * unread for a map that cannot be read: a call names the ids of its caller's namespace,
+ * cred and inodes hold the host's.
+ * shortcut: a map of more than five ranges is not read either (the kernel keeps those
  * in a sorted array), search map->forward if one shows up. */
-static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id)
+static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id, __u32 unread)
 {
     struct uid_gid_extent e[5] = {};
-    if (BPF_CORE_READ(map, nr_extents) > 5 || bpf_core_read(e, sizeof(e), &map->extent))
-        return TRACE_ID_KEEP;
+    __u32 ranges = 0;
+    if (bpf_core_read(&ranges, sizeof(ranges), &map->nr_extents) || ranges > 5 ||
+        bpf_core_read(e, sizeof(e), &map->extent))
+        return unread;
     for (int i = 0; i < 5; i++) {
         if (id - e[i].lower_first < e[i].count)
             return e[i].first + (id - e[i].lower_first);
     }
     return TRACE_ID_KEEP;
+}
+
+/* The id that host root has in the caller's user namespace, for a gid if gid is set, and
+ * TRACE_ID_KEEP for none. 0 in the host's namespace and for a map that cannot be read. */
+static __always_inline __u32 trace_ns_host_root(int gid)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    const struct user_namespace *ns = BPF_CORE_READ(task, cred, user_ns);
+    if (trace_in_host_ns())
+        return 0;
+    return trace_ns_id(gid ? &ns->gid_map : &ns->uid_map, 0, 0);
 }
 
 /* A file of devpts, which holds the pseudo terminals and nothing else. sudo, sshd and
@@ -2968,8 +2982,12 @@ int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
     struct wafio_event *evt = new_event(TRACE_EVENT_CHMOD, SEV_LOW);
     if (!evt) return 0;
 
-    /* A package manager sets the set-ID bits it unpacks this way, as root. */
-    if ((mode & 06000) && trace_in_host_ns() && !trace_is_pts(file))
+    /* A package manager sets the set-ID bits it unpacks this way, as root. In another user
+     * namespace a gained bit counts on a file of host root's, or of its group. */
+    __u32 gained = mode & ~BPF_CORE_READ(file, f_inode, i_mode);
+    if ((mode & 06000) && !trace_is_pts(file) &&
+        (trace_in_host_ns() || ((gained & 04000) && !BPF_CORE_READ(file, f_inode, i_uid.val)) ||
+         ((gained & 02000) && !BPF_CORE_READ(file, f_inode, i_gid.val))))
         evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
     evt->detail = (__u32)ctx->args[0];
     evt->flags  = mode;
@@ -3003,8 +3021,11 @@ trace_chown_path(__u32 dirfd, const char *fn, __u32 uid, __u32 gid, __u32 call)
     /* Changing ownership to root → high. tar and dpkg run as root and do it with
      * lchown for every file they unpack. */
     if (uid == 0 && (!call || (evt->uid != 0 && trace_in_host_ns())) &&
-        !trace_is_pts_path(evt->filename))
+        !trace_is_pts_path(evt->filename)) {
         evt->severity = SEV_HIGH;
+        if (trace_ns_host_root(0) != 0) /* 0 is another user than host root there */
+            evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
+    }
 
     bump_stat(TRACE_EVENT_CHOWN);
     return trace_path_submit(evt, fn, 0);
@@ -3085,7 +3106,7 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
     struct file *file = trace_fd_file(ctx->args[0]);
     struct task_struct *task = (void *)bpf_get_current_task();
     const struct user_namespace *ns = BPF_CORE_READ(task, cred, user_ns);
-    if (!file || trace_ns_id(&ns->uid_map, BPF_CORE_READ(file, f_inode, i_uid.val)) == uid)
+    if (!file || trace_ns_id(&ns->uid_map, BPF_CORE_READ(file, f_inode, i_uid.val), TRACE_ID_KEEP) == uid)
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CHOWN, SEV_LOW);
@@ -3632,7 +3653,8 @@ trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
         trace_in_host_ns())
         sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
     else if (want[0] != TRACE_ID_KEEP &&
-             want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0]))
+             want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0],
+                                     TRACE_ID_KEEP))
         sev = SEV_LOW;
     else
         return 0;
@@ -3714,6 +3736,8 @@ int trace_sys_enter_setuid(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->detail = target_uid;
+    if (sev == SEV_CRITICAL && trace_ns_host_root(0) != 0)
+        evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
 
     bump_stat(TRACE_EVENT_SETUID);
     enforce_check(evt);
@@ -3739,6 +3763,8 @@ int trace_sys_enter_setgid(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->detail = target_gid;
+    if (sev == SEV_HIGH && trace_ns_host_root(1) != 0)
+        evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
 
     bump_stat(TRACE_EVENT_SETGID);
     enforce_check(evt);

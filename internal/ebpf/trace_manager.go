@@ -655,17 +655,17 @@ func (tm *TraceManager) ringbufLoop(ctx context.Context, reader *ringbuf.Reader)
 }
 
 // applyStored runs the userspace policies and the kill chains of the control plane's
-// correlation rules on what they see of an event (policyView), and puts the outcome
-// on evt.
+// correlation rules on what they see of an event (policyView), puts the outcome on
+// evt and then sets the severity it is reported with.
 func (tm *TraceManager) applyStored(sample []byte, evt *TraceEvent, fx userspaceActionEffects) {
-	view := policyView(sample, evt)
-	applyUserspacePolicy(evt, view, eventMarks(sample), tm.policyEngine, fx)
-	if view == nil {
-		return
+	view, marks := policyView(sample, evt), eventMarks(sample)
+	applyUserspacePolicy(evt, view, marks, tm.policyEngine, fx)
+	if view != nil {
+		copyOutcome(view, evt)
+		tm.correlate(view)
+		copyOutcome(evt, view)
 	}
-	copyOutcome(view, evt)
-	tm.correlate(view)
-	copyOutcome(evt, view)
+	reportNoHostRight(evt, marks)
 }
 
 // copyOutcome puts what was done about the event from on to.

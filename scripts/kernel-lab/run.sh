@@ -24,9 +24,9 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelAnsweredCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelAnsweredCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace(|Package|SetID)|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad)$'}
 scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AgentKills|AgentLSMDeny|AcceptedConnections|ControlPlaneFor(Agents|Containers))$'}
-image=wafio-kernel-lab:4
+image=wafio-kernel-lab:5
 mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4 overlay dm_delay'
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
@@ -119,9 +119,11 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   r=/w/root
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
-  for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk; do ln -s busybox $r/bin/$a; done
-  cp /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep $r/bin/
-  cp -L --parents $(ldd /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/bash | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
+  for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk chmod gzip; do ln -s busybox $r/bin/$a; done
+  # The user namespace test unpacks a package with GNU tar and coreutils.
+  cp /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/tar /bin/chown /usr/sbin/chroot $r/bin/
+  cp /package.tar.gz $r/
+  cp -L --parents $(ldd /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/bash /bin/tar /bin/chown /usr/sbin/chroot | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
   # Copies of bash that stand in for protected programs, on a disk the tests slow down.
   mkdir -p /tmp/slow/usr/sbin /tmp/slow/usr/bin /tmp/slow/usr/local/bin
   cp /bin/bash /tmp/slow/usr/sbin/sshd; cp /bin/bash /tmp/slow/usr/bin/dockerd; cp /bin/bash /tmp/slow/usr/local/bin/wafio-waf-agent
