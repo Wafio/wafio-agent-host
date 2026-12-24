@@ -115,3 +115,55 @@ func TestLSMArmLosesTheHooksOfAnEndedArm(t *testing.T) {
 		}
 	}
 }
+
+// No arm leaves the kernel entry before its window ends, also when the entry is
+// rewritten just before that, or the chain arms again.
+func TestLSMArmKeepsItsHooksToTheEndOfItsWindow(t *testing.T) {
+	task, until := fakeArmMap{}, fakeArmMap{}
+	l := &lsmMaps{links: []link.Link{}, armTask: task, armCgroup: fakeArmMap{}, armUntil: until}
+	tm := &TraceManager{}
+	tm.lsm.Store(l)
+	mono := func() uint64 {
+		t.Helper()
+		now, err := monotonicNow()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	ends := map[int]uint64{} // hook: when its window ends, at the earliest
+	arm := func(rule string, hook int, within time.Duration) {
+		t.Helper()
+		ends[hook] = mono() + u64FromInt64(within.Nanoseconds())
+		if err := tm.armLSM(lsmArmSpec{Key: lsmArmKey{TGID: 1, StartTicks: 7}, Hooks: 1 << hook, Within: within}, rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func() {
+		t.Helper()
+		l.mu.Lock()
+		v, _ := task[uint32(1)].(lsmArm)
+		armed, _ := until[uint32(0)].(uint64)
+		l.mu.Unlock()
+		at := mono() // a window that is open now was open when the maps were read
+		for hook, end := range ends {
+			if at < end && (v.Hooks&(1<<hook) == 0 || v.ExpiresNs < end || armed < end) {
+				t.Fatalf("hook %d, %d ns before its window ends: entry %+v, armed until %d", hook, end-at, v, armed)
+			}
+		}
+	}
+	arm("long", lsmHookOpen, time.Minute)
+	arm("short", lsmHookExec, 300*time.Millisecond)
+	start := time.Now()
+	for step := 0; time.Since(start) < 700*time.Millisecond; time.Sleep(time.Millisecond) {
+		held()
+		switch since := time.Since(start); {
+		case step == 0 && since > 200*time.Millisecond:
+			arm("short", lsmHookExec, 200*time.Millisecond) // the same chain again
+			step++
+		case step == 1 && since > 370*time.Millisecond:
+			arm("late", lsmHookConnect, time.Second) // rewrites the entry shortly before exec ends
+			step++
+		}
+	}
+}
