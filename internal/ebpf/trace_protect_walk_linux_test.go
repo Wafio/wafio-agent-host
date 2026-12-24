@@ -3,7 +3,6 @@
 package ebpf
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -529,78 +527,5 @@ func TestConfiguredExeCheck(t *testing.T) {
 		if got, name := configuredExeCheck(st, deleted, true, walked); got != triNo || name != "" {
 			t.Errorf("a replaced image on another filesystem: %v %q, want no and silent", got, name)
 		}
-	}
-}
-
-// The environment of a process is read from its memory as /proc shows it.
-func TestReadRemoteEnv(t *testing.T) {
-	child := exec.Command("sleep", "30")
-	child.Env = []string{"LD_LIBRARY_PATH=/nonexistent", "B=2"}
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_ = child.Wait()
-	})
-	pid := child.Process.Pid
-	dir := filepath.Join("/proc", strconv.Itoa(pid))
-	var p program
-	waitForProgram := time.Now().Add(5 * time.Second)
-	for p = programAt(dir); p.startCode == 0; p = programAt(dir) {
-		if time.Now().After(waitForProgram) {
-			t.Fatal("the child was not loaded")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	want, err := os.ReadFile(filepath.Join(dir, "environ"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := readRemoteEnv(uint32(pid), p.envStart, p.envEnd)
-	if err != nil || !bytes.Equal(got, want) || loaderVar(got) != "LD_LIBRARY_PATH" {
-		t.Fatalf("read %q (%v), want %q", got, err, want)
-	}
-}
-
-// The unit has CAP_SYS_PTRACE and not CAP_DAC_READ_SEARCH: the environment of
-// another user's process cannot be opened and is read from its memory.
-func TestKernelEnvironmentOfAnotherUser(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root")
-	}
-	const pidEnv = "WAFIO_TEST_OTHER_PID"
-	if pid := os.Getenv(pidEnv); pid != "" {
-		n, err := strconv.ParseUint(pid, 10, 32)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := filepath.Join("/proc", pid)
-		if _, err := os.ReadFile(filepath.Join(dir, "environ")); !errors.Is(err, fs.ErrPermission) {
-			t.Fatalf("opening the environment: %v, want permission denied", err)
-		}
-		p := programAt(dir)
-		env, err := readRemoteEnv(uint32(n), p.envStart, p.envEnd)
-		if err != nil || loaderVar(env) != "LD_LIBRARY_PATH" {
-			t.Fatalf("read %q (%v)", env, err)
-		}
-		return
-	}
-	child := exec.Command("/bin/sleep", "60")
-	child.Env = []string{"LD_LIBRARY_PATH=/nonexistent"}
-	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_ = child.Wait()
-	})
-	time.Sleep(200 * time.Millisecond) // the child is loaded
-	cmd := exec.Command(testBinary(t), "-test.run=^TestKernelEnvironmentOfAnotherUser$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), unitCapabilitiesEnv+"=1", pidEnv+"="+strconv.Itoa(child.Process.Pid))
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestKernelEnvironmentOfAnotherUser") {
-		t.Errorf("%v\n%s", err, out)
 	}
 }

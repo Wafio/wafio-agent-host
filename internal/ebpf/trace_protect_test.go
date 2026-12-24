@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -322,18 +321,9 @@ func TestUnreadableEnvironmentIsStillProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewProtectedProcessSet(nil, nil)
-	// kernel.yama.ptrace_scope=3: its memory cannot be read either.
-	stubEnvMemory(t, "", syscall.EPERM)
 	if ok, _ := s.matchIdentity(s.readProcIdentity(proc, 200)); !ok {
 		t.Error("a process whose environment cannot be read is not protected")
 	}
-}
-
-func stubEnvMemory(t *testing.T, env string, err error) {
-	t.Helper()
-	orig := readEnvMemory
-	readEnvMemory = func(uint32, uint64, uint64) ([]byte, error) { return []byte(env), err }
-	t.Cleanup(func() { readEnvMemory = orig })
 }
 
 func TestProtectedPIDReasonGuards(t *testing.T) {
@@ -679,6 +669,7 @@ func TestSystemdCgroup(t *testing.T) {
 
 func TestLoaderInjectionAndRootUIDs(t *testing.T) {
 	dir := t.TempDir()
+	env := filepath.Join(dir, "environ")
 	for data, want := range map[string]bool{
 		"":                                      false,
 		"PATH=/usr/bin\x00HOME=/root\x00":       false,
@@ -687,8 +678,11 @@ func TestLoaderInjectionAndRootUIDs(t *testing.T) {
 		"LD_AUDIT=/x.so":                        true,
 		"LD_LIBRARY_PATH=/tmp\x00":              true,
 	} {
-		if got := loaderVar([]byte(data)) != ""; got != want {
-			t.Errorf("loaderVar(%q) found %t, want %t", data, got, want)
+		if err := os.WriteFile(env, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, size, err := loaderInjection(env); got != want || size != len(data) || err != nil {
+			t.Errorf("loaderInjection(%q) = %v %d %v, want %v", data, got, size, err, want)
 		}
 	}
 	status := filepath.Join(dir, "status")

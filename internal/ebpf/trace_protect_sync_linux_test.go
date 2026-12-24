@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -760,85 +759,5 @@ func TestSyncProtectedTGIDsReportsUntrustedOwnerOnce(t *testing.T) {
 	}
 	if n := reports(); n != 2 {
 		t.Fatalf("a path that came back was reported %d times in all, want 2", n)
-	}
-}
-
-// The environment of another user's process is read from its memory. A loader
-// variable there takes the protection from a path bound to a unit; under a plain
-// path the process stays protected and the variable is logged once.
-func TestLoaderVariableOfAnotherUsersProcess(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a file of mode 0")
-	}
-	const plain, bound = "/opt/svc/plain", "/opt/svc/bound"
-	const set, clean = "A=1\x00LD_LIBRARY_PATH=/opt/svc/lib\x00", "A=1\x00"
-	for _, tc := range []struct {
-		name, exe, env string
-		err            error
-		protected      bool
-		logged         bool
-		loading        bool // the kernel has not set the start of the code
-	}{
-		{"plain path, variable set", plain, set, nil, true, true, false},
-		{"plain path, no variable", plain, clean, nil, true, false, false},
-		{"plain path, memory unreadable", plain, "", syscall.ESRCH, true, false, false},
-		{"unit path, variable set", bound, set, nil, false, false, false},
-		{"unit path, no variable", bound, clean, nil, true, false, false},
-		{"unit path, ptrace_scope=3", bound, "", syscall.EPERM, true, false, false},
-		{"unit path, memory unreadable", bound, "", syscall.ESRCH, false, false, false},
-		{"unit path, never loaded", bound, "", nil, true, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The stat record describes an environment of the size of clean or set.
-			length := tc.env
-			if tc.err != nil {
-				length = clean
-			}
-			proc := fakeProc(t, map[uint32]fakeProcEntry{
-				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
-				300: {exe: tc.exe, comm: "svc", uid: "999", mntns: hostNS, hostExe: true, start: 5, env: length, cgroup: "0::/system.slice/svc.service\n"},
-			})
-			if tc.loading {
-				stat := filepath.Join(proc, "300", "stat")
-				record, err := os.ReadFile(stat)
-				if err != nil {
-					t.Fatal(err)
-				}
-				fields := strings.Fields(string(record))
-				fields[25] = "0"
-				if err := os.WriteFile(stat, []byte(strings.Join(fields, " ")), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// A unit-bound path counts only while untraced.
-			status := filepath.Join(proc, "300", "status")
-			data, err := os.ReadFile(status)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(status, append(data, "TracerPid:\t0\n"...), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Join(proc, "300", "environ"), 0); err != nil {
-				t.Fatal(err)
-			}
-			stubEnvMemory(t, tc.env, tc.err)
-			s := NewProtectedProcessSet(nil, []string{plain, bound + "@svc.service"})
-			var lines strings.Builder
-			tm := &TraceManager{log: log.New(&lines, "", 0), protected: s}
-			for range 2 {
-				got, notes, err := s.scanProtectedTGIDs(proc, os.Getpid())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if protected := slices.ContainsFunc(got, func(p protectedTGID) bool { return p.tgid == 300 }); protected != tc.protected {
-					t.Errorf("protected %t, want %t (%+v)", protected, tc.protected, notes)
-				}
-				tm.noteLoader(notes.loader)
-			}
-			if said := strings.Count(lines.String(), "LD_LIBRARY_PATH"); said != map[bool]int{true: 1}[tc.logged] {
-				t.Errorf("logged %d times: %q", said, lines.String())
-			}
-		})
 	}
 }

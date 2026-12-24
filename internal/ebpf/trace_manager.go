@@ -74,9 +74,6 @@ type TraceManager struct {
 	// protectedUntrusted: the paths the last scan found an account other than
 	// root can write under a process that would be protected otherwise.
 	protectedUntrusted map[string]struct{}
-	// protectedLoader: the programs noteLoader has logged. Owned like
-	// protectedUntrusted.
-	protectedLoader map[string]struct{}
 	// protectedImagesMap is trace_protected_images: the file identities an exec
 	// may keep an entry for, each with the condition (root, a unit) the exec must
 	// meet. protectedImages is what was last written to it and

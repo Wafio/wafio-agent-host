@@ -4,7 +4,6 @@ package ebpf
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 
@@ -64,8 +63,4 @@ func (tm *TraceManager) SetCorrelationClassifier(_ CorrelationClassifier)     {}
 func (tm *TraceManager) RecentTraceEnd() uint64 { return 0 }
 func (tm *TraceManager) RecentTraceSince(cursor uint64, _ int) ([]TraceEvent, uint64, uint64) {
 	return nil, cursor, 0
-}
-
-func readRemoteEnv(uint32, uint64, uint64) ([]byte, error) {
-	return nil, errors.ErrUnsupported
 }

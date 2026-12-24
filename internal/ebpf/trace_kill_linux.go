@@ -343,7 +343,6 @@ func (tm *TraceManager) syncProtectedTGIDs() (int, error) {
 		return 0, err
 	}
 	tm.noteUntrusted(notes.untrusted)
-	tm.noteLoader(notes.loader)
 	matched := len(tgids)
 	defer func() { tm.protectedCount.Store(i32FromInt(len(tm.protectedTGIDs))) }()
 	// Images first: an entry the refresh writes below must not meet an exec
@@ -437,21 +436,6 @@ func (tm *TraceManager) noteUntrusted(paths []string) {
 		}
 	}
 	tm.protectedUntrusted = now
-}
-
-// noteLoader says once for each program that a protected process of another
-// user than root runs with a loader variable set. Owned like noteUntrusted.
-func (tm *TraceManager) noteLoader(seen map[string]string) {
-	for exe, v := range seen {
-		if _, told := tm.protectedLoader[exe]; told {
-			continue
-		}
-		if tm.protectedLoader == nil {
-			tm.protectedLoader = make(map[string]struct{})
-		}
-		tm.protectedLoader[exe] = struct{}{}
-		tm.log.Printf("%s runs as a user other than root with %s set and is protected all the same; written %s@<name>.service in WAFIO_PROTECTED_EXE_PATHS it counts only without that variable", exe, v, exe)
-	}
 }
 
 // disableInheritWithoutExec turns fork inheritance off when the fork probe is
