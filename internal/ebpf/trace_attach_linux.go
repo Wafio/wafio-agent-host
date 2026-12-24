@@ -23,7 +23,7 @@ func attachProbe(probe traceProbe, progs map[string]*ebpf.Program) (link.Link, e
 		return link.AttachRawTracepoint(link.RawTracepointOptions{Name: probe.name, Program: progs[probe.funcName]})
 	case probe.kprobe:
 		return attachFunction(probe, progs)
-	case probe.group == "fentry":
+	case probe.group == "fexit":
 		return link.AttachTracing(link.TracingOptions{Program: progs[probe.funcName]})
 	}
 	return link.Tracepoint(probe.group, probe.name, progs[probe.funcName], nil)
@@ -95,8 +95,8 @@ func kernelFunctions(table io.Reader, names []string) (map[string]bool, error) {
 	return found, lines.Err()
 }
 
-// demandProbe is a probe that is attached only while a policy needs its events
-// (traceProbe.onDemand). It has a lock of its own: policy changes reach it with the
+// demandProbe is a probe that is attached only while a policy or Kill blocking needs its
+// events (traceProbe.onDemand). It has a lock of its own: policy changes reach it with the
 // engine's lock held, Start, Stop and Status with the manager's.
 type demandProbe struct {
 	mu    sync.Mutex

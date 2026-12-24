@@ -239,6 +239,10 @@ name, so a file cannot be moved over a path it names, and `chmod` and `chown`
 policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
 also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
 name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
+A refused call leaves its event like
+one that succeeds, except those that the trace does not record at all (see "What the
+trace records"). A connection by a send with `MSG_FASTOPEN` is a send here: a `sendto`
+policy denies it, and a `connect` policy only kills for it.
 A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
@@ -246,7 +250,8 @@ only, which can lag a new process by up to 5 seconds.
 The dashboard turns it on and off while the agent runs (Runtime security, tab
 Agent, "Kill blocking"). Kills go on during the change, and nothing is refused
 before the agent has written the policies into the kernel. Turning it off detaches
-the kernel part with its counters; a kill chain that waits for its last step still
+the kernel part with its counters, except the probe for refused messages, which stays
+until the agent restarts; a kill chain that waits for its last step still
 kills when it completes. The host's own setting decides until somebody used the
 switch, and a host that says off cannot be turned on from there:
 
@@ -657,11 +662,11 @@ for example `setuid(0) requested [setresuid]`:
 | `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that is not root and holds ID 0 nowhere takes it with its capability |
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
-| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
-| `connect` | a send with `MSG_FASTOPEN`; a connection of a 32-bit program or through io_uring; a TCP connection made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | always |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process. While Kill blocking is on, also a message that BPF-LSM or another security module refuses |
+| `connect` | a send with `MSG_FASTOPEN`; a connection of a 32-bit program or through io_uring; a TCP connection made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | the address is an IPv4 or IPv6 one; also when BPF-LSM or another security module refuses the connection |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
-| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; the event has only the path of the file, or none when that is not known |
+| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
 | `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
@@ -689,11 +694,16 @@ The trace does not record:
   and `link` among them, and the file calls of an x32 program;
 - the calls of 32-bit programs in the last two rows on a kernel that has no function for
   them to probe, such as Debian 11's 5.10;
-- an unlink, a rename or a link through io_uring.
+- an unlink, a rename or a link through io_uring;
+- a `socket`, `bind` or `listen` through io_uring (kernel 5.19 and later);
+- a message that a security module refuses while Kill blocking is off, except one of
+  `sendto()`;
+- a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
+  attach BPF programs to the exit of its functions, which BPF-LSM needs as well.
 
-BPF-LSM denies the file operations among them all the same. A host whose programs need
-neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6 and later) and
-32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
+BPF-LSM denies the file operations and the sockets among them all the same. A host whose
+programs need neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6
+and later) and 32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
 
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory

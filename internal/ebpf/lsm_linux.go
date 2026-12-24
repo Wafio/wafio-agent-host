@@ -159,6 +159,9 @@ func (tm *TraceManager) attachLSM() {
 		return
 	}
 	tm.lsm.Store(l)
+	if err := tm.sendProbe.need(true); err != nil {
+		tm.log.Printf("probe for refused sends not attached: %v (only a refused sendto leaves an event)", err)
+	}
 	tm.log.Printf("BPF-LSM attached (%s, state %s): Kill policies deny the operation before the kill", strings.Join(l.attached, ", "), plan.State)
 }
 

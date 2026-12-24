@@ -298,6 +298,29 @@ func TestKernelTraceCalls(t *testing.T) {
 			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), there)
 			_ = wait()
 		}, typ: TraceConnect, call: 24},
+		{name: "connect through io_uring that has to wait", do: func() {
+			// The queue of the listening socket is full. After a second the kernel asks
+			// again, and io_uring passes the security modules again for the result.
+			full, waits := socket(unix.AF_INET, unix.SOCK_STREAM, 0), socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+			if err := errors.Join(unix.Bind(full, &unix.SockaddrInet4{Addr: to.Addr}), unix.Listen(full, 0), unix.SetNonblock(waits, false)); err != nil {
+				t.Fatal(err)
+			}
+			at, err := unix.Getsockname(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), at)
+			busy := sa
+			busy.Port = bits.ReverseBytes16(uint16(at.(*unix.SockaddrInet4).Port))
+			_, wait, err := uringSubmit(uringRequest{op: uringConnect, fd: waits, addr: unsafe.Pointer(&busy), off: unix.SizeofSockaddrInet4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, _, err := unix.Accept(full)
+			if err := errors.Join(err, unix.Close(first), wait()); err != nil {
+				t.Errorf("connect that waits: %v", err)
+			}
+		}, typ: TraceConnect, call: 24},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {
 			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)

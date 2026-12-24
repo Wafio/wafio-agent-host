@@ -104,12 +104,15 @@ type TraceManager struct {
 	linkNames     []string
 	probeFailures map[string]string
 	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks,
-	// maintenance probes the object lacks and the acceptProbe (not expected, not
-	// failures).
+	// maintenance probes the object lacks and the probes on demand (not expected,
+	// not failures).
 	probesAbsent int
 	acceptProbe  demandProbe
 	// openFileProbe is trace_opened_file, attached the same way.
 	openFileProbe demandProbe
+	// sendProbe is trace_refused_send, attached with wafio_lsm.o. It stays until Stop:
+	// before Linux 5.13 the kernel attaches such a program only once.
+	sendProbe demandProbe
 
 	reader *ringbuf.Reader
 
@@ -433,9 +436,12 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 
 		if probe.onDemand {
 			tm.probesAbsent++
-			if probe.name == "security_file_open" {
+			switch probe.name {
+			case "security_file_open":
 				tm.openFileProbe.ready(probe, coll.Programs, coll.Maps[traceMapOpenCtl])
-			} else {
+			case "security_socket_sendmsg":
+				tm.sendProbe.ready(probe, coll.Programs, nil)
+			default:
 				tm.acceptProbe.ready(probe, coll.Programs, nil)
 			}
 			continue
@@ -598,8 +604,13 @@ func (tm *TraceManager) closeLinks() {
 	}
 	tm.links = nil
 	tm.linkNames = nil
-	tm.acceptProbe.stop()
-	tm.openFileProbe.stop()
+	for _, d := range tm.demandProbes() {
+		d.stop()
+	}
+}
+
+func (tm *TraceManager) demandProbes() []*demandProbe {
+	return []*demandProbe{&tm.acceptProbe, &tm.openFileProbe, &tm.sendProbe}
 }
 
 func (tm *TraceManager) IsRunning() bool {
@@ -984,8 +995,9 @@ func (tm *TraceManager) Status() TraceStatus {
 			}
 		}
 	}
-	tm.acceptProbe.report(&s)
-	tm.openFileProbe.report(&s)
+	for _, d := range tm.demandProbes() {
+		d.report(&s)
+	}
 	if tm.statsMap != nil {
 		var vals []uint64
 		if err := tm.statsMap.Lookup(uint32(0), &vals); err == nil {
