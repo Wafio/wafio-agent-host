@@ -13,9 +13,6 @@ use crate::SizingError;
 /// The memory from which every map has its declared size.
 const FULL_SCALE_BYTES: u64 = 8 << 30;
 
-/// Entries per CPU an LRU map keeps at least: each CPU holds free nodes back, so a smaller map evicts early.
-const LRU_ENTRIES_PER_CPU: u32 = 1024;
-
 /// The one map sized in bytes, a ring of a power of two.
 const RING: &str = "trace_events";
 const RING_MIN: u32 = 4 << 20;
@@ -28,38 +25,42 @@ struct Row {
     ceiling: u32,
     /// What a small server still needs.
     floor: u32,
-    lru: bool,
+    /// Entries each CPU adds to the floor of an LRU map: each CPU holds free nodes back, so a smaller map evicts
+    /// early. 0 for a hash map.
+    per_cpu: u32,
     /// Key, value and about 64 bytes of kernel overhead.
     entry_bytes: u64,
 }
 
-const fn row(name: &'static str, ceiling: u32, floor: u32, lru: bool, entry_bytes: u64) -> Row {
+const fn row(name: &'static str, ceiling: u32, floor: u32, per_cpu: u32, entry_bytes: u64) -> Row {
     Row {
         name,
         ceiling,
         floor,
-        lru,
+        per_cpu,
         entry_bytes,
     }
 }
 
 /// `wafio_egress_blocklist` is not here: the kernel allocates it on insert.
-const TABLE: [Row; 8] = [
+const TABLE: [Row; 9] = [
     // Concurrent flows of a small server; an evicted flow is tracked again.
-    row("wafio_conntrack", 500_000, 65_536, true, 152),
+    row("wafio_conntrack", 500_000, 65_536, 1024, 152),
+    // Clients that wait for a UDP answer: at most a quarter of the table above, so a new flow costs no more.
+    row("wafio_conntrack_in", 100_000, 16_384, 256, 152),
     // The prune frees 4096 idle sources a second and keeps each for two windows and a second.
-    row("wafio_syn_state", 200_000, 16_384, false, 132),
-    row("wafio_rate_state", 100_000, 16_384, false, 124),
+    row("wafio_syn_state", 200_000, 16_384, 0, 132),
+    row("wafio_rate_state", 100_000, 16_384, 0, 124),
     // About 780 new scanning sources a second with the 10 s window.
-    row("wafio_portscan", 100_000, 16_384, false, 172),
+    row("wafio_portscan", 100_000, 16_384, 0, 172),
     // Accounting only.
-    row("wafio_bandwidth", 100_000, 8_192, true, 124),
+    row("wafio_bandwidth", 100_000, 8_192, 1024, 124),
     // A cache behind the country CIDR tries.
-    row("wafio_geoip", 100_000, 16_384, true, 88),
+    row("wafio_geoip", 100_000, 16_384, 1024, 88),
     // Distinct application-layer attackers jailed within one TTL.
-    row("wafio_jail", 65_536, 16_384, false, 108),
+    row("wafio_jail", 65_536, 16_384, 0, 108),
     // Open syscalls in flight at once.
-    row("trace_open_pending", 2_048, 512, false, 1512),
+    row("trace_open_pending", 2_048, 512, 0, 1768),
 ];
 
 /// The operator's setting: `auto`, or a fixed share of the declared sizes.
@@ -213,15 +214,11 @@ pub fn possible_cpus() -> io::Result<u32> {
 }
 
 fn sized_maps(scale: f64, possible_cpus: u32) -> Vec<SizedMap> {
-    let lru_floor = LRU_ENTRIES_PER_CPU.saturating_mul(possible_cpus);
     let mut maps: Vec<SizedMap> = TABLE
         .iter()
         .map(|row| {
-            let floor = if row.lru {
-                row.floor.max(lru_floor.min(row.ceiling))
-            } else {
-                row.floor
-            };
+            let per_cpus = row.per_cpu.saturating_mul(possible_cpus);
+            let floor = row.floor.max(per_cpus.min(row.ceiling));
             let scaled = (f64::from(row.ceiling) * scale) as u32;
             SizedMap {
                 name: row.name,

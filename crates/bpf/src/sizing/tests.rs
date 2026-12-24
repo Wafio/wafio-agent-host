@@ -130,12 +130,7 @@ fn a_bigger_host_never_gets_a_smaller_map() {
             let sizes = MapSizes::resolve(MapScale::Auto, memory(gib * GIB), cpus).unwrap();
             for row in &TABLE {
                 let size = size(&sizes, row.name);
-                let lru_floor = (1024 * cpus).min(row.ceiling);
-                let floor = if row.lru {
-                    row.floor.max(lru_floor)
-                } else {
-                    row.floor
-                };
+                let floor = row.floor.max((row.per_cpu * cpus).min(row.ceiling));
                 assert!((floor..=row.ceiling).contains(&size), "{} {size}", row.name);
                 assert!(gib < 8 || size == row.ceiling, "{} {size}", row.name);
                 assert!(size >= before.insert(row.name, size).unwrap_or(0));
@@ -152,6 +147,9 @@ fn an_lru_floor_follows_the_cpus_up_to_the_ceiling() {
     for map in ["wafio_bandwidth", "wafio_geoip", "wafio_conntrack"] {
         assert_eq!(size(&many, map), 65_536, "{map}");
     }
+    // The second flow table takes a quarter of the entries a CPU.
+    assert_eq!(size(&many, "wafio_conntrack_in"), 16_384);
+    assert_eq!(size(&sizes(0.001, 128), "wafio_conntrack_in"), 32_768);
     // A hash map is not raised by the CPU count.
     assert_eq!(size(&many, "wafio_syn_state"), 16_384);
     assert_eq!(size(&sizes(0.001, 1), "wafio_bandwidth"), 8_192);
