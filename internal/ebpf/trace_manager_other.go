@@ -58,6 +58,7 @@ func (tm *TraceManager) ClearEnforcementLog()                            {}
 func (tm *TraceManager) ReplacePolicies(_ []EnforcementPolicy) error          { return ErrTraceNotSupported }
 func (tm *TraceManager) SetCorrelationRules(_ []*tracefilter.CorrelationRule) {}
 func (tm *TraceManager) SetCorrelationClassifier(_ CorrelationClassifier)     {}
+func (tm *TraceManager) SetKillBlocking(_ *bool)                              {}
 
 // Recent event stream stubs
 func (tm *TraceManager) RecentTraceEnd() uint64 { return 0 }

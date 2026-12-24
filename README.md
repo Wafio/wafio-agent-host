@@ -214,8 +214,8 @@ addresses, which uses a reading at most a minute old.
 
 ### Kill with BPF-LSM
 
-Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
-in `/sys/kernel/security/lsm`), a
+Off by default. Turned on for a host, from the dashboard or on the server, and
+where the kernel runs BPF-LSM (`bpf` in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
 exec, an open (including the creation of an `O_CREAT` open and a truncation),
 an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
@@ -243,22 +243,49 @@ A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
-Turn it on and off with the agent itself, as root:
+The dashboard turns it on and off while the agent runs (Runtime security, tab
+Agent, "Kill blocking"). Kills go on during the change, and nothing is refused
+before the agent has written the policies into the kernel. Turning it off detaches
+the kernel part with its counters; a kill chain that waits for its last step still
+kills when it completes. The host's own setting decides until somebody used the
+switch, and a host that says off cannot be turned on from there:
+
+| `WAFIO_LSM_DENY` on the host | nobody chose in the dashboard | on in the dashboard | off in the dashboard |
+|---|---|---|---|
+| not set | off | on | off |
+| `1` (`lsm enable`) | on | on | off |
+| `0` (`lsm disable`) | off | off, the host forbids it | off |
+
+The flag `--lsm-deny` counts as `1` and `--lsm-deny=false` as `0`. A flag wins
+over the variable, so `lsm disable` does not stop a unit that passes the flag.
+The agent does not save the dashboard's choice: after a restart the control
+plane sends it again, ahead of the policies.
+
+On the server, as root:
 
 ```sh
 wafio-host-agent lsm status    # kernel LSM list, GRUB setting, WAFIO_LSM_DENY
 wafio-host-agent lsm enable    # adds bpf to the kernel's LSM list at boot when missing, sets WAFIO_LSM_DENY=1
-wafio-host-agent lsm disable   # sets WAFIO_LSM_DENY=0, removes the GRUB setting
+wafio-host-agent lsm disable   # sets WAFIO_LSM_DENY=0, restarts the agent, removes the GRUB setting
 ```
 
 `enable` writes `/etc/default/grub.d/99-wafio-bpf-lsm.cfg` with the list the
 kernel runs now plus `bpf` (`lsm=` replaces the whole list, so AppArmor and the
 others stay) and runs `update-grub`; reboot afterwards. A kernel that already
-runs BPF-LSM needs only an agent restart. Hosts that do not boot through a
-Debian or Ubuntu GRUB configuration get the `lsm=` value to set by hand.
-`disable` followed by `systemctl restart wafio-host-agent` stops the denial at
-once, without a reboot. The setting itself is `--lsm-deny` or
+runs BPF-LSM needs no reboot: use the dashboard, or restart the agent after
+`enable`. Hosts that do not boot through a Debian or Ubuntu GRUB configuration
+get the `lsm=` value to set by hand. The setting itself is `--lsm-deny` or
 `WAFIO_LSM_DENY` in `/etc/wafio/host-agent.env`.
+
+`disable` runs `systemctl try-restart wafio-host-agent.service`, so the denial
+ends without a reboot, also when the control plane is away. An agent that hangs
+keeps denying until systemd kills it, after its stop timeout (90 seconds by
+default). Kills pause while the agent restarts.
+
+If a policy is too wide and the agent reaches the control plane, turn blocking
+off in the dashboard or disable the policy. If it does not, restart the server:
+the agent starts with no Kill policy. Where root can start no program at all,
+`lsm disable` cannot run either.
 
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
@@ -271,7 +298,11 @@ once, without a reboot. The setting itself is `--lsm-deny` or
 - Ubuntu and Debian 11 kernels leave `bpf` out of the list by default; Debian 12
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could
-  but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
+  but blocking is not turned on, `kernel_lacks_bpf` when the kernel did not start
+  with BPF-LSM, `kernel_unsupported` when it was built without it, `failed` when
+  the kernel part did not load, which the next push that says on tries again,
+  ...), `lsm_host_off` (the host says off), `lsm_candidate_ids` (Kill policies the
+  kernel could match, also while blocking is off), `lsm_policy_ids` (Kill
   policies that deny in the kernel), `lsm_denied` (operations they denied),
   `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
   `lsm_unsure` (operations with a condition the kernel could not check, such as a path

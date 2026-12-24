@@ -69,7 +69,7 @@ func init() {
 	rootCmd.Flags().BoolVar(&cfg.TraceEnabled, "trace", false, "enable eBPF runtime security tracing")
 	rootCmd.Flags().StringVar(&cfg.TraceObjectPath, "trace-obj", "/etc/wafio/ebpf/wafio_trace.o", "path to compiled trace BPF object")
 	rootCmd.Flags().BoolVar(&cfg.LSMDeny, flagLSMDeny, false,
-		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
+		"Kill policies also deny the operation before it takes effect, where the kernel runs BPF-LSM; unset, the dashboard decides, =false keeps it off (env "+agent.EnvLSMDeny+"; see wafio-host-agent lsm enable)")
 	// The flags of the old BPF-LSM blocklist stay accepted and do nothing, so a
 	// unit file that still passes one does not stop the agent, and with it the
 	// firewall. BPF-LSM denial now needs no flag: wafio_lsm.o next to the trace

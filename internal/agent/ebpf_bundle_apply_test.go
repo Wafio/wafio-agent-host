@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,5 +114,43 @@ func TestAppliedStateRearmsXDP(t *testing.T) {
 	}
 	if armed != 1 {
 		t.Fatalf("armed %d times, want once", armed)
+	}
+}
+
+// The choice for Kill blocking goes to the tracer before the policies of the same push,
+// so it applies although they are refused. Policies without it mean that nobody chose; a
+// bundle without policies says nothing about it.
+func TestApplyEBPFBundleKillBlocking(t *testing.T) {
+	mgrWas, setWas := ebpfGRPCTraceMgr, setKillBlocking
+	t.Cleanup(func() { ebpfGRPCTraceMgr, setKillBlocking = mgrWas, setWas })
+	ebpfGRPCTraceMgr = wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+	var got []string // the choice, and the policies in force when it arrived
+	setKillBlocking = func(tm *wafebpf.TraceManager, choice *bool) {
+		s := "nobody"
+		if choice != nil {
+			s = fmt.Sprint(*choice)
+		}
+		got = append(got, fmt.Sprintf("%s/%d", s, len(tm.ListPolicies())))
+	}
+	const policies = `{"trace_policies":[{"id":5,"name":"p","action":"alert"}]`
+	for _, tc := range []struct{ payload, call, err string }{
+		{policies + `,"kill_blocking":true}`, "true/0", ""},
+		{`{"trace_policies":[{"id":6}],"kill_blocking":false}`, "false/1", "policy name is required"},
+		{policies + `}`, "nobody/1", ""},
+		{`{"ebpf_state":{}}`, "", ""},
+		{`{"trace_policies":[],"kill_blocking":"yes"}`, "", "kill_blocking must be true or false"},
+		{`{"trace_policies":[],"kill_blocking":null}`, "", "kill_blocking must be true or false"},
+	} {
+		got = nil
+		err := applyEBPFBundleWith([]byte(tc.payload), 0, false)
+		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: error %v, want %q", tc.payload, err, tc.err)
+		}
+		if want := strings.Fields(tc.call); !slices.Equal(got, want) {
+			t.Errorf("%s: choice calls %q, want %q", tc.payload, got, want)
+		}
+	}
+	if n := len(ebpfGRPCTraceMgr.ListPolicies()); n != 1 {
+		t.Errorf("%d policies in force after the refused bundles, want 1", n)
 	}
 }

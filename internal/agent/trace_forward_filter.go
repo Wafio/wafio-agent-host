@@ -240,5 +240,5 @@ func fillTraceForwardStatus(st *wafebpf.TraceStatus) {
 
 // hostAgentFeatures are the Hello features of the host agent's stream.
 func hostAgentFeatures() []string {
-	return []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature, tracefilter.CorrelationEnforcementFeature, hostpolicy.EnforcementCoverageFeature}
+	return []string{telemetryDemandFeature, tracefilter.TraceForwardFilterFeature, tracefilter.CorrelationEnforcementFeature, hostpolicy.EnforcementCoverageFeature, hostpolicy.KillBlockingFeature}
 }

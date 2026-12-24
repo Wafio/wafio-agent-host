@@ -635,7 +635,8 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 		return nil
 	}
 	// Host/eBPF agents receive BundleUpdate for two kinds of payloads:
-	//   - {"trace_policies": [...]}:      enforcement policy sync
+	//   - {"trace_policies": [...]}:      enforcement policy sync, with
+	//     "kill_blocking" beside it once somebody chose
 	//   - {"ebpf_state": {...}}:          desired eBPF state push
 	err := apply(bundle)
 	ack := &agentv1.CommandAck{CommandId: bundle.GetCommandId(), Ok: err == nil}

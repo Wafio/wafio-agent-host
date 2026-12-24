@@ -9,8 +9,11 @@ import (
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
-// rearmXDP is replaced in tests.
-var rearmXDP = (*wafebpf.Manager).RearmXDP
+// rearmXDP and setKillBlocking are replaced in tests.
+var (
+	rearmXDP        = (*wafebpf.Manager).RearmXDP
+	setKillBlocking = (*wafebpf.TraceManager).SetKillBlocking
+)
 
 // applyEBPFBundle is the single dispatcher for all BundleUpdate payloads
 // received by the eBPF/host agent. It routes to the appropriate handler
@@ -33,6 +36,19 @@ func applyEBPFBundleWith(bundleJSON []byte, generation int64, save bool) (result
 	var state *ebpfDesiredState
 	scopedSkipped := 0
 	policyRaw, hasPolicies := keys["trace_policies"]
+	// The choice goes in first, so that a refused policy set does not hold back an
+	// "off". Policies pushed without it mean that nobody chose.
+	if raw, ok := keys["kill_blocking"]; ok || hasPolicies {
+		var choice *bool
+		if ok {
+			if err := json.Unmarshal(raw, &choice); err != nil || choice == nil {
+				return fmt.Errorf("kill_blocking must be true or false")
+			}
+		}
+		if ebpfGRPCTraceMgr != nil {
+			setKillBlocking(ebpfGRPCTraceMgr, choice)
+		}
+	}
 	if hasPolicies {
 		if policies, err = parseBundlePolicies(policyRaw); err != nil {
 			return err
@@ -95,7 +111,7 @@ func parseHostBundleSections(bundleJSON []byte) (map[string]json.RawMessage, err
 		return nil, fmt.Errorf("empty host bundle")
 	}
 	for kind := range keys {
-		if kind != "trace_policies" && kind != "ebpf_state" {
+		if kind != "trace_policies" && kind != "kill_blocking" && kind != "ebpf_state" {
 			return nil, fmt.Errorf("unsupported host bundle section %q", kind)
 		}
 	}
