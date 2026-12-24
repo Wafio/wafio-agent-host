@@ -37,6 +37,7 @@ type socketRuntime struct {
 	conns, streams atomic.Int32
 	end            chan struct{} // ends one event stream
 	second         atomic.Bool   // a second container runs
+	die            func()        // stops listening and leaves the socket file
 }
 
 func newSocketRuntime(t *testing.T) *socketRuntime {
@@ -73,6 +74,10 @@ func newSocketRuntime(t *testing.T) *socketRuntime {
 		}),
 	}
 	srv.SetKeepAlivesEnabled(false)
+	f.die = func() {
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = srv.Close()
+	}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return f
@@ -121,6 +126,43 @@ func TestStoppedDockerIsNotConnectedTo(t *testing.T) {
 	if err := e.refresh(); err != nil {
 		t.Errorf("a lookup with a dockerd: %v", err)
 	}
+}
+
+// A dead Docker that left its socket file behind is given up after a while, for
+// the next runtime. While something listens on the socket it is waited for.
+func TestDeadDockerWithItsSocketFileIsGivenUp(t *testing.T) {
+	var up atomic.Bool
+	up.Store(true)
+	gateWithDockerd(t, func(string) bool { return up.Load() })
+	f := newSocketRuntime(t)
+	e := NewContainerEnricher()
+	e.setSocket(f.sock)
+	if err := e.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	up.Store(false)
+	longAgo := func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !e.goneSince.IsZero() {
+			e.goneSince = time.Now().Add(-dockerGrace)
+		}
+	}
+	waits := func(when string, want bool) {
+		t.Helper()
+		longAgo()
+		if err := e.refresh(); !errors.Is(err, errDockerAway) {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if e.Available() != want {
+			t.Fatalf("%s: the runtime is waited for %t, want %t", when, e.Available(), want)
+		}
+	}
+	waits("stopped, the socket held", true)
+	waits("stopped for longer, the socket held", true)
+	f.die()
+	waits("just gone", true)
+	waits("gone for longer", false)
 }
 
 // While a dockerd is away the agent makes no connection, and it follows a

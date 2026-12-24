@@ -59,6 +59,9 @@ type ContainerEnricher struct {
 	refreshInterval time.Duration
 	available       bool
 	served          string // the socket whose list the maps last came from
+	// goneSince is when the socket of an away Docker was first found with
+	// nothing listening on it, zero otherwise.
+	goneSince time.Time
 
 	// Cgroup ancestry. byRoot: CgroupRoot → container; unmatched: IDs a
 	// rescan found outside every container, with the time it did. cgroupFS
@@ -485,9 +488,19 @@ func (e *ContainerEnricher) refresh() error {
 		// Socket dead: mark unavailable and advance to the next candidate so
 		// the next tick probes it (runtime may have started or stopped). The
 		// dockerd that answered here and is away now is waited for instead,
-		// and what is known of its containers stays.
+		// and what is known of its containers stays, unless its socket has been
+		// left with nothing listening.
+		away := errors.Is(err, errDockerAway)
+		_, _, socket := e.runtime()
+		gone := away && !listenedOn("/proc", socket)
 		e.mu.Lock()
-		wait := errors.Is(err, errDockerAway) && e.served == e.socketPath
+		switch {
+		case !gone:
+			e.goneSince = time.Time{}
+		case e.goneSince.IsZero():
+			e.goneSince = time.Now()
+		}
+		wait := away && e.served == e.socketPath && (!gone || time.Since(e.goneSince) < dockerGrace)
 		if !wait {
 			e.available = false
 		}

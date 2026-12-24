@@ -641,7 +641,9 @@ whatever runs, so a restart or an upgrade of the agent can start a Docker that
 you stopped by hand. After that the agent connects only while a `dockerd`
 accepts connections on the socket, so a Docker that you stop stays stopped. To
 keep it stopped across a restart of the agent too, stop `docker.socket`. A
-socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case.
+socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case. A Docker
+socket that nothing listens on, as a dead Docker without `docker.socket` leaves
+it, is given up for Podman's within a minute.
 
 A container that stops keeps its name for 30 s more, so that its last events
 still carry it.

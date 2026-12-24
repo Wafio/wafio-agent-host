@@ -19,6 +19,10 @@ import (
 // dockerPoll is how often the agent looks for the dockerd it waits for.
 const dockerPoll = time.Second
 
+// dockerGrace is how long a Docker whose socket nothing listens on is waited
+// for: it is restarting, or it is dead and left its socket file behind.
+const dockerGrace = 10 * time.Second
+
 var errDockerAway = errors.New("dockerd is stopped or stopping: not connecting, a connection would start it")
 
 // dockerGate is one for the process: a control plane stream may build an
@@ -89,6 +93,13 @@ func dockerdServes(procRoot, path string) bool {
 		}
 	}
 	return false
+}
+
+// listenedOn reports whether anything listens on the socket at path: dockerd,
+// or systemd for a Docker that it starts on a connection.
+func listenedOn(procRoot, path string) bool {
+	file, err := os.Stat(path)
+	return err == nil && len(listeningSockets(filepath.Join(procRoot, "net", "unix"), file)) > 0
 }
 
 // listeningSockets are the fd link texts of the sockets that the unix socket
