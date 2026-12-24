@@ -1323,9 +1323,29 @@ func connectRace(t *testing.T, events *ringbuf.Reader, beside func(tid int), sha
 	}
 }
 
+// quietThread keeps the test on its thread and blocks the signal there with which Go
+// interrupts a goroutine: the kernel would make a waiting connect again, a second event.
+func quietThread(t *testing.T) {
+	t.Helper()
+	const bit = uint(unix.SIGURG) - 1
+	var before, urgent unix.Sigset_t
+	urgent.Val[bit/64] = 1 << (bit % 64)
+	runtime.LockOSThread()
+	if err := unix.PthreadSigmask(unix.SIG_BLOCK, &urgent, &before); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.PthreadSigmask(unix.SIG_SETMASK, &before, nil); err != nil {
+			t.Error(err)
+		}
+		runtime.UnlockOSThread()
+	})
+}
+
 // On a host where cgroup programs send every connection and message elsewhere, each
 // leaves one event, with the address that the program asked for.
 func TestKernelConnectRewritten(t *testing.T) {
+	quietThread(t)
 	_, events := attachedTrace(t)
 	const root, asked, used = "/sys/fs/cgroup", 9, 10
 	group, err := os.MkdirTemp(root, "wafio-itest-")
