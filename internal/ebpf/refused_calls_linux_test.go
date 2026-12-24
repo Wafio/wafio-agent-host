@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +44,9 @@ type refusedCall struct {
 	allowed []uint32
 	// blockingOnly: a refusal leaves its event only while Kill blocking is on.
 	blockingOnly bool
-	// uncached: the call names a file that the kernel has to look up (freshLayers).
+	// uncached: the call names a file that the kernel has to look up (freshLayers). It asks
+	// first whether the call may create one, so through io_uring and from 32-bit code a
+	// refusal leaves one more event.
 	uncached bool
 }
 
@@ -102,10 +107,10 @@ var refusedCalls = []refusedCall{
 
 // A call leaves one event, and one kill where a policy names it, whether the kernel lets it
 // through, Kill blocking refuses it or another security module does: as a system call,
-// through io_uring and from 32-bit code.
+// through io_uring and from 32-bit code. refusedCall.uncached says which leave two.
 func TestKernelRefusedCalls(t *testing.T) {
 	tm, dir, refuse := refusedCallLab(t)
-	watched, outside := filepath.Join(dir, "watched")+"/", filepath.Join(dir, "outside")+"/"
+	watched := filepath.Join(dir, "watched") + "/"
 	policy := func(id uint32, name string, types ...string) EnforcementPolicy {
 		return EnforcementPolicy{ID: id, Name: name, Enabled: true, Action: "kill", EventTypes: types, EnforcementCoverage: "full"}
 	}
@@ -123,14 +128,10 @@ func TestKernelRefusedCalls(t *testing.T) {
 			if err := tm.ReplacePolicies(nil); err != nil {
 				t.Fatal(err)
 			}
+			checkProbesOnDemand(t, tm, "no policy", nil) // one on its way off comes back late
 			blocking := mode == "Kill blocking"
 			tm.SetKillBlocking(&blocking)
-			if err := errors.Join(os.RemoveAll(watched), os.RemoveAll(outside), os.MkdirAll(watched+"directory", 0o700)); err != nil {
-				t.Fatal(err)
-			}
-			for _, path := range []string{watched + "f", watched + "u1", watched + "u2", watched + "u3", watched + "r1", watched + "r2", watched + "r3", outside + "r"} {
-				writeFile(t, path, "", 0o600)
-			}
+			refusedCallFiles(t, dir)
 			if err := tm.ReplacePolicies(policies); err != nil {
 				t.Fatal(err)
 			}
@@ -148,6 +149,8 @@ func TestKernelRefusedCalls(t *testing.T) {
 					want = nil
 				} else if !refused && tc.allowed != nil {
 					want = tc.allowed
+				} else if tc.uncached && tc.call != 0 && mode != "let through" {
+					want = []uint32{tc.typ, tc.typ}
 				}
 				var before func(uint32)
 				if mode == "another module" {
@@ -167,12 +170,26 @@ func TestKernelRefusedCalls(t *testing.T) {
 					t.Errorf("%s: answered %q, killed %t", tc.how, answer, killed)
 				}
 				got, marks, kills := refusedCallEvents(tm, pid, len(want))
-				if !slices.Equal(got, want) || kills != len(want) || slices.Equal(want, []uint32{tc.typ}) && marks[0] != tc.mark() {
+				unmarked := func(mark string) bool { return mark != tc.mark() }
+				if !slices.Equal(got, want) || kills != len(want) || !slices.Equal(want, tc.allowed) && slices.ContainsFunc(marks, unmarked) {
 					t.Errorf("%s: events of type %v (%q), want %v (%q), %d kills", tc.how, got, marks, want, tc.mark(), kills)
 				}
 			}
 		})
 	}
+}
+
+// refusedCallFiles makes the files anew that makeRefusedCall names.
+func refusedCallFiles(t *testing.T, dir string) {
+	t.Helper()
+	watched, outside := filepath.Join(dir, "watched"), filepath.Join(dir, "outside")
+	if err := errors.Join(os.RemoveAll(watched), os.RemoveAll(outside), os.MkdirAll(watched+"/directory", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"f", "u1", "u2", "u3", "r1", "r2", "r3"} {
+		writeFile(t, filepath.Join(watched, name), "", 0o600)
+	}
+	writeFile(t, filepath.Join(outside, "r"), "", 0o600)
 }
 
 // refusedCallLab starts a trace manager for refusedCallHelper. refuse has another security
@@ -184,7 +201,8 @@ func refusedCallLab(t *testing.T) (tm *TraceManager, dir string, refuse func(pid
 	if err := os.Symlink(testBinary(t), filepath.Join(dir, refusedName)); err != nil { // the name of the process
 		t.Fatal(err)
 	}
-	return tm, dir, otherModule(t)
+	other := otherModule(t)
+	return tm, dir, func(pid uint32) { other(pid) }
 }
 
 // freshLayers mounts an overlay on a directory, with the file "there" and a "link" to it. The
@@ -283,8 +301,8 @@ func TestKernelRefusedCreateIsACandidate(t *testing.T) {
 }
 
 // The kernel asks whether an open may create its file before it looks for a name that it has
-// not cached. The open of a file that is there leaves one event all the same, each time, and
-// one that a link leads to another file leaves both names.
+// not cached. The open of a file that is there leaves an event for the question and one for
+// the file, which has another name behind a link.
 func TestKernelRefusedCreateOfAFileThatIsThere(t *testing.T) {
 	coll, events := attachedTrace(t)
 	attachOpenedFile(t, coll)
@@ -297,8 +315,8 @@ func TestKernelRefusedCreateOfAFileThatIsThere(t *testing.T) {
 		name string
 		want []string
 	}{
-		{"there", []string{"there"}},
-		{"there", []string{"there"}},
+		{"there", []string{"there", "there"}},
+		{"there", []string{"there"}}, // cached now
 		{"link", []string{"link", "there"}},
 	} {
 		path, err := unix.BytePtrFromString(dir + "/fresh/" + step.name)
@@ -323,6 +341,142 @@ func TestKernelRefusedCreateOfAFileThatIsThere(t *testing.T) {
 			t.Errorf("%s: events of %v, want %v", step.name, got, step.want)
 		}
 	}
+}
+
+// An open leaves its event whatever the thread was refused before: here the creation of the
+// file that it opens now.
+func TestKernelOpenAfterARefusedCreate(t *testing.T) {
+	coll, events := attachedTrace(t)
+	attachOpenedFile(t, coll)
+	refuse := otherModule(t)
+	base := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		before func(dir string, by *opener) (*opener, string)
+	}{
+		{"the same path", func(dir string, by *opener) (*opener, string) { return by, dir + "/made" }},
+		{"the directory has another name", func(dir string, by *opener) (*opener, string) {
+			if err := os.Rename(dir, dir+"-renamed"); err != nil {
+				t.Fatal(err)
+			}
+			return by, dir + "-renamed/made"
+		}},
+		{"the directory is mounted elsewhere", func(dir string, by *opener) (*opener, string) {
+			on := dir + "-mounted"
+			if err := errors.Join(os.Mkdir(on, 0o700), unix.Mount(dir, on, "", unix.MS_BIND, "")); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = unix.Unmount(on, unix.MNT_DETACH) })
+			return by, on + "/made"
+		}},
+		{"a later process with the same PID", func(dir string, by *opener) (*opener, string) {
+			return by.successor(t), dir + "/made"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp(base, "dir")
+			if err != nil {
+				t.Fatal(err)
+			}
+			by := startOpener(t)
+			pid := by.cmd.Process.Pid
+			allow := refuse(uint32(pid))
+			if answer := by.open(t, unix.O_WRONLY|unix.O_CREAT, dir+"/made"); answer != "EPERM" {
+				t.Fatalf("a new file: %q, want EPERM", answer)
+			}
+			allow()
+			writeFile(t, dir+"/made", "", 0o600)
+			by, path := tc.before(dir, by)
+			drainEvents(events)
+			if answer := by.open(t, unix.O_RDONLY, path); answer != "" {
+				t.Fatal(answer)
+			}
+			var got []string
+			for _, e := range processEvents(events, pid) {
+				if e.EventType == TraceOpen && e.call() == 23 {
+					got = append(got, unix.ByteSliceToString(e.Filename[:]))
+				}
+			}
+			if !slices.Equal(got, []string{path}) {
+				t.Errorf("events of %q, want one of %s", got, path)
+			}
+		})
+	}
+}
+
+const openerEnv = "WAFIO_TEST_OPENER"
+
+// opener is a process whose first thread makes 32-bit opens.
+type opener struct {
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	answers *bufio.Reader
+}
+
+func init() {
+	if os.Getenv(openerEnv) == "" {
+		return
+	}
+	runtime.LockOSThread() // init runs in the first thread, whose ID is the PID
+	for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
+		how, path, _ := strings.Cut(lines.Text(), " ")
+		flags, err := strconv.ParseUint(how, 10, 32)
+		if err == nil {
+			err = call32(new(testing.T), 5, func(low func([]byte) uint32) []uint32 { return []uint32{low([]byte(path)), uint32(flags), 0o600} })
+		}
+		var errno unix.Errno
+		if errors.As(err, &errno) {
+			fmt.Println(unix.ErrnoName(errno))
+		} else {
+			fmt.Println()
+		}
+	}
+	os.Exit(0)
+}
+
+func startOpener(t *testing.T) *opener {
+	t.Helper()
+	cmd := exec.Command(testBinary(t))
+	cmd.Env = append(os.Environ(), openerEnv+"=1")
+	in, inErr := cmd.StdinPipe()
+	out, outErr := cmd.StdoutPipe()
+	if err := errors.Join(inErr, outErr, cmd.Start()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = in.Close(), cmd.Wait() })
+	return &opener{cmd: cmd, in: in, answers: bufio.NewReader(out)}
+}
+
+// open returns the name of the error, "" for none.
+func (o *opener) open(t *testing.T, flags int, path string) string {
+	t.Helper()
+	if _, err := fmt.Fprintf(o.in, "%d %s\n", flags, path); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := o.answers.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(answer)
+}
+
+// successor ends the process and starts another one with its PID.
+func (o *opener) successor(t *testing.T) *opener {
+	t.Helper()
+	pid := o.cmd.Process.Pid
+	if err := errors.Join(o.in.Close(), o.cmd.Wait()); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 { // another process can take the number first
+		if err := os.WriteFile("/proc/sys/kernel/ns_last_pid", []byte(strconv.Itoa(pid-1)), 0); err != nil {
+			t.Fatal(err)
+		}
+		if next := startOpener(t); next.cmd.Process.Pid == pid {
+			return next
+		}
+	}
+	t.Fatalf("no process got the PID %d", pid)
+	return nil
 }
 
 // refusedCallEvents waits for the events of a process that ended, on calls to files and
@@ -356,8 +510,8 @@ func refusedCallEvents(tm *TraceManager, pid uint32, want int) (types []uint32, 
 }
 
 // otherModule stands for a security module that is not the agent's: programs of the test
-// that refuse a process what its policies name.
-func otherModule(t *testing.T) (refuse func(pid uint32)) {
+// that refuse a process what its policies name, until allow.
+func otherModule(t *testing.T) (refuse func(pid uint32) (allow func())) {
 	t.Helper()
 	pids, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Hash, KeySize: 4, ValueSize: 4, MaxEntries: 256})
 	if err != nil {
@@ -389,9 +543,14 @@ func otherModule(t *testing.T) (refuse func(pid uint32)) {
 		}
 		t.Cleanup(func() { _ = l.Close() })
 	}
-	return func(pid uint32) {
+	return func(pid uint32) func() {
 		if err := pids.Put(pid, uint32(1)); err != nil {
 			t.Fatal(err)
+		}
+		return func() {
+			if err := pids.Delete(pid); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

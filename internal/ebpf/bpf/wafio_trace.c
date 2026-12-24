@@ -599,8 +599,7 @@ struct {
  * IDs share a slot at that moment cost one more event: a mark counts only in the call it
  * names, as they can leave one of the other's call. A sendto or an accept4 that ends before
  * that function leaves its mark to the next one of the thread. TRACE_NR_CONNECTS is the mark
- * of a connect that trace_socket_connect recorded, for trace_tcp_connect, and
- * TRACE_NR_CREATES that of a file that trace_refused_create did, for trace_opened_file. */
+ * of a connect that trace_socket_connect recorded, for trace_tcp_connect. */
 struct trace_called {
     __u64 thread;
     __u64 nr;
@@ -613,12 +612,6 @@ struct {
     __type(value, struct trace_called);
     __uint(max_entries, TRACE_CALLED_SLOTS);
 } trace_called SEC(".maps");
-
-static __always_inline struct trace_called *trace_called_slot(__u64 thread)
-{
-    __u32 slot = (__u32)thread & (TRACE_CALLED_SLOTS - 1);
-    return bpf_map_lookup_elem(&trace_called, &slot);
-}
 
 /* tgid -> start time and exec count of a process already reported for a 32-bit or x32 call. */
 struct {
@@ -1679,7 +1672,6 @@ static __always_inline void trace_open_flush(void)
 #define TRACE_X32_SYSCALL_BIT 0x40000000
 #define TRACE_NO_CALL     ((__u64)-1)
 #define TRACE_NR_CONNECTS ((__u64)-2) /* in trace_called only: trace_socket_connect */
-#define TRACE_NR_CREATES  ((__u64)-3) /* in trace_called only: trace_refused_create */
 #define TRACE_NO_FD       ((__u32)-1)
 #define TRACE_ENOSYS      38
 
@@ -1902,29 +1894,6 @@ static __always_inline int trace_open_own(struct wafio_event *evt, __u32 flags, 
     return 1;
 }
 
-/* A name in its directory, for trace_called. */
-static __always_inline void trace_name_words(__u64 *to, const struct dentry *d)
-{
-    to[0] = (__u64)BPF_CORE_READ(d, d_parent);
-    to[1] = BPF_CORE_READ(d, d_name.hash_len);
-}
-
-/* Whether trace_refused_create recorded this open already. The kernel asks whether the
- * open may create a file before it looks for a name that it has not cached, and opens the
- * one it finds.
- * shortcut: the mark of an open that found none also takes the event of the thread's next
- * such open when that names the same file. */
-static __always_inline int trace_open_recorded(__u64 thread, const struct dentry *d)
-{
-    __u64 to[2];
-    struct trace_called *c = trace_called_slot(thread);
-    if (!c || c->thread != thread || c->nr != TRACE_NR_CREATES)
-        return 0;
-    c->thread = 0;
-    trace_name_words(to, d);
-    return c->to[0] == to[0] && c->to[1] == to[1];
-}
-
 /* An open that no event waits for leaves one of its own, named after its file: that of
  * a 32-bit program, through io_uring, by a file handle, or while trace_open_pending is
  * full. A kernel thread opens for others. */
@@ -1952,8 +1921,7 @@ int trace_opened_file(struct pt_regs *ctx)
         struct task_struct *task = (void *)bpf_get_current_task();
         if ((BPF_CORE_READ(task, flags) & TRACE_PF_KTHREAD) ||
             trace_mount_internal(mnt) ||
-            !should_trace(TRACE_EVENT_OPEN, SEV_INFO) ||
-            trace_open_recorded(key, at.dentry))
+            !should_trace(TRACE_EVENT_OPEN, SEV_INFO))
             return 0;
     }
     int start = trace_file_path((__u64)at.dentry, (__u64)mnt, zero);
@@ -1968,7 +1936,8 @@ int trace_opened_file(struct pt_regs *ctx)
 }
 
 /* security_path_mknod(directory, name, mode, device): such an open that may not create its
- * file gets to security_file_open only when the file exists (trace_open_recorded). */
+ * file gets to security_file_open only when the file is there: the kernel asks here before it
+ * looks for a name that it has not cached. Then both leave an event. */
 SEC("fexit/security_path_mknod")
 int trace_refused_create(__u64 *ctx)
 {
@@ -1987,12 +1956,6 @@ int trace_refused_create(__u64 *ctx)
     __u32 nameless = trace_name_file(evt, trace_file_path(name, (__u64)mnt, scratch));
     /* The flags of the open are not known here: O_WRONLY | O_CREAT. */
     if (trace_open_own(evt, 0101, nameless, TRACE_CALL_OPENED)) {
-        struct trace_called *c = trace_called_slot(key);
-        if (c) {
-            c->nr = TRACE_NR_CREATES;
-            trace_name_words(c->to, (const struct dentry *)name);
-            c->thread = key;
-        }
         trace_to_scratch(evt); /* trace_route scans the path there */
         submit_event_routed(evt, 1);
     }
@@ -3336,6 +3299,12 @@ static __always_inline void trace_addr_words(__u64 *to, const struct trace_socka
         to[1] = w[2] | (__u64)w[3] << 32;
         to[2] = w[4] | (__u64)w[5] << 32;
     }
+}
+
+static __always_inline struct trace_called *trace_called_slot(__u64 thread)
+{
+    __u32 slot = (__u32)thread & (TRACE_CALLED_SLOTS - 1);
+    return bpf_map_lookup_elem(&trace_called, &slot);
 }
 
 /* This thread enters a call that has an event. */

@@ -368,6 +368,12 @@ another path behind a hard link, a bind mount or a second mount of its file syst
 policy that names the first path does not match it there. The kernel names files only while
 a policy with full coverage can match an open, which then costs about 1 microsecond more.
 
+An open with `O_CREAT`, through io_uring or of a 32-bit program, can leave two events when a
+security module does not let it create files there. The kernel asks the module before it looks
+for a name that it has not cached, and then opens the file that it finds. The second event
+has the path of that file, which behind a symbolic link is another one than the first. A Kill
+policy that names both logs two kills.
+
 A relative exec path stays as the process wrote it in the event, which also carries
 the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
 and operations on paths of more than 255 bytes for a policy with full coverage only (see
@@ -702,7 +708,9 @@ The trace does not record:
 - a message that a security module refuses while Kill blocking is off, except one of
   `sendto()`;
 - a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
-  attach BPF programs to the exit of its functions, which BPF-LSM needs as well.
+  attach BPF programs to the exit of its functions, which BPF-LSM needs as well;
+- an open through io_uring or of a 32-bit program while no policy with full coverage can
+  match an open, also one that Kill blocking refuses for a policy with standard coverage.
 
 BPF-LSM denies the file operations and a `socket` among them all the same. It has no
 program for `bind` and `listen`, so a Kill policy on those never denies. A host whose
