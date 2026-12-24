@@ -347,16 +347,16 @@
     "SG"
    ],
    "prefixes": [],
-   "degraded_code": "",
+   "degraded_code": "GEO_DATASET_MISSING",
    "writes": [
     "unblock CN",
     "block ID",
     "block SG",
-    "ranges block ID,SG 0"
+    "ranges block  0"
    ],
-   "status_code": "",
-   "status_state": "",
-   "status_reason": ""
+   "status_code": "GEO_DATASET_MISSING",
+   "status_state": "ranges_cleared",
+   "status_reason": "no GeoIP country database is loaded on the host agent (security data geoip-country): the blocked countries are not blocked"
   },
   "differs": {
    "reason": "Only the addresses looked up in the GeoIP country database reach the blocked-country map, so without a database no country is blocked. The status says so instead of reporting success.",

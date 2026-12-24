@@ -730,6 +730,7 @@
     "severity": 0,
     "severity_name": "info",
     "comm": "bash",
+    "args": "0 bytes at 0x0",
     "flags": 7,
     "description": "mprotect(RWX) — W^X violation (JIT runtimes do this; shellcode indicator otherwise)",
     "action": 0,

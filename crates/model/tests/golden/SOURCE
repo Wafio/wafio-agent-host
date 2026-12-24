@@ -1,10 +1,10 @@
 # Copies of files that go test -update writes in the control plane's shared module.
 # Do not edit them here: change the Go test, run it and copy the files again.
 repo: Wafio/wafio-cp-backend
-version: shared/v0.5.0
-commit: 6269dad41e6eb26f782568d9882c066161c46ffb
+version: shared/v0.8.0
+commit: 59ba42fd17b4c5233a1e1eed7a614c6c96ff6994
 path: shared/testdata/hostagent/hostpolicy
-file: codes.json 2878ac54aefc42d2bbf4a04b2a74557638de208b44dcab1c1b8ff6a8d7579648
+file: codes.json 9c53c6618a505807fd744c9dec4c954be09d8fa88bc5149d680ef80d0501d758
 file: comm_terms.json c42bf9d59cd775f3c4252332641169b1e32db1ca0d0d285c97a4b6b88a9450f4
 file: config_validation.json 4efdb9e342fe10835d0602b24c7564db16338558c6bebb7ee7c7a642ee62b9d5
 file: egress_capacity.json 11da8f18fa427dd6938a88dc14934162448883668377334bba49662ba4a5d373
@@ -12,7 +12,7 @@ file: geo_capacity.json 2c9d1b45e99d44162a9f5f2b5b191d0a24d016cc9b60f8a881b26822
 file: geo_merge.json f44a78d1d5a3e212c166bda6aa232af422db0dc9c05907510cb366e2c6a62100
 file: geo_names.json 8fbe50b5bbf8240f862dcfd8baf04ddd9e0e3857bb9a369f8d26fc16c63aa6e4
 file: geo_networks.json 1076c435a0c43a5834514532afe2e92e8a0a85b4ea0bff5ffbc6bfe7e8a03af9
-file: guard.json 0cbdb14fd137ca9d6360e4a0d9373b436f3f139d9d7ec698a61efa56cb3c713f
+file: guard.json 40f90e32f2560933aa328002395912723134d98d8ea3e37407775bb5beeb93aa
 file: list_count.json 42148ab4dfd82b948a12c145839360a41d70210fc53f818e12b5afd2d36c1033
 file: list_deadlines.json e9c50bc5dbd521cdcbdaaf916c912c5c745cb1414bb0c789cce449a88999f3c8
 file: policies.json cdf3eb62485908958d7b7092c4ad0bfd59e541a04580a0c3afea6abc40aa798a

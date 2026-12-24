@@ -720,7 +720,7 @@
   }
  },
  {
-  "name": "a refused state leaves the policies alone",
+  "name": "a refused state does not hold back the policies",
   "input": {
    "bundle_json": "{\"trace_policies\":[],\"ebpf_state\":{\"geo_mode\":\"deny\"}}",
    "generation": 7,
@@ -728,31 +728,7 @@
   },
   "expected": {
    "error": "apply refused (GEO_MODE_INVALID): geo mode must be \"block\" or \"allow\" (got \"deny\"); the previous firewall policy stays in force",
-   "policies": [
-    {
-     "id": 1,
-     "name": "before",
-     "description": "",
-     "enabled": true,
-     "event_types": [
-      "execve"
-     ],
-     "min_severity": "",
-     "match_comm": "nc",
-     "match_comm_mode": "substring",
-     "match_filename": "",
-     "match_uid": null,
-     "match_dest_port": "",
-     "action": "alert",
-     "kernel_enforce": false,
-     "kernel_enforce_requested": false,
-     "auto_downgraded": false,
-     "enforcement_mode": "userspace",
-     "created_at": "",
-     "updated_at": "",
-     "hit_count": 0
-    }
-   ],
+   "policies": [],
    "last_good_saved": false,
    "policy_source": {
     "source": "default"

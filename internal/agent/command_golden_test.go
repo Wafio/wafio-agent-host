@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -178,14 +179,12 @@ func TestGoldenDerivedSettings(t *testing.T) {
 	}
 	for _, path := range []string{"", "  ", " /state.json "} {
 		t.Setenv(envFirewallStateFile, path)
-		files := firewallStateFiles()
-		add("firewall state "+path, derivedInput{Env: env{envFirewallStateFile: path}}, files)
+		files, _ := firewallStateFiles()
 		if strings.TrimSpace(path) == "" {
-			cases[len(cases)-1].Differs = &golden.Difference{
-				Reason:   "a directory of the agent's own before the one other units use",
-				Expected: []string{files[0], "/run/wafio-host-agent/firewall-last-good.json", files[1]},
-			}
+			// Read only on a host without a directory of the agent's own, which a test host may have.
+			files = append(slices.Clone(files), sharedFirewallStateFile)
 		}
+		add("firewall state "+path, derivedInput{Env: env{envFirewallStateFile: path}}, files)
 	}
 	for _, in := range []derivedInput{
 		{Env: env{"XDG_RUNTIME_DIR": "/run/user/0"}}, {Env: env{}},
@@ -194,12 +193,7 @@ func TestGoldenDerivedSettings(t *testing.T) {
 	} {
 		t.Setenv("WAFIO_CONTAINER_SOCKET", in.Env["WAFIO_CONTAINER_SOCKET"])
 		t.Setenv("XDG_RUNTIME_DIR", in.Env["XDG_RUNTIME_DIR"])
-		got := containerSocketCandidates()
-		add("container sockets "+strconv.Itoa(len(cases)), in, got)
-		if in.Env["XDG_RUNTIME_DIR"] == "" {
-			cases[len(cases)-1].Differs = &golden.Difference{
-				Reason: "no rootless candidate without a runtime directory", Expected: got[:2]}
-		}
+		add("container sockets "+strconv.Itoa(len(cases)), in, containerSocketCandidates())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

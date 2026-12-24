@@ -133,8 +133,9 @@
        "action": "action",
        "reason": "reason",
        "tcp_flags": "tcp_flags",
-       "pkt_len": 11,
-       "rule_id": 12,
+       "icmp_type": 0,
+       "pkt_len": 13,
+       "rule_id": 14,
        "geo_mode": "geo_mode"
       },
       {
@@ -333,8 +334,9 @@
         "action": "action",
         "reason": "reason",
         "tcp_flags": "tcp_flags",
-        "pkt_len": 11,
-        "rule_id": 12,
+        "icmp_type": 0,
+        "pkt_len": 13,
+        "rule_id": 14,
         "geo_mode": "geo_mode"
        },
        {
@@ -635,8 +637,9 @@
        "action": "action",
        "reason": "reason",
        "tcp_flags": "tcp_flags",
-       "pkt_len": 11,
-       "rule_id": 12,
+       "icmp_type": 0,
+       "pkt_len": 13,
+       "rule_id": 14,
        "geo_mode": "geo_mode"
       },
       {
@@ -835,8 +838,9 @@
         "action": "action",
         "reason": "reason",
         "tcp_flags": "tcp_flags",
-        "pkt_len": 11,
-        "rule_id": 12,
+        "icmp_type": 0,
+        "pkt_len": 13,
+        "rule_id": 14,
         "geo_mode": "geo_mode"
        },
        {

@@ -26,7 +26,7 @@
     "runs": 0
    },
    {
-    "output": "Added lsm=lockdown,capability,landlock,yama,apparmor,bpf to the kernel command line ($DIR/default/grub.d/99-wafio-bpf-lsm.cfg) and ran update-grub.\nDenial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nReboot to start the kernel with BPF-LSM. Until then Kill policies only kill.\n",
+    "output": "Added lsm=lockdown,capability,landlock,yama,apparmor,bpf to the kernel command line ($DIR/default/grub.d/99-wafio-bpf-lsm.cfg) and ran update-grub.\nDenial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nReboot to start the kernel with BPF-LSM. Until then Kill policies only kill.\nIf blocking was turned off in the dashboard, turn it on there.\n",
     "error": "",
     "drop_in": "# Written by wafio-host-agent lsm enable: the kernel's LSM list plus bpf, so Kill\n# policies can deny through BPF-LSM. Remove with wafio-host-agent lsm disable.\nGRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX lsm=lockdown,capability,landlock,yama,apparmor,bpf\"\n",
     "env": "WAFIO_INTERFACE=ens3\nWAFIO_LSM_DENY=1\n",
@@ -42,12 +42,12 @@
     "runs": 1
    },
    {
-    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg and ran update-grub; the kernel drops BPF-LSM at the next reboot.\n",
+    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nRestarting wafio-host-agent.service, if it runs, to stop denying now. Kills pause for the seconds this takes.\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg and ran update-grub; the kernel drops BPF-LSM at the next reboot.\n",
     "error": "",
     "drop_in": null,
     "env": "WAFIO_INTERFACE=ens3\nWAFIO_LSM_DENY=0\n",
     "mode": "0640",
-    "runs": 2
+    "runs": 3
    },
    {
     "output": "Kernel LSMs: lockdown,capability,landlock,yama,apparmor (not running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY=0 in $DIR/wafio/host-agent.env\n",
@@ -55,7 +55,7 @@
     "drop_in": null,
     "env": "WAFIO_INTERFACE=ens3\nWAFIO_LSM_DENY=0\n",
     "mode": "0640",
-    "runs": 2
+    "runs": 3
    }
   ]
  },
@@ -78,7 +78,7 @@
   },
   "expected": [
    {
-    "output": "Kernel LSMs: lockdown,capability,landlock,yama,apparmor,bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (denial off)\n",
+    "output": "Kernel LSMs: lockdown,capability,landlock,yama,apparmor,bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (off unless turned on in the dashboard)\n",
     "error": "",
     "drop_in": null,
     "env": null,
@@ -86,7 +86,7 @@
     "runs": 0
    },
    {
-    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\n",
+    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\nIf blocking was turned off in the dashboard, turn it on there.\n",
     "error": "",
     "drop_in": null,
     "env": "WAFIO_LSM_DENY=1\n",
@@ -102,12 +102,12 @@
     "runs": 0
    },
    {
-    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\n",
+    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nRestarting wafio-host-agent.service, if it runs, to stop denying now. Kills pause for the seconds this takes.\n",
     "error": "",
     "drop_in": null,
     "env": "WAFIO_LSM_DENY=0\n",
     "mode": "0600",
-    "runs": 0
+    "runs": 1
    },
    {
     "output": "Kernel LSMs: lockdown,capability,landlock,yama,apparmor,bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY=0 in $DIR/wafio/host-agent.env\n",
@@ -115,7 +115,7 @@
     "drop_in": null,
     "env": "WAFIO_LSM_DENY=0\n",
     "mode": "0600",
-    "runs": 0
+    "runs": 1
    }
   ]
  },
@@ -143,7 +143,7 @@
     "runs": 0
    },
    {
-    "output": "Kernel LSMs: lockdown,yama;reboot (not running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (denial off)\n",
+    "output": "Kernel LSMs: lockdown,yama;reboot (not running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (off unless turned on in the dashboard)\n",
     "error": "",
     "drop_in": null,
     "env": null,
@@ -224,12 +224,12 @@
     "runs": 1
    },
    {
-    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\n",
-    "error": "removed $DIR/default/grub.d/99-wafio-bpf-lsm.cfg, but update-grub failed: exit status 1",
+    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nRestarting wafio-host-agent.service, if it runs, to stop denying now. Kills pause for the seconds this takes.\n",
+    "error": "systemctl try-restart wafio-host-agent.service failed (exit status 1): the agent may still deny, restart it yourself\nremoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg, but update-grub failed: exit status 1",
     "drop_in": null,
     "env": "WAFIO_LSM_DENY=0\n",
     "mode": "0600",
-    "runs": 2
+    "runs": 3
    }
   ]
  },
@@ -260,7 +260,7 @@
     "runs": 0
    },
    {
-    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\n",
+    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\nIf blocking was turned off in the dashboard, turn it on there.\n",
     "error": "",
     "drop_in": null,
     "env": "# keep\nWAFIO_LSM_DENY=1\nA=1\n",
@@ -276,12 +276,12 @@
     "runs": 0
    },
    {
-    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\n",
+    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nRestarting wafio-host-agent.service, if it runs, to stop denying now. Kills pause for the seconds this takes.\n",
     "error": "",
     "drop_in": null,
     "env": "# keep\nWAFIO_LSM_DENY=0\nA=1\n",
     "mode": "0600",
-    "runs": 0
+    "runs": 1
    },
    {
     "output": "Kernel LSMs: bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY=0 in $DIR/wafio/host-agent.env\n",
@@ -289,7 +289,7 @@
     "drop_in": null,
     "env": "# keep\nWAFIO_LSM_DENY=0\nA=1\n",
     "mode": "0600",
-    "runs": 0
+    "runs": 1
    }
   ]
  },
@@ -310,7 +310,7 @@
   },
   "expected": [
    {
-    "output": "Kernel LSMs: bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (denial off)\n",
+    "output": "Kernel LSMs: bpf (running BPF-LSM)\nGRUB drop-in: none\nWAFIO_LSM_DENY: not set in $DIR/wafio/host-agent.env (off unless turned on in the dashboard)\n",
     "error": "",
     "drop_in": null,
     "env": "#WAFIO_LSM_DENY=1",
@@ -318,7 +318,7 @@
     "runs": 0
    },
    {
-    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\n",
+    "output": "Denial is on in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=1).\nThe kernel already runs BPF-LSM. Restart the agent to start denying: systemctl restart wafio-host-agent.service\nIf blocking was turned off in the dashboard, turn it on there.\n",
     "error": "",
     "drop_in": null,
     "env": "#WAFIO_LSM_DENY=1\nWAFIO_LSM_DENY=1\n",
@@ -350,7 +350,7 @@
   },
   "expected": [
    {
-    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg and ran update-grub; the kernel drops BPF-LSM at the next reboot.\n",
+    "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nsystemctl was not found: restart the agent yourself to stop denying now.\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg. update-grub was not found, so the boot configuration still asks for BPF-LSM: run update-grub (as root, /usr/sbin/update-grub) before the next reboot.\n",
     "error": "",
     "drop_in": null,
     "env": "WAFIO_LSM_DENY=0\n",
@@ -362,7 +362,7 @@
    "reason": "does not say update-grub ran when it was not found",
    "expected": [
     {
-     "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0). Restart the agent to apply it: systemctl restart wafio-host-agent.service\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg but update-grub was not found; update the boot loader by hand, then the kernel drops BPF-LSM at the next reboot.\n",
+     "output": "Denial is off in $DIR/wafio/host-agent.env (WAFIO_LSM_DENY=0).\nsystemctl was not found: restart the agent yourself to stop denying now.\nRemoved $DIR/default/grub.d/99-wafio-bpf-lsm.cfg. update-grub was not found, so the boot configuration still asks for BPF-LSM: run update-grub (as root, /usr/sbin/update-grub) before the next reboot.\n",
      "error": "",
      "drop_in": null,
      "env": "WAFIO_LSM_DENY=0\n",

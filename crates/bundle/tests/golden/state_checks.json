@@ -554,7 +554,7 @@
   },
   "expected": {
    "refused_code": "PORT_POLICY_INVALID",
-   "refused": "invalid port rule: port rule 0//: port must be 1-65535",
+   "refused": "invalid port rule: port rule 0//: port must be 1-65535, or 0 with a protocol other than tcp and udp (a name such as gre, or a number)",
    "allowlist_scoped_skipped": 0,
    "allowlist": null,
    "warnings": null

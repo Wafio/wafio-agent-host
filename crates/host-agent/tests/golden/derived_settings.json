@@ -139,16 +139,9 @@
   },
   "expected": [
    "/var/lib/wafio-host-agent/firewall-last-good.json",
+   "/run/wafio-host-agent/firewall-last-good.json",
    "/run/wafio/host-agent-firewall-last-good.json"
-  ],
-  "differs": {
-   "reason": "a directory of the agent's own before the one other units use",
-   "expected": [
-    "/var/lib/wafio-host-agent/firewall-last-good.json",
-    "/run/wafio-host-agent/firewall-last-good.json",
-    "/run/wafio/host-agent-firewall-last-good.json"
-   ]
-  }
+  ]
  },
  {
   "name": "firewall state   ",
@@ -160,16 +153,9 @@
   },
   "expected": [
    "/var/lib/wafio-host-agent/firewall-last-good.json",
+   "/run/wafio-host-agent/firewall-last-good.json",
    "/run/wafio/host-agent-firewall-last-good.json"
-  ],
-  "differs": {
-   "reason": "a directory of the agent's own before the one other units use",
-   "expected": [
-    "/var/lib/wafio-host-agent/firewall-last-good.json",
-    "/run/wafio-host-agent/firewall-last-good.json",
-    "/run/wafio/host-agent-firewall-last-good.json"
-   ]
-  }
+  ]
  },
  {
   "name": "firewall state  /state.json ",
@@ -205,16 +191,8 @@
   },
   "expected": [
    "/var/run/docker.sock",
-   "/run/podman/podman.sock",
-   "/docker.sock"
-  ],
-  "differs": {
-   "reason": "no rootless candidate without a runtime directory",
-   "expected": [
-    "/var/run/docker.sock",
-    "/run/podman/podman.sock"
-   ]
-  }
+   "/run/podman/podman.sock"
+  ]
  },
  {
   "name": "container sockets 20",
@@ -253,7 +231,8 @@
    }
   },
   "expected": [
-   "WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled"
+   "WARNING: grpc-server configured but missing grpc-client-cert, grpc-client-key or grpc-ca-cert; gRPC disabled",
+   "[ebpf-grpc] last good firewall policy refused or unreadable: /state.json: its directory is not private to the agent"
   ]
  },
  {

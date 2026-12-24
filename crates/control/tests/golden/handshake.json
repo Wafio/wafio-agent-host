@@ -17,7 +17,9 @@
     "features": [
      "telemetry_demand",
      "trace_forward_filter",
-     "correlation_enforcement"
+     "correlation_enforcement",
+     "enforcement_coverage",
+     "kill_blocking"
     ]
    },
    "ack": {
@@ -49,7 +51,9 @@
     "features": [
      "telemetry_demand",
      "trace_forward_filter",
-     "correlation_enforcement"
+     "correlation_enforcement",
+     "enforcement_coverage",
+     "kill_blocking"
     ]
    },
    "ack": {
@@ -82,7 +86,9 @@
     "features": [
      "telemetry_demand",
      "trace_forward_filter",
-     "correlation_enforcement"
+     "correlation_enforcement",
+     "enforcement_coverage",
+     "kill_blocking"
     ]
    },
    "ack": {
@@ -113,7 +119,9 @@
     "features": [
      "telemetry_demand",
      "trace_forward_filter",
-     "correlation_enforcement"
+     "correlation_enforcement",
+     "enforcement_coverage",
+     "kill_blocking"
     ]
    },
    "ack": {
@@ -143,7 +151,9 @@
     "features": [
      "telemetry_demand",
      "trace_forward_filter",
-     "correlation_enforcement"
+     "correlation_enforcement",
+     "enforcement_coverage",
+     "kill_blocking"
     ]
    },
    "ack": {

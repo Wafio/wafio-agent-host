@@ -29,7 +29,7 @@
   },
   "expected": {
    "events": 1,
-   "padded_batches_after": 1
+   "padded_batches_after": 0
   }
  }
 ]

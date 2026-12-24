@@ -53,7 +53,7 @@ func TestGoldenLocalListener(t *testing.T) {
 		var ctx fasthttp.RequestCtx
 		ctx.Init(&req, nil, nil)
 		ctx.Response.Header.SetNoDefaultContentType(true)
-		withLocalAPIAuth(c.in.Token, agentHandler(nil, nil, nil))(&ctx)
+		withLocalAPIAuth(c.in.Token, "", ownTokenFile, agentHandler(nil, nil, nil))(&ctx)
 		headers := map[string]string{}
 		for name, value := range ctx.Response.Header.All() {
 			if key := strings.ToLower(string(name)); key != "date" && key != "content-length" && len(value) > 0 {

@@ -262,7 +262,7 @@
    }
   },
   "expected": {
-   "error": "invalid port rule: port rule 0/tcp/ingress: port must be 1-65535"
+   "error": "invalid port rule: port rule 0/tcp/ingress: port must be 1-65535, or 0 with a protocol other than tcp and udp (a name such as gre, or a number)"
   }
  },
  {

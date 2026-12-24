@@ -63,33 +63,23 @@ func usageTexts(c *cobra.Command) map[string]string {
 	return out
 }
 
-// declareRustCommand gives the command the flags and defaults the Rust agent has and this one does not yet.
+// declareRustCommand gives the command the help of the Rust agent.
 func declareRustCommand() {
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	flags := rootCmd.Flags()
-	for name, object := range map[string]string{"xdp-obj": "wafio_xdp.o", "tc-obj": "wafio_tc.o", "trace-obj": "wafio_trace.o"} {
-		f := flags.Lookup(name)
-		f.DefValue = "/etc/wafio/ebpf/" + object
-		if err := f.Value.Set(f.DefValue); err != nil {
-			panic(err)
-		}
-	}
 	// The Rust agent sends telemetry over the gRPC stream only.
 	rootCmd.Long = strings.Replace(rootCmd.Long, `Without a complete gRPC setup, or when
 the stream cannot start, it falls back to HTTP push to --server-url,
 authenticated by --host-key.`, `Without a complete gRPC setup it sends no
 telemetry.`, 1)
 	for name, usage := range map[string]string{
-		"server-url":    "no longer used: telemetry goes over the gRPC stream only; kept so old unit files still start",
-		"host-key":      "WAFio Host Key (wafh_...) issued in the web panel; identifies the host on the gRPC stream",
-		"agent-api-key": "DEPRECATED: the control plane ignores it; kept so old unit files still start",
+		"server-url":           "no longer used: telemetry goes over the gRPC stream only; kept so old unit files still start",
+		"server-require-https": "no longer used; kept so old unit files still start (env WAFIO_SERVER_REQUIRE_HTTPS)",
+		"host-key":             "WAFio Host Key (wafh_...) issued in the web panel; identifies the host on the gRPC stream",
+		"agent-api-key":        "DEPRECATED: the control plane ignores it; kept so old unit files still start",
 	} {
 		flags.Lookup(name).Usage = usage
 	}
-	flags.String("local-api-jail-token-group", "",
-		"group allowed to read host-agent-jail.token (beside the token file), which authorizes the jail push alone (default: --local-api-token-group; env WAFIO_LOCAL_API_JAIL_TOKEN_GROUP)")
-	flags.Bool("server-require-https", false,
-		"no longer used; kept so old unit files still start (env WAFIO_SERVER_REQUIRE_HTTPS)")
 }
 
 type commandSettings struct {
@@ -322,7 +312,7 @@ func TestGoldenCommandLine(t *testing.T) {
 		a, _ := json.Marshal(now)
 		if b, _ := json.Marshal(next); string(a) != string(b) {
 			one.Differs = &golden.Difference{
-				Reason:   "objects under /etc/wafio/ebpf, the jail token group and https flags, no HTTP push, no completion command",
+				Reason:   "no HTTP push, no completion command",
 				Expected: next,
 			}
 		}

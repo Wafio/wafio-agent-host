@@ -19,15 +19,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=16384MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=16384MiB (meminfo) wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -50,15 +51,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=8192MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=8192MiB (meminfo) wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -81,15 +83,16 @@
     "trace_open_pending": 1536,
     "wafio_bandwidth": 75000,
     "wafio_conntrack": 375000,
+    "wafio_conntrack_in": 75000,
     "wafio_geoip": 75000,
     "wafio_jail": 49152,
     "wafio_portscan": 75000,
     "wafio_rate_state": 75000,
     "wafio_syn_state": 150000
    },
-   "estimated_bytes": 130919456,
+   "estimated_bytes": 142712672,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.750 source=auto memory=6144MiB (meminfo) wafio_conntrack=375000 wafio_syn_state=150000 wafio_rate_state=75000 wafio_portscan=75000 wafio_bandwidth=75000 wafio_geoip=75000 wafio_jail=49152 trace_open_pending=1536 trace_events=8MiB est=124MiB"
+   "log_line": "eBPF map sizing: scale=0.750 source=auto memory=6144MiB (meminfo) wafio_conntrack=375000 wafio_conntrack_in=75000 wafio_syn_state=150000 wafio_rate_state=75000 wafio_portscan=75000 wafio_bandwidth=75000 wafio_geoip=75000 wafio_jail=49152 trace_open_pending=1536 trace_events=8MiB est=136MiB"
   }
  },
  {
@@ -112,15 +115,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  },
  {
@@ -143,15 +147,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 23950,
     "wafio_conntrack": 119750,
+    "wafio_conntrack_in": 23950,
     "wafio_geoip": 23950,
     "wafio_jail": 16384,
     "wafio_portscan": 23950,
     "wafio_rate_state": 23950,
     "wafio_syn_state": 47900
    },
-   "estimated_bytes": 43429320,
+   "estimated_bytes": 47200792,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=41MiB"
+   "log_line": "eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_conntrack_in=23950 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=45MiB"
   }
  },
  {
@@ -174,15 +179,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (meminfo) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -205,15 +211,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 65536,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 65536,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 93369472,
+   "estimated_bytes": 101231616,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=89MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=96MiB"
   }
  },
  {
@@ -236,15 +243,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 25000
    },
-   "estimated_bytes": 112087584,
+   "estimated_bytes": 127418656,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.125 source=auto memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=25000 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=106MiB"
+   "log_line": "eBPF map sizing: scale=0.125 source=auto memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=25000 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=121MiB"
   }
  },
  {
@@ -267,15 +275,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  },
  {
@@ -298,15 +307,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  },
  {
@@ -329,15 +339,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=auto memory=4096MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  },
  {
@@ -360,15 +371,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -391,15 +403,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 65536,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 65536,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 37605376,
+   "estimated_bytes": 40226816,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=35MiB"
+   "log_line": "eBPF map sizing: scale=0.001 source=forced memory=16384MiB (meminfo) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=65536 wafio_geoip=65536 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=38MiB"
   }
  },
  {
@@ -422,15 +435,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=1024MiB (meminfo) wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=1024MiB (meminfo) wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  },
  {
@@ -453,15 +467,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 25000,
     "wafio_conntrack": 125000,
+    "wafio_conntrack_in": 25000,
     "wafio_geoip": 25000,
     "wafio_jail": 16384,
     "wafio_portscan": 25000,
     "wafio_rate_state": 25000,
     "wafio_syn_state": 50000
    },
-   "estimated_bytes": 45037920,
+   "estimated_bytes": 48968992,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.250 source=forced memory=16384MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+   "log_line": "eBPF map sizing: scale=0.250 source=forced memory=16384MiB (meminfo) wafio_conntrack=125000 wafio_conntrack_in=25000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=46MiB"
   }
  },
  {
@@ -484,15 +499,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -515,15 +531,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=forced memory=1024MiB (meminfo) wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -691,15 +708,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.062 source=auto memory=512MiB (cgroup) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -726,15 +744,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.031 source=auto memory=256MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.031 source=auto memory=256MiB (cgroup) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -759,15 +778,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 25000,
     "wafio_conntrack": 125000,
+    "wafio_conntrack_in": 25000,
     "wafio_geoip": 25000,
     "wafio_jail": 16384,
     "wafio_portscan": 25000,
     "wafio_rate_state": 25000,
     "wafio_syn_state": 50000
    },
-   "estimated_bytes": 45037920,
+   "estimated_bytes": 48968992,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_conntrack_in=25000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=46MiB"
   }
  },
  {
@@ -792,15 +812,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 25000,
     "wafio_conntrack": 125000,
+    "wafio_conntrack_in": 25000,
     "wafio_geoip": 25000,
     "wafio_jail": 16384,
     "wafio_portscan": 25000,
     "wafio_rate_state": 25000,
     "wafio_syn_state": 50000
    },
-   "estimated_bytes": 45037920,
+   "estimated_bytes": 48968992,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_conntrack_in=25000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=46MiB"
   }
  },
  {
@@ -826,15 +847,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 25000,
     "wafio_conntrack": 125000,
+    "wafio_conntrack_in": 25000,
     "wafio_geoip": 25000,
     "wafio_jail": 16384,
     "wafio_portscan": 25000,
     "wafio_rate_state": 25000,
     "wafio_syn_state": 50000
    },
-   "estimated_bytes": 45037920,
+   "estimated_bytes": 48968992,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_conntrack_in=25000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=46MiB"
   }
  },
  {
@@ -859,15 +881,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 25000,
     "wafio_conntrack": 125000,
+    "wafio_conntrack_in": 25000,
     "wafio_geoip": 25000,
     "wafio_jail": 16384,
     "wafio_portscan": 25000,
     "wafio_rate_state": 25000,
     "wafio_syn_state": 50000
    },
-   "estimated_bytes": 45037920,
+   "estimated_bytes": 48968992,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=42MiB"
+   "log_line": "eBPF map sizing: scale=0.250 source=auto memory=2048MiB (meminfo) wafio_conntrack=125000 wafio_conntrack_in=25000 wafio_syn_state=50000 wafio_rate_state=25000 wafio_portscan=25000 wafio_bandwidth=25000 wafio_geoip=25000 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=46MiB"
   }
  },
  {
@@ -892,15 +915,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -925,15 +949,16 @@
     "trace_open_pending": 512,
     "wafio_bandwidth": 8192,
     "wafio_conntrack": 65536,
+    "wafio_conntrack_in": 16384,
     "wafio_geoip": 16384,
     "wafio_jail": 16384,
     "wafio_portscan": 16384,
     "wafio_rate_state": 16384,
     "wafio_syn_state": 16384
    },
-   "estimated_bytes": 26169344,
+   "estimated_bytes": 28790784,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=24MiB"
+   "log_line": "eBPF map sizing: scale=0.016 source=auto memory=128MiB (cgroup) wafio_conntrack=65536 wafio_conntrack_in=16384 wafio_syn_state=16384 wafio_rate_state=16384 wafio_portscan=16384 wafio_bandwidth=8192 wafio_geoip=16384 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=27MiB"
   }
  },
  {
@@ -956,15 +981,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "eBPF map sizing: host memory unreadable (MemTotal not found in meminfo): using scale 1, the sizes the objects declare",
-   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -987,15 +1013,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "eBPF map sizing: host memory unreadable (MemTotal not found in meminfo): using scale 1, the sizes the objects declare",
-   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -1018,15 +1045,16 @@
     "trace_open_pending": 2048,
     "wafio_bandwidth": 100000,
     "wafio_conntrack": 500000,
+    "wafio_conntrack_in": 100000,
     "wafio_geoip": 100000,
     "wafio_jail": 65536,
     "wafio_portscan": 100000,
     "wafio_rate_state": 100000,
     "wafio_syn_state": 200000
    },
-   "estimated_bytes": 180151680,
+   "estimated_bytes": 195875968,
    "warning": "eBPF map sizing: host memory unreadable (<os error>): using scale 1, the sizes the objects declare",
-   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=171MiB"
+   "log_line": "eBPF map sizing: scale=1.000 source=auto memory=unknown wafio_conntrack=500000 wafio_conntrack_in=100000 wafio_syn_state=200000 wafio_rate_state=100000 wafio_portscan=100000 wafio_bandwidth=100000 wafio_geoip=100000 wafio_jail=65536 trace_open_pending=2048 trace_events=16MiB est=186MiB"
   }
  },
  {
@@ -1049,15 +1077,16 @@
     "trace_open_pending": 1024,
     "wafio_bandwidth": 50000,
     "wafio_conntrack": 250000,
+    "wafio_conntrack_in": 50000,
     "wafio_geoip": 50000,
     "wafio_jail": 32768,
     "wafio_portscan": 50000,
     "wafio_rate_state": 50000,
     "wafio_syn_state": 100000
    },
-   "estimated_bytes": 90075840,
+   "estimated_bytes": 97937984,
    "warning": "",
-   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=unknown wafio_conntrack=250000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=85MiB"
+   "log_line": "eBPF map sizing: scale=0.500 source=forced memory=unknown wafio_conntrack=250000 wafio_conntrack_in=50000 wafio_syn_state=100000 wafio_rate_state=50000 wafio_portscan=50000 wafio_bandwidth=50000 wafio_geoip=50000 wafio_jail=32768 trace_open_pending=1024 trace_events=8MiB est=93MiB"
   }
  }
 ]

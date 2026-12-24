@@ -844,7 +844,7 @@
     ]
    },
    {
-    "has_capacity": true,
+    "has_capacity": false,
     "delivery": {
      "pending_batches": 1,
      "pending_bytes": 15728639,

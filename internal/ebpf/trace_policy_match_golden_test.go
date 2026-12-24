@@ -66,9 +66,9 @@ func (c matchCase) run(t *testing.T) golden.Case {
 	action, id := pe.Evaluate(c.event.event())
 	want.Evaluate = verdictExpected{action, actionName(action), id}
 	evt := c.event.event()
-	applyUserspacePolicy(&evt, pe, userspaceActionEffects{
+	applyUserspacePolicy(&evt, &evt, recordMarks{}, pe, userspaceActionEffects{
 		kill: func(*TraceEvent, uint32) { want.Effect = "kill" },
-		logf: func(string, ...any) { want.Effect = "simulate" },
+		logf: func(*TraceEvent, uint32, string, ...any) { want.Effect = "simulate" },
 	})
 	want.OnEvent = verdictExpected{evt.Action, evt.ActionName, evt.PolicyID}
 	return golden.Case{Name: c.name, Input: matchInput{c.policies, c.event}, Expected: want}

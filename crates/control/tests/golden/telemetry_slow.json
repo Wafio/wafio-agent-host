@@ -66,6 +66,8 @@
     "uptime_seconds": 17.5,
     "pin_path": "pin_path",
     "kernel_version": "kernel_version",
+    "down_reason": "down_reason",
+    "next_retry_at": "2025-01-02T03:04:05Z",
     "config": {
      "global": {
       "enabled": true,
@@ -76,17 +78,17 @@
       "enable_synflood": true,
       "enable_ratelimit": true,
       "enable_geoblock": true,
-      "max_payload_bytes": 31
+      "max_payload_bytes": 33
      },
      "rate": {
-      "window_ms": 33,
-      "max_pps": 34,
-      "max_bps": 35,
-      "max_syn_pps": 36,
-      "burst_pps": 37,
-      "burst_syn": 38,
+      "window_ms": 35,
+      "max_pps": 36,
+      "max_bps": 37,
+      "max_syn_pps": 38,
+      "burst_pps": 39,
+      "burst_syn": 40,
       "drop_on_limit": true,
-      "syn_pressure_pps": 40
+      "syn_pressure_pps": 42
      },
      "anomaly": {
       "detect_xmas": true,
@@ -96,8 +98,8 @@
      },
      "port_scan": {
       "enabled": true,
-      "window_ms": 48,
-      "max_unique_ports": 49,
+      "window_ms": 50,
+      "max_unique_ports": 51,
       "drop_on_detect": true
      }
     },
@@ -105,35 +107,38 @@
      "config": {
       "enabled": true,
       "default_ingress": "default_ingress",
-      "default_egress": "default_egress"
+      "default_egress": "default_egress",
+      "other_protocols_ingress": "other_protocols_ingress",
+      "other_protocols_egress": "other_protocols_egress",
+      "control_plane_egress": "control_plane_egress"
      },
      "policies": [
       {
-       "port": 59,
+       "port": 64,
        "proto": "proto",
        "direction": "direction",
        "action": "action",
-       "ttl_ms": 63,
-       "hit_count": 64,
+       "ttl_ms": 68,
+       "hit_count": 69,
        "added_at": "added_at",
        "expires_at": "expires_at"
       }
      ],
-     "count": 67
+     "count": 72
     },
     "map_sizing": {
-     "scale": 70.5,
+     "scale": 75.5,
      "source": "source",
-     "memory_bytes": 72,
+     "memory_bytes": 77,
      "memory_source": "memory_source",
      "sampled_at": "2025-01-02T03:04:05Z",
      "maps": [
       {
        "name": "name",
-       "max_entries": 79,
-       "default_max_entries": 80,
-       "entries": 82,
-       "full_count": 84,
+       "max_entries": 84,
+       "default_max_entries": 85,
+       "entries": 87,
+       "full_count": 89,
        "last_full_at": "2025-01-02T03:04:05Z"
       }
      ]
@@ -144,16 +149,16 @@
       "ip": "ip",
       "added_at": "2025-01-02T03:04:05Z",
       "expires_at": "2025-01-02T03:04:05Z",
-      "hit_count": 94
+      "hit_count": 99
      }
     ],
-    "jail_count": 95,
+    "jail_count": 100,
     "geo_allow_supported": true,
     "geo_mode": "geo_mode",
-    "geo_ranges_v4": 98,
-    "geo_ranges_v6": 99,
+    "geo_ranges_v4": 103,
+    "geo_ranges_v6": 104,
     "allowlist_ports_supported": true,
-    "allowlist_scoped_skipped": 101,
+    "allowlist_scoped_skipped": 106,
     "geo_degraded_code": "geo_degraded_code",
     "geo_degraded_state": "geo_degraded_state",
     "geo_degraded_message": "geo_degraded_message"
@@ -198,45 +203,51 @@
     "lsm_policy_ids": [
      38
     ],
-    "lsm_denied_armed": 39,
-    "correlation_rules": 40,
-    "correlation_kills": 41,
-    "correlation_arms": 42,
+    "lsm_candidate_ids": [
+     40
+    ],
+    "lsm_host_off": true,
+    "lsm_denied_armed": 42,
+    "lsm_unsure": 43,
+    "correlation_rules": 44,
+    "correlation_kills": 45,
+    "correlation_arms": 46,
     "map_sizing": {
-     "scale": 45.5,
+     "scale": 49.5,
      "source": "source",
-     "memory_bytes": 47,
+     "memory_bytes": 51,
      "memory_source": "memory_source",
      "sampled_at": "2025-01-02T03:04:05Z",
      "maps": [
       {
        "name": "name",
-       "max_entries": 54,
-       "default_max_entries": 55,
-       "entries": 57,
-       "full_count": 59,
+       "max_entries": 58,
+       "default_max_entries": 59,
+       "entries": 61,
+       "full_count": 63,
        "last_full_at": "2025-01-02T03:04:05Z"
       }
      ]
     },
     "protected_kernel_set": true,
-    "protected_tgids": 63,
-    "protected_fork_refused": 64,
+    "protected_tgids": 67,
+    "protected_fork_refused": 68,
     "priority_ring": true,
-    "priority_events_routed": 66,
-    "priority_events_full": 67,
-    "priority_events_lost": 68,
-    "kernel_events_shed": 69,
+    "priority_events_routed": 70,
+    "priority_events_full": 71,
+    "priority_events_lost": 72,
+    "kernel_events_shed": 73,
+    "kernel_runs_skipped": 74,
     "forward_filter": "forward_filter",
     "forward_filter_digest": "forward_filter_digest",
-    "forward_filtered_suppressed": 72,
-    "forward_filtered_unstored": 73,
+    "forward_filtered_suppressed": 77,
+    "forward_filtered_unstored": 78,
     "kprobe_probes": [
      "kprobe_probes"
     ],
     "open_result": true,
-    "open_result_known": 77,
-    "open_result_unknown": 78
+    "open_result_known": 82,
+    "open_result_unknown": 83
    },
    "trace_stats": {
     "kernel_events_dropped": 2,
@@ -384,6 +395,8 @@
      "uptime_seconds": 17.5,
      "pin_path": "pin_path",
      "kernel_version": "kernel_version",
+     "down_reason": "down_reason",
+     "next_retry_at": "2025-01-02T03:04:05Z",
      "config": {
       "global": {
        "enabled": true,
@@ -394,17 +407,17 @@
        "enable_synflood": true,
        "enable_ratelimit": true,
        "enable_geoblock": true,
-       "max_payload_bytes": 31
+       "max_payload_bytes": 33
       },
       "rate": {
-       "window_ms": 33,
-       "max_pps": 34,
-       "max_bps": 35,
-       "max_syn_pps": 36,
-       "burst_pps": 37,
-       "burst_syn": 38,
+       "window_ms": 35,
+       "max_pps": 36,
+       "max_bps": 37,
+       "max_syn_pps": 38,
+       "burst_pps": 39,
+       "burst_syn": 40,
        "drop_on_limit": true,
-       "syn_pressure_pps": 40
+       "syn_pressure_pps": 42
       },
       "anomaly": {
        "detect_xmas": true,
@@ -414,8 +427,8 @@
       },
       "port_scan": {
        "enabled": true,
-       "window_ms": 48,
-       "max_unique_ports": 49,
+       "window_ms": 50,
+       "max_unique_ports": 51,
        "drop_on_detect": true
       }
      },
@@ -423,35 +436,38 @@
       "config": {
        "enabled": true,
        "default_ingress": "default_ingress",
-       "default_egress": "default_egress"
+       "default_egress": "default_egress",
+       "other_protocols_ingress": "other_protocols_ingress",
+       "other_protocols_egress": "other_protocols_egress",
+       "control_plane_egress": "control_plane_egress"
       },
       "policies": [
        {
-        "port": 59,
+        "port": 64,
         "proto": "proto",
         "direction": "direction",
         "action": "action",
-        "ttl_ms": 63,
-        "hit_count": 64,
+        "ttl_ms": 68,
+        "hit_count": 69,
         "added_at": "added_at",
         "expires_at": "expires_at"
        }
       ],
-      "count": 67
+      "count": 72
      },
      "map_sizing": {
-      "scale": 70.5,
+      "scale": 75.5,
       "source": "source",
-      "memory_bytes": 72,
+      "memory_bytes": 77,
       "memory_source": "memory_source",
       "sampled_at": "2025-01-02T03:04:05Z",
       "maps": [
        {
         "name": "name",
-        "max_entries": 79,
-        "default_max_entries": 80,
-        "entries": 82,
-        "full_count": 84,
+        "max_entries": 84,
+        "default_max_entries": 85,
+        "entries": 87,
+        "full_count": 89,
         "last_full_at": "2025-01-02T03:04:05Z"
        }
       ]
@@ -462,16 +478,16 @@
        "ip": "ip",
        "added_at": "2025-01-02T03:04:05Z",
        "expires_at": "2025-01-02T03:04:05Z",
-       "hit_count": 94
+       "hit_count": 99
       }
      ],
-     "jail_count": 95,
+     "jail_count": 100,
      "geo_allow_supported": true,
      "geo_mode": "geo_mode",
-     "geo_ranges_v4": 98,
-     "geo_ranges_v6": 99,
+     "geo_ranges_v4": 103,
+     "geo_ranges_v6": 104,
      "allowlist_ports_supported": true,
-     "allowlist_scoped_skipped": 101,
+     "allowlist_scoped_skipped": 106,
      "geo_degraded_code": "geo_degraded_code",
      "geo_degraded_state": "geo_degraded_state",
      "geo_degraded_message": "geo_degraded_message"
@@ -516,35 +532,41 @@
      "lsm_policy_ids": [
       38
      ],
-     "lsm_denied_armed": 39,
-     "correlation_rules": 40,
-     "correlation_kills": 41,
-     "correlation_arms": 42,
+     "lsm_candidate_ids": [
+      40
+     ],
+     "lsm_host_off": true,
+     "lsm_denied_armed": 42,
+     "lsm_unsure": 43,
+     "correlation_rules": 44,
+     "correlation_kills": 45,
+     "correlation_arms": 46,
      "map_sizing": {
-      "scale": 45.5,
+      "scale": 49.5,
       "source": "source",
-      "memory_bytes": 47,
+      "memory_bytes": 51,
       "memory_source": "memory_source",
       "sampled_at": "2025-01-02T03:04:05Z",
       "maps": [
        {
         "name": "name",
-        "max_entries": 54,
-        "default_max_entries": 55,
-        "entries": 57,
-        "full_count": 59,
+        "max_entries": 58,
+        "default_max_entries": 59,
+        "entries": 61,
+        "full_count": 63,
         "last_full_at": "2025-01-02T03:04:05Z"
        }
       ]
      },
      "protected_kernel_set": true,
-     "protected_tgids": 63,
-     "protected_fork_refused": 64,
+     "protected_tgids": 67,
+     "protected_fork_refused": 68,
      "priority_ring": true,
-     "priority_events_routed": 66,
-     "priority_events_full": 67,
-     "priority_events_lost": 68,
-     "kernel_events_shed": 69,
+     "priority_events_routed": 70,
+     "priority_events_full": 71,
+     "priority_events_lost": 72,
+     "kernel_events_shed": 73,
+     "kernel_runs_skipped": 74,
      "forward_filter": "off",
      "forward_filtered_suppressed": 0,
      "forward_filtered_unstored": 0,
@@ -552,8 +574,8 @@
       "kprobe_probes"
      ],
      "open_result": true,
-     "open_result_known": 77,
-     "open_result_unknown": 78
+     "open_result_known": 82,
+     "open_result_unknown": 83
     },
     "connections": [
      {
@@ -748,6 +770,8 @@
     "uptime_seconds": 17.5,
     "pin_path": "pin_path",
     "kernel_version": "kernel_version",
+    "down_reason": "down_reason",
+    "next_retry_at": "2025-01-02T03:04:05Z",
     "config": {
      "global": {
       "enabled": true,
@@ -758,17 +782,17 @@
       "enable_synflood": true,
       "enable_ratelimit": true,
       "enable_geoblock": true,
-      "max_payload_bytes": 31
+      "max_payload_bytes": 33
      },
      "rate": {
-      "window_ms": 33,
-      "max_pps": 34,
-      "max_bps": 35,
-      "max_syn_pps": 36,
-      "burst_pps": 37,
-      "burst_syn": 38,
+      "window_ms": 35,
+      "max_pps": 36,
+      "max_bps": 37,
+      "max_syn_pps": 38,
+      "burst_pps": 39,
+      "burst_syn": 40,
       "drop_on_limit": true,
-      "syn_pressure_pps": 40
+      "syn_pressure_pps": 42
      },
      "anomaly": {
       "detect_xmas": true,
@@ -778,8 +802,8 @@
      },
      "port_scan": {
       "enabled": true,
-      "window_ms": 48,
-      "max_unique_ports": 49,
+      "window_ms": 50,
+      "max_unique_ports": 51,
       "drop_on_detect": true
      }
     },
@@ -787,35 +811,38 @@
      "config": {
       "enabled": true,
       "default_ingress": "default_ingress",
-      "default_egress": "default_egress"
+      "default_egress": "default_egress",
+      "other_protocols_ingress": "other_protocols_ingress",
+      "other_protocols_egress": "other_protocols_egress",
+      "control_plane_egress": "control_plane_egress"
      },
      "policies": [
       {
-       "port": 59,
+       "port": 64,
        "proto": "proto",
        "direction": "direction",
        "action": "action",
-       "ttl_ms": 63,
-       "hit_count": 64,
+       "ttl_ms": 68,
+       "hit_count": 69,
        "added_at": "added_at",
        "expires_at": "expires_at"
       }
      ],
-     "count": 67
+     "count": 72
     },
     "map_sizing": {
-     "scale": 70.5,
+     "scale": 75.5,
      "source": "source",
-     "memory_bytes": 72,
+     "memory_bytes": 77,
      "memory_source": "memory_source",
      "sampled_at": "2025-01-02T03:04:05Z",
      "maps": [
       {
        "name": "name",
-       "max_entries": 79,
-       "default_max_entries": 80,
-       "entries": 82,
-       "full_count": 84,
+       "max_entries": 84,
+       "default_max_entries": 85,
+       "entries": 87,
+       "full_count": 89,
        "last_full_at": "2025-01-02T03:04:05Z"
       }
      ]
@@ -826,16 +853,16 @@
       "ip": "ip",
       "added_at": "2025-01-02T03:04:05Z",
       "expires_at": "2025-01-02T03:04:05Z",
-      "hit_count": 94
+      "hit_count": 99
      }
     ],
-    "jail_count": 95,
+    "jail_count": 100,
     "geo_allow_supported": true,
     "geo_mode": "geo_mode",
-    "geo_ranges_v4": 98,
-    "geo_ranges_v6": 99,
+    "geo_ranges_v4": 103,
+    "geo_ranges_v6": 104,
     "allowlist_ports_supported": true,
-    "allowlist_scoped_skipped": 101,
+    "allowlist_scoped_skipped": 106,
     "geo_degraded_code": "geo_degraded_code",
     "geo_degraded_state": "geo_degraded_state",
     "geo_degraded_message": "geo_degraded_message"
@@ -880,45 +907,51 @@
     "lsm_policy_ids": [
      38
     ],
-    "lsm_denied_armed": 39,
-    "correlation_rules": 40,
-    "correlation_kills": 41,
-    "correlation_arms": 42,
+    "lsm_candidate_ids": [
+     40
+    ],
+    "lsm_host_off": true,
+    "lsm_denied_armed": 42,
+    "lsm_unsure": 43,
+    "correlation_rules": 44,
+    "correlation_kills": 45,
+    "correlation_arms": 46,
     "map_sizing": {
-     "scale": 45.5,
+     "scale": 49.5,
      "source": "source",
-     "memory_bytes": 47,
+     "memory_bytes": 51,
      "memory_source": "memory_source",
      "sampled_at": "2025-01-02T03:04:05Z",
      "maps": [
       {
        "name": "name",
-       "max_entries": 54,
-       "default_max_entries": 55,
-       "entries": 57,
-       "full_count": 59,
+       "max_entries": 58,
+       "default_max_entries": 59,
+       "entries": 61,
+       "full_count": 63,
        "last_full_at": "2025-01-02T03:04:05Z"
       }
      ]
     },
     "protected_kernel_set": true,
-    "protected_tgids": 63,
-    "protected_fork_refused": 64,
+    "protected_tgids": 67,
+    "protected_fork_refused": 68,
     "priority_ring": true,
-    "priority_events_routed": 66,
-    "priority_events_full": 67,
-    "priority_events_lost": 68,
-    "kernel_events_shed": 69,
+    "priority_events_routed": 70,
+    "priority_events_full": 71,
+    "priority_events_lost": 72,
+    "kernel_events_shed": 73,
+    "kernel_runs_skipped": 74,
     "forward_filter": "forward_filter",
     "forward_filter_digest": "forward_filter_digest",
-    "forward_filtered_suppressed": 72,
-    "forward_filtered_unstored": 73,
+    "forward_filtered_suppressed": 77,
+    "forward_filtered_unstored": 78,
     "kprobe_probes": [
      "kprobe_probes"
     ],
     "open_result": true,
-    "open_result_known": 77,
-    "open_result_unknown": 78
+    "open_result_known": 82,
+    "open_result_unknown": 83
    },
    "trace_stats": {
     "kernel_events_dropped": 2,
@@ -1066,6 +1099,8 @@
      "uptime_seconds": 17.5,
      "pin_path": "pin_path",
      "kernel_version": "kernel_version",
+     "down_reason": "down_reason",
+     "next_retry_at": "2025-01-02T03:04:05Z",
      "config": {
       "global": {
        "enabled": true,
@@ -1076,17 +1111,17 @@
        "enable_synflood": true,
        "enable_ratelimit": true,
        "enable_geoblock": true,
-       "max_payload_bytes": 31
+       "max_payload_bytes": 33
       },
       "rate": {
-       "window_ms": 33,
-       "max_pps": 34,
-       "max_bps": 35,
-       "max_syn_pps": 36,
-       "burst_pps": 37,
-       "burst_syn": 38,
+       "window_ms": 35,
+       "max_pps": 36,
+       "max_bps": 37,
+       "max_syn_pps": 38,
+       "burst_pps": 39,
+       "burst_syn": 40,
        "drop_on_limit": true,
-       "syn_pressure_pps": 40
+       "syn_pressure_pps": 42
       },
       "anomaly": {
        "detect_xmas": true,
@@ -1096,8 +1131,8 @@
       },
       "port_scan": {
        "enabled": true,
-       "window_ms": 48,
-       "max_unique_ports": 49,
+       "window_ms": 50,
+       "max_unique_ports": 51,
        "drop_on_detect": true
       }
      },
@@ -1105,35 +1140,38 @@
       "config": {
        "enabled": true,
        "default_ingress": "default_ingress",
-       "default_egress": "default_egress"
+       "default_egress": "default_egress",
+       "other_protocols_ingress": "other_protocols_ingress",
+       "other_protocols_egress": "other_protocols_egress",
+       "control_plane_egress": "control_plane_egress"
       },
       "policies": [
        {
-        "port": 59,
+        "port": 64,
         "proto": "proto",
         "direction": "direction",
         "action": "action",
-        "ttl_ms": 63,
-        "hit_count": 64,
+        "ttl_ms": 68,
+        "hit_count": 69,
         "added_at": "added_at",
         "expires_at": "expires_at"
        }
       ],
-      "count": 67
+      "count": 72
      },
      "map_sizing": {
-      "scale": 70.5,
+      "scale": 75.5,
       "source": "source",
-      "memory_bytes": 72,
+      "memory_bytes": 77,
       "memory_source": "memory_source",
       "sampled_at": "2025-01-02T03:04:05Z",
       "maps": [
        {
         "name": "name",
-        "max_entries": 79,
-        "default_max_entries": 80,
-        "entries": 82,
-        "full_count": 84,
+        "max_entries": 84,
+        "default_max_entries": 85,
+        "entries": 87,
+        "full_count": 89,
         "last_full_at": "2025-01-02T03:04:05Z"
        }
       ]
@@ -1144,16 +1182,16 @@
        "ip": "ip",
        "added_at": "2025-01-02T03:04:05Z",
        "expires_at": "2025-01-02T03:04:05Z",
-       "hit_count": 94
+       "hit_count": 99
       }
      ],
-     "jail_count": 95,
+     "jail_count": 100,
      "geo_allow_supported": true,
      "geo_mode": "geo_mode",
-     "geo_ranges_v4": 98,
-     "geo_ranges_v6": 99,
+     "geo_ranges_v4": 103,
+     "geo_ranges_v6": 104,
      "allowlist_ports_supported": true,
-     "allowlist_scoped_skipped": 101,
+     "allowlist_scoped_skipped": 106,
      "geo_degraded_code": "geo_degraded_code",
      "geo_degraded_state": "geo_degraded_state",
      "geo_degraded_message": "geo_degraded_message"
@@ -1198,35 +1236,41 @@
      "lsm_policy_ids": [
       38
      ],
-     "lsm_denied_armed": 39,
-     "correlation_rules": 40,
-     "correlation_kills": 41,
-     "correlation_arms": 42,
+     "lsm_candidate_ids": [
+      40
+     ],
+     "lsm_host_off": true,
+     "lsm_denied_armed": 42,
+     "lsm_unsure": 43,
+     "correlation_rules": 44,
+     "correlation_kills": 45,
+     "correlation_arms": 46,
      "map_sizing": {
-      "scale": 45.5,
+      "scale": 49.5,
       "source": "source",
-      "memory_bytes": 47,
+      "memory_bytes": 51,
       "memory_source": "memory_source",
       "sampled_at": "2025-01-02T03:04:05Z",
       "maps": [
        {
         "name": "name",
-        "max_entries": 54,
-        "default_max_entries": 55,
-        "entries": 57,
-        "full_count": 59,
+        "max_entries": 58,
+        "default_max_entries": 59,
+        "entries": 61,
+        "full_count": 63,
         "last_full_at": "2025-01-02T03:04:05Z"
        }
       ]
      },
      "protected_kernel_set": true,
-     "protected_tgids": 63,
-     "protected_fork_refused": 64,
+     "protected_tgids": 67,
+     "protected_fork_refused": 68,
      "priority_ring": true,
-     "priority_events_routed": 66,
-     "priority_events_full": 67,
-     "priority_events_lost": 68,
-     "kernel_events_shed": 69,
+     "priority_events_routed": 70,
+     "priority_events_full": 71,
+     "priority_events_lost": 72,
+     "kernel_events_shed": 73,
+     "kernel_runs_skipped": 74,
      "forward_filter": "active",
      "forward_filter_digest": "1059dfe43e3c476723aedb1265c96ab7",
      "forward_filtered_suppressed": 0,
@@ -1235,8 +1279,8 @@
       "kprobe_probes"
      ],
      "open_result": true,
-     "open_result_known": 77,
-     "open_result_unknown": 78
+     "open_result_known": 82,
+     "open_result_unknown": 83
     },
     "connections": [
      {
@@ -1376,6 +1420,7 @@
     "lsm_denied": 0,
     "lsm_denied_killed": 0,
     "lsm_denied_armed": 0,
+    "lsm_unsure": 0,
     "correlation_rules": 0,
     "correlation_kills": 0,
     "correlation_arms": 0,
@@ -1386,6 +1431,7 @@
     "priority_events_full": 0,
     "priority_events_lost": 0,
     "kernel_events_shed": 0,
+    "kernel_runs_skipped": 0,
     "forward_filtered_suppressed": 0,
     "forward_filtered_unstored": 0,
     "open_result": false,
@@ -1491,6 +1537,7 @@
      "lsm_denied": 0,
      "lsm_denied_killed": 0,
      "lsm_denied_armed": 0,
+     "lsm_unsure": 0,
      "correlation_rules": 0,
      "correlation_kills": 0,
      "correlation_arms": 0,
@@ -1501,6 +1548,7 @@
      "priority_events_full": 0,
      "priority_events_lost": 0,
      "kernel_events_shed": 0,
+     "kernel_runs_skipped": 0,
      "forward_filter": "off",
      "forward_filtered_suppressed": 0,
      "forward_filtered_unstored": 0,

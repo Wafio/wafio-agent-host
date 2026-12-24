@@ -123,7 +123,7 @@ func TestGoldenHostBundle(t *testing.T) {
 		{"empty state applies and is saved", `{"ebpf_state":{}}`},
 		{"unknown state keys are ignored", `{"ebpf_state":{"future_key":1}}`},
 		{"invalid address is refused", `{"ebpf_state":{"blocklist":[{"ip":"300.1.1.1"}]}}`},
-		{"a refused state leaves the policies alone", `{"trace_policies":[],"ebpf_state":{"geo_mode":"deny"}}`},
+		{"a refused state does not hold back the policies", `{"trace_policies":[],"ebpf_state":{"geo_mode":"deny"}}`},
 		{"a failed apply restores the previous policies", `{"trace_policies":[],"ebpf_state":{"blocklist":[]}}`},
 		{"trace config without a loaded tracer", `{"ebpf_state":{"trace_config":{"enabled":true,"event_types":["execve"],"min_severity":"info"}}}`},
 	} {
