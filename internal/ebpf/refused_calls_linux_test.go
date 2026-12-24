@@ -379,16 +379,16 @@ func TestKernelOpenAfterARefusedCreate(t *testing.T) {
 	base := t.TempDir()
 	for _, tc := range []struct {
 		name   string
-		before func(dir string, by *opener) (*opener, string)
+		before func(t *testing.T, dir string, by *opener) (*opener, string)
 	}{
-		{"the same path", func(dir string, by *opener) (*opener, string) { return by, dir + "/made" }},
-		{"the directory has another name", func(dir string, by *opener) (*opener, string) {
+		{"the same path", func(t *testing.T, dir string, by *opener) (*opener, string) { return by, dir + "/made" }},
+		{"the directory has another name", func(t *testing.T, dir string, by *opener) (*opener, string) {
 			if err := os.Rename(dir, dir+"-renamed"); err != nil {
 				t.Fatal(err)
 			}
 			return by, dir + "-renamed/made"
 		}},
-		{"the directory is mounted elsewhere", func(dir string, by *opener) (*opener, string) {
+		{"the directory is mounted elsewhere", func(t *testing.T, dir string, by *opener) (*opener, string) {
 			on := dir + "-mounted"
 			if err := errors.Join(os.Mkdir(on, 0o700), unix.Mount(dir, on, "", unix.MS_BIND, "")); err != nil {
 				t.Fatal(err)
@@ -396,7 +396,10 @@ func TestKernelOpenAfterARefusedCreate(t *testing.T) {
 			t.Cleanup(func() { _ = unix.Unmount(on, unix.MNT_DETACH) })
 			return by, on + "/made"
 		}},
-		{"a later process with the same PID", func(dir string, by *opener) (*opener, string) {
+		{"a later process with the same PID", func(t *testing.T, dir string, by *opener) (*opener, string) {
+			if _, err := os.Stat("/proc/sys/kernel/ns_last_pid"); err != nil {
+				t.Skip("this kernel has no way to choose the next PID (CONFIG_CHECKPOINT_RESTORE)")
+			}
 			return by.successor(t), dir + "/made"
 		}},
 	} {
@@ -413,7 +416,7 @@ func TestKernelOpenAfterARefusedCreate(t *testing.T) {
 			}
 			allow()
 			writeFile(t, dir+"/made", "", 0o600)
-			by, path := tc.before(dir, by)
+			by, path := tc.before(t, dir, by)
 			drainEvents(events)
 			if answer := by.open(t, unix.O_RDONLY, path); answer != "" {
 				t.Fatal(answer)

@@ -290,6 +290,11 @@ func TestKernelLSMDenies(t *testing.T) {
 		if !hooked("open") {
 			t.Skip("open is not denied on this kernel")
 		}
+		if fd, err := unix.FanotifyInit(unix.FAN_CLASS_CONTENT|unix.FAN_CLOEXEC, unix.O_RDONLY); errors.Is(err, unix.ENOSYS) {
+			t.Skip("this kernel has no fanotify (CONFIG_FANOTIFY)")
+		} else if err == nil {
+			_ = unix.Close(fd)
+		}
 		// This process is the agent: its own calls are never refused.
 		agent := func(path string) func() string {
 			return func() string {
