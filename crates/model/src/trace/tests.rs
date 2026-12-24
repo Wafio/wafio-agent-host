@@ -149,3 +149,30 @@ fn a_log_entry_leaves_out_what_is_empty() {
     }
     assert_eq!(serde_json::to_value(&entry).unwrap(), expected);
 }
+
+#[test]
+fn an_open_that_waited_is_judged_by_its_return() {
+    let at = |monotonic_ns, returned_ns| {
+        let mut observed = Observed::from(TraceEvent {
+            monotonic_ns,
+            ..TraceEvent::default()
+        });
+        observed.marks.returned_ns = returned_ns;
+        observed.judged_at()
+    };
+    assert_eq!((at(5, 0), at(5, 9)), (5, 9));
+}
+
+#[test]
+fn policies_with_standard_coverage_see_the_event_as_it_read_before() {
+    let named = |name: &str| TraceEvent {
+        filename: name.into(),
+        ..TraceEvent::default()
+    };
+    let mut observed = Observed::from(named("/etc/passwd"));
+    assert_eq!(observed.standard(), Some(&named("/etc/passwd")));
+    observed.standard = StandardView::Changed(Box::new(named("passwd")));
+    assert_eq!(observed.standard(), Some(&named("passwd")));
+    observed.standard = StandardView::Hidden;
+    assert_eq!(observed.standard(), None);
+}

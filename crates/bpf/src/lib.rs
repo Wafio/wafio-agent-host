@@ -7,6 +7,7 @@
 
 pub mod abi;
 mod batch;
+mod demand;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -23,6 +24,7 @@ mod sizing;
 mod trace_maps;
 mod trace_program;
 
+pub use demand::{DemandProbes, ProbeNeeds};
 pub use error::{AttachError, DetachError, LoadError, MapError, ReadError, SizingError};
 pub use firewall_maps::FirewallMaps;
 pub use firewall_program::{
