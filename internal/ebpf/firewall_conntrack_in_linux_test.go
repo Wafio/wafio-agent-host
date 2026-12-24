@@ -63,6 +63,36 @@ func TestKernelInboundUDPKeepsHostFlows(t *testing.T) {
 	}
 }
 
+// Under SYN pressure a UDP client still gets its answer from a host with an
+// egress default deny, and no answer takes an entry in the table of the host's
+// own flows.
+func TestKernelInboundUDPUnderSynPressure(t *testing.T) {
+	for name, egress := range map[string]uint32{"egress allow": 0, "egress deny": 1} {
+		t.Run(name, func(t *testing.T) {
+			xdp, tc := packetPair(t)
+			udpPolicy(t, xdp)
+			putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: egress})
+			putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 443, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
+			setSynPressure(t, xdp)
+			for i := range uint16(20) {
+				if got := runPacket(t, xdp, udp4(remote, local, 40000+i, 5353)); got != xdpPas {
+					t.Fatalf("request %d: verdict %d", i, got)
+				}
+				if got := runTC(t, tc, udp4(local, remote, 5353, 40000+i)); got != tcOK {
+					t.Fatalf("answer %d: verdict %d", i, got)
+				}
+			}
+			// A SYN that allocates nothing shows that the pressure still holds.
+			if got := runPacket(t, xdp, tcp4(remote, local, 40000, 443, 0x02)); got != xdpPas {
+				t.Fatalf("SYN: verdict %d", got)
+			}
+			if n := countEntries(t, xdp.Maps[mapConntrack]); n != 0 {
+				t.Errorf("%d entries in %s, want none", n, mapConntrack)
+			}
+		})
+	}
+}
+
 // Objects of two agents side by side: loaded by an agent that does not know the
 // second table, both programs keep every flow in the first one.
 func TestKernelInboundTableOnlyWhenShared(t *testing.T) {

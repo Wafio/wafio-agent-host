@@ -1254,16 +1254,17 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
             return 0;
         /* A TCP segment that opens no connection allocates only when the
          * kernel holds the connection: this LRU table is for real flows. Under
-         * SYN pressure nothing else allocates. Exempt: replies, and an
-         * allowlisted (trusted) source: TC exempts a connection's replies, its
-         * SYN-ACK included, only with the entry. */
+         * SYN pressure nothing else allocates in it. An inbound entry of the
+         * other table stays: without it TC would track the answer in this one.
+         * Exempt: replies, and an allowlisted (trusted) source: TC exempts a
+         * connection's replies, its SYN-ACK included, only with the entry. */
         if (!trusted && !mark) {
             if (proto == IPPROTO_TCP && (tcp_flags & 0x12) != 0x02) {
                 int state = xdp_socket_state(ctx, b, src, dst, sport, dport);
                 if (state < 0 || state == BPF_TCP_LISTEN || state == BPF_TCP_TIME_WAIT ||
                     state == BPF_TCP_CLOSE)
                     return 0;
-            } else if (syn_pressure_active(get_rate_config(), now_ns)) {
+            } else if (!in && syn_pressure_active(get_rate_config(), now_ns)) {
                 return 0;
             }
         }

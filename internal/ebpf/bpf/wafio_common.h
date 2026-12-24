@@ -188,8 +188,8 @@ struct rate_config {
     __u32 action;          /* what to do when limit exceeded: ACTION_DROP or ACTION_LOG */
     __u32 syn_pressure_pps; /* GLOBAL SYN rate triggering pressure mode; 0 = off.
                              * Under pressure: no new state allocation (protects
-                             * LRU tables), SYNs only pass for flows already
-                             * established in conntrack. */
+                             * LRU tables) but in wafio_conntrack_in, SYNs only
+                             * pass for flows already established in conntrack. */
 };
 
 /* ── Connection tracking entry ───────────────────────────────────────────── */
