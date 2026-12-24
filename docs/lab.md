@@ -28,7 +28,7 @@ reusing old pinned maps is not supported.
 | Integration fixtures | see `internal/ebpf/integration/README.md` | root, `WAFIO_EBPF_INTEGRATION=1`, an authorized lab |
 | Lockout and Kill scenarios | `.github/workflows/ebpf-vm.yml` (dispatch) | a VM per kernel: 5.10, 5.15, 6.1 and 6.12 |
 | Full maps | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestBPFObjectMapSizes\|TestTraceProtectedImagesMapMatchesAgent\|TestKernelMapFull' ./internal/ebpf/` | root, objects |
-| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), `TestKernelTrace*` (the event of every recorded call, 32-bit and x32 calls, the calls of root in a user namespace, an exec from untouched pages), `TestKernelOpenedFile*` (a policy with full coverage on a directory and the opens that reach a file in it by a link, io_uring, a file handle, a 32-bit call or through an overlay, from working directories of any depth), `TestKernelProbesUnderLoad` (no open and no raw message is missed while more threads than CPUs make them with full preemption, and the status counts the runs that the kernel leaves out beside updates of BPF maps), `TestKernelUnitCapabilities` (the objects load and every probe attaches with the capabilities of the shipped unit and `can_raw` loaded), `TestKernelFlowPolicyMatchesPrograms` (the agent and the packet programs decide alike about random connections under random policies) `TestKernelTakeOverForwarded` (what the start copies from the kernel's table) and `TestKernelImages*` (the program files the kernel recognises, on ext4); then the connection and restart scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; a test without a result or a skipped scenario fails the kernel; about three minutes a kernel with KVM |
+| BPF-LSM denial in distribution kernels | `scripts/kernel-lab/run.sh [debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604]`, also the `kernel-lab` job of `ebpf-vm.yml` | Linux, Docker, Go and `/dev/kvm`; boots each kernel in QEMU with `lsm=lockdown,yama,bpf` and runs the verifier, the LSM object, the denial tests, which skip on a kernel without `bpf` in its LSM list (every little-vm-helper image), `TestKernelOpenPathOnUntouchedPage` (an open of a path on a file page the process never touched must reach the ring with its path), `TestKernelTrace*` (the event of every recorded call, 32-bit and x32 calls, the calls of root in a user namespace, an exec from untouched pages), `TestKernelAnsweredCalls` (io_uring in a thread whose seccomp filter answers a call keeps its own events), `TestKernelOpenedFile*` (a policy with full coverage on a directory and the opens that reach a file in it by a link, io_uring in whatever call runs its work, a file handle, a 32-bit call or through an overlay, from working directories of any depth), `TestKernelProbesUnderLoad` (no open and no raw message is missed while more threads than CPUs make them with full preemption, and the status counts the runs that the kernel leaves out beside updates of BPF maps), `TestKernelUnitCapabilities` (the objects load and every probe attaches with the capabilities of the shipped unit and `can_raw` loaded), `TestKernelFlowPolicyMatchesPrograms` (the agent and the packet programs decide alike about random connections under random policies) `TestKernelTakeOverForwarded` (what the start copies from the kernel's table) and `TestKernelImages*` (the program files the kernel recognises, on ext4); then the connection and restart scenarios below on a veth pair; `LAB_TESTS` and `LAB_SCENARIOS` choose others; a test without a result or a skipped scenario fails the kernel; about three minutes a kernel with KVM |
 | Protected set in the kernel | `WAFIO_TEST_BPF_DIR=build/ebpf go test -count=1 -run 'TestKernelProtected\|TestKernelBTFHasUnitCheckFields' ./internal/ebpf/` | root, objects, cgroup v2 with `/sys/fs/cgroup/system.slice` (a systemd host), a root-owned `sleep` and `setpriv` (util-linux) and room to copy the test binary, on ext4, XFS or btrfs; attaches the fork, exec, exit and the exit programs of `setuid`, `setreuid` and `setresuid` for a few seconds and makes cgroups named `wafio-itest-*`, which it removes |
 | Restart, kill and load at the smallest sizes | `WAFIO_EBPF_VM_SCENARIOS=1 WAFIO_EBPF_FLOOR_LOAD=1 go test ./internal/ebpf/integration -run 'TestVMScenarioMapScale\|TestVMScenarioKilledAgent\|TestVMScenarioLastGood\|TestMapFloorLoad'` | root, objects, veth, a disposable VM |
 
@@ -259,14 +259,14 @@ to 91,000.
 
 | Kernel | Exit | Tracepoint entry | Kprobe entry | `trace_opened_file` |
 |---|---|---|---|---|
-| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 110296 | 111690 | 114340 | 122241 |
-| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89408 | 90706 | 93110 | 99920 |
-| 5.15.0-25 | 110841 | 111952 | 114419 | 120980 |
-| 5.15.0-72 | 110841 | 112289 | 114896 | 122767 |
-| 6.8.0-163 | 88629 | 90104 | 91833 | 99777 |
-| 6.12.122 | 104715 | 106257 | 107986 | 115930 |
-| 6.17 | 104837 | 106520 | 108030 | 116605 |
-| 7.0.0-56 | 104863 | 106530 | 108050 | 116619 |
+| 5.10.0-30, 5.15.0-160, 5.15.0-217 | 110296 | 111690 | 114340 | 122371 |
+| 5.10.0-43, 5.10.0-46, 6.1.0-59 | 89408 | 90706 | 93110 | 99984 |
+| 5.15.0-25 | 110841 | 111952 | 114419 | 121024 |
+| 5.15.0-72 | 110841 | 112289 | 114896 | 122875 |
+| 6.8.0-163 | 88629 | 90104 | 91833 | 99952 |
+| 6.12.122 | 104715 | 106257 | 107986 | 116105 |
+| 6.17 | 104837 | 106520 | 108030 | 116739 |
+| 7.0.0-56 | 104863 | 106530 | 108050 | 116753 |
 
 The load test, on every kernel: 2000 of 2000 legitimate requests in each of the
 three runs, the tracked abuser dropped, and for each map 133618 or 133619 refused
