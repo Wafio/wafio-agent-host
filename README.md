@@ -98,6 +98,12 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
   `--local-api-token-group` or another group set by hand, the full token is not
   moved: it stays at that file (default `/run/wafio/host-agent.token`), and the
   jail token is `host-agent-jail.token` beside it.
+- The IP jail is meant for the client addresses the WAF agent sees. It drops what
+  a jailed address sends, replies to connections this host opened included (not
+  the control plane's). Keep the addresses this host depends on, such as DNS
+  servers and databases, in the IP allowlist: an entry without ports passes before
+  the jail. A family-wide entry (`0.0.0.0/0`, `::/0`) does not protect them, and
+  an entry with ports only protects what is sent to those ports.
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`
