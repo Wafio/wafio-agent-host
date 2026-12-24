@@ -92,6 +92,8 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define AF_INET6  10
 #define LSM_SIN6_LEN_RFC2133 24 /* the shortest sockaddr_in6 inet6 accepts */
 #define FMODE_EXEC_BIT 0x20     /* FMODE_EXEC: the open of an exec'd file */
+#define FMODE_WRITE_BIT 0x2
+#define FMODE_NOACCOUNT_BIT 0x20000000 /* a backing file: overlayfs opens it behind its own */
 #define SIGKILL_BIT    (1ULL << (9 - 1))
 #define EPERM 1
 
@@ -540,6 +542,33 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
     return lsm_decide(&v, pending, s, n < LSM_PATH_LEN ? 1 : -1, path, 0, 0);
 }
 
+/* Whether the kernel opens the file of a fanotify event for its reader: inside a read
+ * call, with no path walk, neither a backing file nor one the reader could write. That is
+ * no call of the reader, and a refusal would also fail an open that waits for the reader's
+ * permission answer. The mode bits fanotify sets on the file do not tell it: stable
+ * kernels renumber them, and other files carry them too. */
+static __always_inline int lsm_event_file(struct file *file)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    if ((file->f_mode & (FMODE_WRITE_BIT | FMODE_NOACCOUNT_BIT)) || BPF_CORE_READ(task, nameidata))
+        return 0;
+    struct pt_regs *regs;
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
+        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
+        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
+                                  bpf_core_type_size(struct pt_regs));
+    /* From user code, and the call has no result yet (-ENOSYS). */
+    if ((BPF_CORE_READ(regs, cs) & 3) != 3 || BPF_CORE_READ(regs, ax) != (unsigned long)-38)
+        return 0;
+    switch (BPF_CORE_READ(regs, orig_ax)) {
+    case 0: case 19: case 327:  /* read, readv, preadv2 */
+    case 3: case 145: case 378: /* the same of a 32-bit program */
+        return 1;
+    }
+    return 0;
+}
+
 /* An open with O_CREAT has created the file before this hook runs: the denial
  * leaves it empty, unopened. An O_TRUNC open is denied before the truncation. */
 SEC("lsm/file_open")
@@ -547,6 +576,8 @@ int BPF_PROG(wafio_lsm_open, struct file *file)
 {
     /* The open of a binary for exec is the exec hook's, not an openat. */
     if (file->f_mode & FMODE_EXEC_BIT)
+        return lsm_allow();
+    if (lsm_event_file(file))
         return lsm_allow();
     struct lsm_view v;
     int pending = lsm_gate(LSM_HOOK_OPEN, &v);

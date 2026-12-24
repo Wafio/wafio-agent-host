@@ -287,6 +287,12 @@ off in the dashboard or disable the policy. If it does not, restart the server:
 the agent starts with no Kill policy. Where root can start no program at all,
 `lsm disable` cannot run either.
 
+- The kernel opens the file of a fanotify event for its reader, a virus scanner
+  for example, inside the reader's `read`. That is no call of the reader, so a
+  file it only reads is not refused. A scanner that opens its files for writing
+  or reads its events through `io_uring` belongs in
+  `WAFIO_PROTECTED_EXE_PATHS`: else its file is refused, and with permission
+  events the watched open fails too.
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
 - Creation, truncation, unlink, rename, link, chmod and chown match the path from the
