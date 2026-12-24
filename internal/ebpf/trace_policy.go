@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,43 @@ type PolicyEngine struct {
 	// killRouting writes the kernel kill-candidate routes (see
 	// trace_priority.go) after every policy change.
 	killRouting func(routes killRoutes)
+
+	// since is, per policy ID, the kernel time from which the policy has acted
+	// as it does now. It kills for no earlier event: events are read after
+	// they happen.
+	since map[uint32]uint64
+	// clock reads the clock the kernel stamps events with; nil keeps no times.
+	clock func() uint64
+}
+
+// actsAs is p without what has no say in which events it acts on, or how: its
+// name and other notes, its counters, and its kernel mode, since kernel rules
+// act when the event happens.
+func actsAs(p EnforcementPolicy) EnforcementPolicy {
+	p.Name, p.Description, p.Severity, p.Tags = "", "", "", nil
+	p.MITRETechniqueID, p.MITRETechniqueName, p.MITRETactic = "", "", ""
+	p.CreatedAt, p.UpdatedAt, p.HitCount, p.KillAcknowledged = "", "", 0, false
+	p.KernelEnforce, p.KernelEnforceRequested, p.AutoDowngraded, p.EnforcementMode, p.ConnectBlockAvailable = false, false, false, "", false
+	// Absent and "standard" say the same, and so do no list and an empty one.
+	if !fullCoverage(&p) {
+		p.EnforcementCoverage = ""
+	}
+	if len(p.EventTypes) == 0 {
+		p.EventTypes = nil
+	}
+	return p
+}
+
+// sinceLocked is the time next is in force from: that of old, the policy of
+// its ID until now (nil: none), when old acted the same, else this moment.
+func (pe *PolicyEngine) sinceLocked(old, next *EnforcementPolicy) uint64 {
+	if old != nil && reflect.DeepEqual(actsAs(*old), actsAs(*next)) {
+		return pe.since[old.ID]
+	}
+	if pe.clock == nil {
+		return 0
+	}
+	return pe.clock()
 }
 
 func NewPolicyEngine() *PolicyEngine {
@@ -65,6 +103,7 @@ func NewPolicyEngine() *PolicyEngine {
 		policies:      make(map[uint32]*EnforcementPolicy),
 		nextID:        1,
 		maxLogEntries: 2000,
+		since:         make(map[uint32]uint64),
 	}
 }
 
@@ -203,10 +242,14 @@ func (pe *PolicyEngine) ReplacePolicies(policies []EnforcementPolicy) error {
 			nextID = p.ID + 1
 		}
 	}
-	previous := pe.policies
-	pe.policies = next
+	since := make(map[uint32]uint64, len(next))
+	for id, p := range next {
+		since[id] = pe.sinceLocked(pe.policies[id], p)
+	}
+	previous, previousSince := pe.policies, pe.since
+	pe.policies, pe.since = next, since
 	if err := pe.syncKernelRulesLocked(); err != nil {
-		pe.policies = previous
+		pe.policies, pe.since = previous, previousSince
 		if rollback := pe.syncKernelRulesLocked(); rollback != nil {
 			return fmt.Errorf("apply policies: %w; rollback: %v", err, rollback)
 		}
@@ -239,6 +282,7 @@ func (pe *PolicyEngine) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, erro
 	p.HitCount = 0
 
 	p = clonePolicy(p)
+	pe.since[p.ID] = pe.sinceLocked(nil, &p)
 	pe.policies[p.ID] = &p
 
 	if err := pe.syncKernelRulesLocked(); err != nil {
@@ -274,10 +318,12 @@ func (pe *PolicyEngine) UpdatePolicy(id uint32, p EnforcementPolicy) (*Enforceme
 	p.HitCount = existing.HitCount
 
 	p = clonePolicy(p)
+	previousSince := pe.since[id]
+	pe.since[id] = pe.sinceLocked(existing, &p)
 	pe.policies[id] = &p
 
 	if err := pe.syncKernelRulesLocked(); err != nil {
-		pe.policies[id] = existing
+		pe.policies[id], pe.since[id] = existing, previousSince
 		return nil, errors.Join(err, pe.syncKernelRulesLocked())
 	}
 
@@ -354,6 +400,10 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 		}
 
 		pAction := ParseActionName(p.Action)
+		// The ring is read after the event: a Kill policy does not reach back.
+		if pAction == ActionKill && evt.MonotonicNs < pe.since[p.ID] {
+			continue
+		}
 		held := false
 		if standard == nil || !pe.matchPolicy(p, *standard) {
 			// The other readings of an event count for full coverage only.

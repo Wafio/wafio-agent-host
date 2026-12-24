@@ -415,6 +415,16 @@ own events to the same engine as ingest:
 The trace status reports `correlation_rules`, `correlation_kills`,
 `correlation_arms` and `lsm_denied_armed`.
 
+### When a Kill starts to apply
+
+The agent reads an event a moment after it happens, on a loaded host a few
+seconds after. A Kill policy and a kill chain act only on events that happened
+since the agent got them; an earlier event is recorded as usual. Enabling a
+policy, or changing what it matches or its action, counts from that change. A
+push that repeats it, a reconnect, or a change of its name or description does
+not. Any change to the kill chains starts them all over. The kernel rules and
+BPF-LSM act while the call runs.
+
 ### Protected processes
 
 Kill policies never terminate a protected process. The built-in set is `sshd`

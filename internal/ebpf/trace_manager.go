@@ -126,6 +126,7 @@ type TraceManager struct {
 	correlationView   atomic.Pointer[CorrelationClassifier]
 	correlationMu     sync.Mutex // SetCorrelationRules; guards correlationDigest
 	correlationDigest string
+	correlationSince  atomic.Uint64 // kernel time the chains came; no earlier event is a step
 	correlationKills  atomic.Bool
 	correlationRules  atomic.Int32
 	correlationKilled atomic.Uint64
@@ -202,11 +203,16 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 	}
 	events := newTraceEventStore(5000, 1000, tracePushQueueCap)
 	events.admitBacklog = traceAdmitBacklog
+	policies := NewPolicyEngine()
+	policies.clock = func() uint64 {
+		now, _ := monotonicNow() // CLOCK_MONOTONIC, as bpf_ktime_get_ns
+		return now
+	}
 	return &TraceManager{
 		cfg:          cfg,
 		log:          logger,
 		events:       events,
-		policyEngine: NewPolicyEngine(),
+		policyEngine: policies,
 		protected:    NewProtectedProcessSetFromConfig(cfg.ProtectedConfig()),
 	}
 }

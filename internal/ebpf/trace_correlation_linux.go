@@ -12,7 +12,8 @@ import (
 
 // SetCorrelationRules replaces the kill chains the agent runs on its events
 // (none: nil or empty). The same rules again change nothing; other rules
-// start the chain state over and take every arm away.
+// start the chain state over and take every arm away. An event from before
+// that is no step of the new chains.
 func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule) {
 	digest, _ := json.Marshal(rules)
 	tm.correlationMu.Lock()
@@ -25,6 +26,9 @@ func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule
 	if len(rules) > 0 {
 		engine = tracefilter.NewCorrelationEngine(rules...)
 	}
+	// Before the engine: a reader that sees the new chains sees their time.
+	now, _ := monotonicNow()
+	tm.correlationSince.Store(now)
 	tm.correlation.Store(engine)
 	tm.correlationRules.Store(int32(len(rules)))
 	tm.correlationKills.Store(len(rules) > 0)
@@ -48,7 +52,7 @@ func (tm *TraceManager) SetCorrelationClassifier(fn CorrelationClassifier) {
 // a chain one step from completion arms that step in BPF-LSM.
 func (tm *TraceManager) correlate(evt *TraceEvent) {
 	engine := tm.correlation.Load()
-	if engine == nil {
+	if engine == nil || evt.MonotonicNs < tm.correlationSince.Load() {
 		return
 	}
 	ev := correlationEventOf(evt)
