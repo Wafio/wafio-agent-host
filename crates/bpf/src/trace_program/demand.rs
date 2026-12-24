@@ -225,8 +225,8 @@ impl DemandProbes for TraceDemand {
             slot.wanted = probe.on_demand.is_some_and(|demand| wanted(needs, demand));
             (slot.tried, slot.error) = (false, None);
         }
-        let state = self.shared.settle(state);
-        for (probe, reason) in self.shared.report(&state).missing {
+        let report = self.shared.report(&self.shared.settle(state));
+        for (probe, reason) in report.missing {
             tracing::warn!("probe on {probe} not attached: {reason}");
         }
     }
