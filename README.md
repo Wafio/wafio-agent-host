@@ -233,9 +233,10 @@ The denial reaches a little further than the kill, on purpose, to close ways
 around a policy: paths are the ones the kernel resolved, an exec of a script
 also checks its interpreter, an `execve` policy also covers `execveat`, a
 `sendto` policy also covers `sendmsg` with a destination and an `AF_UNSPEC`
-destination, an `openat` policy also covers `truncate()` and `mknod()`, an
-`unlink` policy also covers `rmdir()`, a `rename` policy also checks the new
-name, so a file cannot be moved over a path it names, and `chmod` and `chown`
+destination, an `openat` policy also covers `truncate()` and `mknod()` and
+refuses an exec of a file it names, an `unlink` policy also covers `rmdir()`, a
+`rename` policy also checks the new name, so a file cannot be moved over a path
+it names, and `chmod` and `chown`
 policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
 also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
 name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
@@ -295,6 +296,14 @@ off in the dashboard or disable the policy. If it does not, restart the server:
 the agent starts with no Kill policy. Where root can start no program at all,
 `lsm disable` cannot run either.
 
+- The kernel opens the file of a fanotify event for its reader, a virus scanner
+  for example, inside the reader's `read`. That is no call of the reader, so a
+  file it only reads is not refused. A scanner that opens its files for writing
+  or reads its events through `io_uring` belongs in
+  `WAFIO_PROTECTED_EXE_PATHS`: else its file is refused, and with permission
+  events the watched open fails too. An `O_PATH` open by the listener itself can
+  be enough for its event, as on 5.11; a process with `CAP_SYS_ADMIN` can
+  bind-mount around a path policy in any case.
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
 - Creation, truncation, unlink, rename, link, chmod and chown match the path from the

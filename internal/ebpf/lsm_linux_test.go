@@ -286,6 +286,48 @@ func TestKernelLSMDenies(t *testing.T) {
 	}
 	t.Run("long paths", func(t *testing.T) { testLSMLongPaths(t, tm, l, body, denyDir, allowDir, fullDir) })
 	tm.writeLSM(policies)
+	t.Run("fanotify reader", func(t *testing.T) {
+		if !hooked("open") {
+			t.Skip("open is not denied on this kernel")
+		}
+		// This process is the agent: its own calls are never refused.
+		agent := func(path string) func() string {
+			return func() string {
+				f, err := os.Open(path)
+				if errors.Is(err, syscall.EPERM) {
+					return "EPERM"
+				} else if err != nil {
+					return err.Error()
+				}
+				_ = f.Close()
+				return "ok"
+			}
+		}
+		testLSMFanotifyReader(t, "r", deny, "ok", agent(deny))
+		testLSMFanotifyReader(t, "rw", deny, "EPERM", agent(deny))
+
+		// A layer of an overlay, as a container has one. The kernel opens the file
+		// in that layer below the overlay file. From 6.5, and on some distribution
+		// kernels before, it names it by its path in the layer: the policy for
+		// that path then refuses the read through the overlay. A reader that
+		// watches the file changes nothing about it.
+		layer, merged := t.TempDir(), t.TempDir()
+		if err := errors.Join(os.MkdirAll(layer+denyDir, 0o755), os.WriteFile(layer+deny, []byte("x"), 0o644),
+			unix.Mount("overlay", merged, "overlay", unix.MS_RDONLY, "lowerdir="+layer+":"+allowDir)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Unmount(merged, unix.MNT_DETACH) })
+		file := merged + deny
+		other := func() string { return runLSMHelper(t, []string{"open " + file}, nil)[0] }
+		want := other()
+		var u unix.Utsname
+		_ = unix.Uname(&u)
+		if kernelAtLeast(unix.ByteSliceToString(u.Release[:]), 6, 5) && want != "EPERM" {
+			t.Errorf("read through an overlay: %s, want EPERM", want)
+		}
+		testLSMFanotifyReader(t, "r", file, want, other)
+		testLSMFanotifyReader(t, "r", file, want, agent(file))
+	})
 	// Every hook gave its scratch back, on every CPU.
 	for key := range uint32(4) {
 		perCPU, err := lsmScratchBusy(l, key)
@@ -321,6 +363,67 @@ func TestKernelLSMDenies(t *testing.T) {
 	check("protected", runLSMHelper(t, ops, protect), func(i int) bool { return ops[i] == "exec "+denyExe && hooked(ops[i]) })
 	tm.writeLSM(compileLSMTables(nil))
 	check("no policies", runLSMHelper(t, ops, nil), func(int) bool { return false })
+}
+
+// The kernel opens the file of a fanotify event for its reader, which is no call
+// of the reader: a file it only reads is not refused, so the open that waits for
+// the reader's permission answer goes on. want is what both the reader of path and
+// open, which opens path, get.
+func testLSMFanotifyReader(t *testing.T, mode, path, want string, open func() string) {
+	t.Helper()
+	cmd := exec.Command(testBinary(t), "-test.run=^TestLSMHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), lsmHelperEnv+"=permit "+mode+" "+path)
+	cmd.Stdin = strings.NewReader("go\n")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	lines := bufio.NewScanner(stdout)
+	if !lines.Scan() || lines.Text() != "watching" {
+		t.Fatalf("%s %s: helper says %q (%v)", mode, path, lines.Text(), lines.Err())
+	}
+	opened, got := open(), ""
+	for lines.Scan() {
+		if _, res, ok := strings.Cut(lines.Text(), "\t"); ok {
+			got = res
+		}
+	}
+	if got != want || opened != want {
+		t.Errorf("%s %s: the reader got %q and the watched open %q, want %s for both", mode, path, got, opened, want)
+	}
+}
+
+// lsmHelperPermit marks path for permission events, with files opened as mode
+// says, and allows the one open it is asked about.
+func lsmHelperPermit(mode, path string) error {
+	files := uint(unix.O_RDONLY)
+	if mode == "rw" {
+		files = unix.O_RDWR
+	}
+	fd, err := unix.FanotifyInit(unix.FAN_CLASS_CONTENT|unix.FAN_CLOEXEC, files)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.FanotifyMark(fd, unix.FAN_MARK_ADD, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path); err != nil {
+		return err
+	}
+	fmt.Println("watching")
+	if n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 10_000); n != 1 {
+		return fmt.Errorf("no event: %d, %v", n, err)
+	}
+	var event unix.FanotifyEventMetadata
+	if _, err := unix.Read(fd, (*[unsafe.Sizeof(event)]byte)(unsafe.Pointer(&event))[:]); err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(int(event.Fd)) }()
+	answer := unix.FanotifyResponse{Fd: event.Fd, Response: unix.FAN_ALLOW}
+	_, err = unix.Write(fd, (*[unsafe.Sizeof(answer)]byte)(unsafe.Pointer(&answer))[:])
+	return err
 }
 
 // A path that does not fit a key is matched by its first 255 bytes, for a policy with full
@@ -541,6 +644,9 @@ func TestLSMHelper(t *testing.T) {
 			if f, err = os.Open(arg); err == nil {
 				_ = f.Close()
 			}
+		case "permit":
+			mode, path, _ := strings.Cut(arg, " ")
+			err = lsmHelperPermit(mode, path)
 		case "connect":
 			// A denial is EPERM at once; an unreachable public address would
 			// otherwise wait out the kernel's SYN retries (about two minutes).
