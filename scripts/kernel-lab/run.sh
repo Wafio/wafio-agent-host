@@ -139,7 +139,7 @@ for k in "${kernels[@]}"; do
   log=$out/$k.log
   docker run --rm "${kvm[@]}" --cpus 2 --memory 2g --memory-swap 2g \
     -v "$cache/$k":/kernel:ro -v "$work":/w:ro "$image" \
-    timeout 1200 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
+    timeout 1800 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
       -display none -monitor none -serial stdio -no-reboot \
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
