@@ -243,7 +243,8 @@ What io_uring or a 32-bit program does is denied for every policy, and killed fo
 with full coverage (see "Coverage of a policy"). A refused call leaves its event like
 one that succeeds, except those that the trace does not record at all (see "What the
 trace records"). A connection by a send with `MSG_FASTOPEN` is a send here: a `sendto`
-policy denies it, and a `connect` policy only kills for it.
+policy denies it, and a `connect` policy with full coverage kills for it without denying
+it.
 A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
@@ -703,7 +704,8 @@ The trace does not record:
 - a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
   attach BPF programs to the exit of its functions, which BPF-LSM needs as well.
 
-BPF-LSM denies the file operations and the sockets among them all the same. A host whose
+BPF-LSM denies the file operations and a `socket` among them all the same. It has no
+program for `bind` and `listen`, so a Kill policy on those never denies. A host whose
 programs need neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6
 and later) and 32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
 
