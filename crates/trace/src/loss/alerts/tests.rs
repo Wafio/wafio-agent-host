@@ -105,6 +105,21 @@ fn shed(entries: &[(u32, u64)]) -> ByKind {
 }
 
 #[test]
+fn shed_events_over_the_share_of_one_user_are_named_and_high() {
+    let now = shed(&[(OVER_SHARE, 7), (EventKind::OPENAT, 3)]);
+    let alert = shedding(&ByKind::default(), &now, 1).expect("shed");
+    assert_eq!(alert.severity, Severity::High);
+    assert!(
+        alert.description.starts_with(
+            "trace ring headroom: 3 low-severity events shed since the last check (openat=3), and 7 events of any \
+             severity from users who sent more than their share; "
+        ),
+        "{}",
+        alert.description
+    );
+}
+
+#[test]
 fn shed_events_are_named_by_kind_and_escalate_when_they_go_on() {
     let before = shed(&[(EventKind::OPENAT, 10)]);
     let now = shed(&[(EventKind::OPENAT, 25), (EventKind::CONNECT, 2)]);

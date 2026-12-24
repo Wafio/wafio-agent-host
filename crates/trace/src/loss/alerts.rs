@@ -11,6 +11,8 @@ use super::{Totals, risen};
 
 /// Kinds are numbered from 1.
 pub(crate) type ByKind = [u64; 32];
+/// The slot of the shed counters that holds the events, of any severity, over the share of one user.
+const OVER_SHARE: u32 = 0;
 
 /// Shedding this often in a row, or this much at once, is more than a burst.
 const HIGH_STREAK: u32 = 6;
@@ -172,7 +174,7 @@ fn agent_loss(lost: &Totals) -> Option<Alert> {
 }
 
 fn shedding(before: &ByKind, now: &ByKind, streak: u32) -> Option<Alert> {
-    let mut total = 0_u64;
+    let (mut total, mut over) = (0_u64, 0_u64);
     let mut kinds = String::new();
     for ((&before, &now), id) in before.iter().zip(now).zip(0..) {
         let shed = risen(before, now);
@@ -180,6 +182,10 @@ fn shedding(before: &ByKind, now: &ByKind, streak: u32) -> Option<Alert> {
             continue;
         }
         total = total.saturating_add(shed);
+        if id == OVER_SHARE {
+            over = shed;
+            continue;
+        }
         let name = event_kind(id).map_or("", |kind| kind.name);
         let space = if kinds.is_empty() { "" } else { " " };
         // Writing to a string does not fail.
@@ -188,23 +194,29 @@ fn shedding(before: &ByKind, now: &ByKind, streak: u32) -> Option<Alert> {
     if total == 0 {
         return None;
     }
-    let severity = if streak >= HIGH_STREAK || total >= HIGH_SHED {
+    let severity = if streak >= HIGH_STREAK || total >= HIGH_SHED || over > 0 {
         Severity::High
     } else {
         Severity::Medium
+    };
+    let shared = if over > 0 {
+        format!(", and {over} events of any severity from users who sent more than their share")
+    } else {
+        String::new()
     };
     let repeated = if streak > 1 {
         format!(", shedding for {streak} consecutive checks")
     } else {
         String::new()
     };
+    let low = total - over;
     Some(Alert {
         tag: "shed",
         name: EVENTS_SHED,
         severity,
         description: format!(
-            "trace ring headroom: {total} low-severity events shed since the last check ({kinds}){repeated}; the trace \
-             reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill \
+            "trace ring headroom: {low} low-severity events shed since the last check ({kinds}){shared}{repeated}; the \
+             trace reader is behind - a flood of low-severity events can hide activity. MEDIUM and higher events, kill \
              candidates, credential changes and events the agent or ingest may raise are kept"
         ),
     })

@@ -14,10 +14,11 @@ pub(crate) fn sum(map: &Counters, slot: u32) -> Option<u64> {
     Some(values.into_iter().fold(0, u64::saturating_add))
 }
 
-/// One counter for each kind, by its id.
+/// One counter for each kind, by its id. Slot 0 is no kind: of the shed counters it holds the events over the share of
+/// one user.
 pub(crate) fn by_kind(map: &Counters) -> Option<ByKind> {
     let mut counts = ByKind::default();
-    for (slot, count) in (0..).zip(&mut counts).skip(1) {
+    for (slot, count) in (0..).zip(&mut counts) {
         *count = sum(map, slot)?;
     }
     Some(counts)
