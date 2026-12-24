@@ -14,7 +14,7 @@ use wafio_host_enforce::Enforcer;
 use wafio_host_enrich::{Containers, Placement};
 use wafio_host_model::{
     Timestamp,
-    trace::{ClassCounts, TraceConfig, TraceEvent},
+    trace::{Action, ClassCounts, Observed, Severity, StandardView, TraceConfig, TraceEvent},
 };
 use wafio_host_protect::ProtectedSet;
 
@@ -104,8 +104,8 @@ impl Pipeline {
 
     /// One ring record. Policies and chains see the event first, and may mark it as killed.
     pub(crate) fn ingest(&self, decoder: &Decoder, record: &[u8]) {
-        let mut event = match decoder.decode(record) {
-            Ok(event) => event,
+        let mut observed = match decoder.decode(record) {
+            Ok(observed) => observed,
             Err(error) => {
                 self.undecodable.fetch_add(1, Ordering::Relaxed);
                 debug!("[trace] {error}");
@@ -113,12 +113,30 @@ impl Pipeline {
             }
         };
         self.decoded.fetch_add(1, Ordering::Relaxed);
-        self.enforcer.on_event(&mut event);
-        let filter = self.forward.filter();
-        if let Some(held) = self.chains.observe(&event, filter.as_deref()) {
-            self.enforcer.on_chain_steps(&held.steps, &mut event);
+        self.apply_stored(&mut observed);
+        self.store(observed.event);
+    }
+
+    /// Runs the policies and the chains on what they see of the event, and puts the outcome on the event.
+    fn apply_stored(&self, observed: &mut Observed) {
+        self.enforcer.on_event(observed);
+        if let StandardView::Changed(view) = &mut observed.standard {
+            let done = &observed.event;
+            (view.action, view.policy_id) = (done.action, done.policy_id);
+            (view.signal_outcome, view.signal_error) = (done.signal_outcome, done.signal_error);
         }
-        self.store(event);
+        let filter = self.forward.filter();
+        let held = observed
+            .standard()
+            .and_then(|view| self.chains.observe(view, filter.as_deref()));
+        if let Some(held) = held {
+            self.enforcer
+                .on_chain_steps(&held.steps, &mut observed.event);
+        }
+        // A call that gives no right on the host was judged with its severity there; if nothing acted, it is LOW.
+        if observed.marks.no_host_right && observed.event.action == Action::Monitor {
+            observed.event.severity = Severity::Low;
+        }
     }
 
     /// Into the recent events, and into the send queue unless the filter holds it.

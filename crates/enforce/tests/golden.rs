@@ -116,7 +116,7 @@ async fn an_event_is_acted_on_as_recorded() {
         host.replace(case.input.policies.clone().unwrap_or_default());
         let mut event = traced(&case.input.event);
         let before = event.action;
-        host.enforcer.on_event(&mut event);
+        host.on_event(&mut event);
         let effect = if !host.signals.killed().is_empty() {
             "kill"
         } else if before != event.action && event.action == Action::Simulate {

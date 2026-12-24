@@ -16,9 +16,13 @@ pub(crate) fn lossy(bytes: &[u8]) -> Cow<'_, str> {
 }
 
 /// A field up to its first NUL, or all of it without one.
+pub(crate) fn until_nul(field: &[u8]) -> &[u8] {
+    field.split(|&byte| byte == 0).next().unwrap_or_default()
+}
+
+/// [`until_nul`] as text.
 pub(crate) fn c_string(field: &[u8]) -> Box<str> {
-    let end = field.iter().position(|&byte| byte == 0);
-    lossy(field.get(..end.unwrap_or(field.len())).unwrap_or(field)).into()
+    lossy(until_nul(field)).into()
 }
 
 /// The `argv` region: NUL-separated strings, joined with one space.

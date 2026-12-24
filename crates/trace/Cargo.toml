@@ -26,6 +26,7 @@ wafio-host-protect.workspace = true
 wafio-host-trace-rules.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

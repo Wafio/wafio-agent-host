@@ -418,6 +418,6 @@ pub(crate) fn enforcer() -> (Enforcer, Background) {
         ..EnforcementPolicy::default()
     };
     enforcer.replace_policies(vec![policy]).expect("a policy");
-    enforcer.on_event(&mut execve());
+    enforcer.on_event(&mut execve().into());
     (enforcer, background)
 }

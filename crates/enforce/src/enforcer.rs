@@ -7,7 +7,7 @@ use tracing::{info, warn};
 use wafio_host_bpf::abi::TraceEnforceRule;
 use wafio_host_bpf::{BoxMap, EnforceMaps, LsmMaps};
 use wafio_host_model::trace::{
-    Action, EnforcementEntry, EnforcementMode, EnforcementPolicy, KeepNames, PolicyError,
+    Action, EnforcementEntry, EnforcementMode, EnforcementPolicy, KeepNames, Observed, PolicyError,
     PolicyHits, SignalOutcome, TraceEvent, check_policy,
 };
 use wafio_host_protect::ProtectedSet;
@@ -235,23 +235,28 @@ impl Enforcer {
             .map_or_else(Labels::default, |rule| Labels::of(rule.policy()))
     }
 
-    /// Records what the kernel did, matches the policies and kills at once. Sets the action fields of the event.
-    pub fn on_event(&self, event: &mut TraceEvent) {
-        if event.action != Action::Monitor {
-            self.record_kernel_action(event);
+    /// Records what the kernel did, matches the policies against what they see of the event and kills at once. Sets the
+    /// action fields of the event.
+    pub fn on_event(&self, observed: &mut Observed) {
+        if observed.event.action != Action::Monitor {
+            self.record_kernel_action(&observed.event);
         }
-        if event.action == Action::Kill {
+        if observed.event.action == Action::Kill {
             return;
         }
         let (policy_id, action, alert_only, labels) = {
+            let Some(seen) = observed.standard() else {
+                return;
+            };
             let current = self.read();
-            let verdict = current.matcher.evaluate(event);
+            let verdict = current.matcher.evaluate(seen);
             let Some(rule) = verdict.rule else {
                 return;
             };
             let labels = Labels::of(rule.policy());
             (rule.id(), verdict.action, verdict.alert_only, labels)
         };
+        let event = &mut observed.event;
         let awaiting = (action == Action::Kill).then(Instant::now);
         let mut entry = labels.entry(policy_id, action, EnforcementMode::Userspace, event.clone());
         if alert_only {

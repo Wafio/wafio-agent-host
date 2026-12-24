@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wafio_host_bpf::abi::EVENT_ARGS_UNREADABLE;
 use wafio_host_golden::{Case, load};
 
 use super::*;
 use crate::test_support::{FakeDirs, Record};
+
+mod marks;
 
 #[derive(Deserialize)]
 struct Input {
@@ -39,7 +42,9 @@ fn replayed(input: &Input) -> Value {
         Box::new(dirs),
     );
     match decoder.decode(&bytes(&input.record)) {
-        Ok(event) => json!({ "monotonic_ns": event.monotonic_ns, "event": event }),
+        Ok(Observed { event, .. }) => {
+            json!({ "monotonic_ns": event.monotonic_ns, "event": event })
+        }
         Err(error) => json!({ "error": error.to_string() }),
     }
 }
@@ -60,7 +65,10 @@ fn edge_records_match_the_golden_events() {
 
 fn decoded(record: &Record) -> TraceEvent {
     let decoder = Decoder::new(0, "boot".into(), Box::new(FakeDirs::default()));
-    decoder.decode(record.bytes()).expect("a whole record")
+    decoder
+        .decode(record.bytes())
+        .expect("a whole record")
+        .event
 }
 
 #[test]
@@ -163,8 +171,12 @@ fn an_open_says_what_could_not_be_read() {
     other
         .filename(b"/x")
         .proc_flags(EVENT_PATH_LATE | EVENT_ARGS_UNREADABLE);
-    assert_eq!(&*decoded(&other).description, "Deleted: /x");
-    assert!(!decoded(&other).args_unreadable);
+    let unlink = decoded(&other);
+    assert_eq!(
+        &*unlink.description,
+        "Deleted: /x [arguments unreadable] [path read at exit]"
+    );
+    assert!(unlink.args_unreadable);
 }
 
 #[test]
@@ -227,7 +239,15 @@ fn the_kinds_with_a_path_are_those_whose_hook_writes_one() {
         source.contains("evt->filename[0] = 0;"),
         "new_event no longer clears the path"
     );
-    let writes = ["(evt->filename,", "(&evt->filename,"];
+    // A copy into the field, or one of the readers that fill it.
+    let writes = [
+        "(evt->filename,",
+        "(&evt->filename,",
+        "trace_read_path(evt,",
+        "trace_read_exec_path(evt,",
+        "trace_read_name(evt,",
+        "trace_read_rename(evt,",
+    ];
     let mut with_path = BTreeMap::new();
     let call = "new_event(TRACE_EVENT_";
     for (at, _) in source.match_indices(call) {
@@ -238,8 +258,9 @@ fn the_kinds_with_a_path_are_those_whose_hook_writes_one() {
             .take(1)
             .find_map(|name| ids.get(name))
             .expect("a kind of the header");
-        // An open hook hands the event on, and submits it further down.
+        // A hook that waits for the end of its call hands the event on instead of submitting it.
         let body = rest.split("submit_event").next().unwrap_or(rest);
+        let body = body.split("trace_path_submit").next().unwrap_or(body);
         *with_path.entry(*id).or_insert(false) |= writes.iter().any(|write| body.contains(write));
     }
     assert!(
@@ -258,7 +279,10 @@ fn an_id_holds_the_prefix_whole_whatever_its_length() {
         let dirs = Box::new(FakeDirs::default());
         let decoder = Decoder::new(0, prefix.as_str().into(), dirs);
         let record = Record::new(1);
-        let event = decoder.decode(record.bytes()).expect("a whole record");
+        let event = decoder
+            .decode(record.bytes())
+            .expect("a whole record")
+            .event;
         assert_eq!(&*event.id, format!("{prefix}:1:4242:1"));
     }
 }

@@ -1976,6 +1976,7 @@ dependencies = [
 name = "wafio-host-trace"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustix",
  "serde",
  "serde_json",

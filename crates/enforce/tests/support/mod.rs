@@ -16,7 +16,7 @@ use wafio_host_enforce::{
     EnforceSettings, Enforcer, KillOutcome, LsmState, ReplaceReport, Signals,
 };
 use wafio_host_model::Timestamp;
-use wafio_host_model::trace::{EVENT_KINDS, EnforcementPolicy, TraceEvent};
+use wafio_host_model::trace::{EVENT_KINDS, EnforcementPolicy, Observed, TraceEvent};
 use wafio_host_protect::{Background, ProcessRef, ProtectSettings, ProtectedSet};
 
 /// Above any process id of Linux, so nothing is read for it from /proc.
@@ -215,6 +215,13 @@ pub async fn host() -> Host {
 }
 
 impl Host {
+    /// An event as a record without marks gives it.
+    pub fn on_event(&self, event: &mut TraceEvent) {
+        let mut observed = Observed::from(std::mem::take(event));
+        self.enforcer.on_event(&mut observed);
+        *event = observed.event;
+    }
+
     #[track_caller]
     pub fn replace(&self, policies: Vec<EnforcementPolicy>) -> ReplaceReport {
         self.enforcer

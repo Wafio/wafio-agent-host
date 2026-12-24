@@ -27,7 +27,7 @@ fn rows(host: &support::Host) -> Vec<EnforcementEntry> {
 async fn a_new_list_keeps_the_hits_and_a_refused_one_changes_nothing() {
     let host = host().await;
     host.replace(vec![policy(7, "alert"), policy(3, "alert")]);
-    host.enforcer.on_event(&mut event("execve"));
+    host.on_event(&mut event("execve"));
     let hits = [(3, 1), (7, 1)].map(|(policy_id, hit_count)| PolicyHits {
         policy_id,
         hit_count,
@@ -114,7 +114,7 @@ async fn a_kill_policy_only_alerts_on_the_new_name_of_a_rename() {
     };
     // A password tool replaces the file this way.
     let mut replacing = renaming("/etc/nshadow", "/etc/shadow");
-    host.enforcer.on_event(&mut replacing);
+    host.on_event(&mut replacing);
     assert_eq!((replacing.action, replacing.policy_id), (Action::Alert, 1));
     assert!(host.signals.killed().is_empty());
     assert!(host.deferred.entries().is_empty());
@@ -127,7 +127,7 @@ async fn a_kill_policy_only_alerts_on_the_new_name_of_a_rename() {
     assert_eq!(host.enforcer.policy_hits()[0].hit_count, 1);
 
     let mut taking = renaming("/etc/shadow", "/tmp/x");
-    host.enforcer.on_event(&mut taking);
+    host.on_event(&mut taking);
     assert_eq!(taking.action, Action::Kill);
     assert_eq!(host.signals.killed().len(), 1);
 }
@@ -199,7 +199,7 @@ async fn every_field_that_narrows_a_kill_is_compared() {
                 port: 443,
                 ..event("connect")
             };
-            host.enforcer.on_event(&mut seen);
+            host.on_event(&mut seen);
             assert_eq!(seen.action, expected, "{narrowed:?}");
         }
     }
@@ -247,7 +247,7 @@ async fn what_the_kernel_did_is_logged_with_its_result() {
             signal_error: error,
             ..event("execve")
         };
-        host.enforcer.on_event(&mut event);
+        host.on_event(&mut event);
         let row = host.enforcer.recent_log(1).remove(0);
         assert_eq!(row.mode, EnforcementMode::Kernel);
         assert_eq!(
@@ -282,7 +282,7 @@ async fn a_kernel_alert_still_takes_a_stronger_kill_of_the_agent() {
         policy_id: 1,
         ..event("execve")
     };
-    host.enforcer.on_event(&mut event);
+    host.on_event(&mut event);
     assert_eq!((event.action, event.policy_id), (Action::Kill, 2));
     let rows = rows(&host);
     let modes: Vec<_> = rows.iter().map(|row| (row.mode, row.policy_id)).collect();
@@ -305,7 +305,7 @@ async fn an_alert_and_a_simulation_are_logged_and_signal_nothing() {
         ..policy(1, "simulate")
     }]);
     let mut event = event("execve");
-    host.enforcer.on_event(&mut event);
+    host.on_event(&mut event);
     assert_eq!(event.action, Action::Simulate);
     let row = host.enforcer.recent_log(1).remove(0);
     assert_eq!((row.action, row.success), (Action::Simulate, true));
@@ -315,7 +315,7 @@ async fn an_alert_and_a_simulation_are_logged_and_signal_nothing() {
     host.replace(vec![policy(1, "monitor")]);
     host.enforcer.clear_log();
     let mut event = support::event("execve");
-    host.enforcer.on_event(&mut event);
+    host.on_event(&mut event);
     assert_eq!(event.action, Action::Monitor);
     assert!(host.enforcer.recent_log(0).is_empty());
 }

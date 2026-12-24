@@ -13,7 +13,7 @@ use crate::text::lossy;
 mod tests;
 
 /// `AT_FDCWD`, as a hook stores a directory descriptor in a 32-bit field.
-const AT_FDCWD: u32 = 0xFFFF_FF9C;
+pub(crate) const AT_FDCWD: u32 = 0xFFFF_FF9C;
 const O_ACCMODE: u32 = 3;
 const O_TRUNC: u32 = 0o1000;
 
@@ -47,15 +47,19 @@ pub(crate) struct Dirfds {
 }
 
 impl Dirfds {
-    /// `both` marks a rename of an object that records its two descriptors, the new one in `aux`.
-    pub(crate) fn of(kind: u32, detail: u32, aux: u32, both: bool) -> Self {
+    /// `marked` says that a rename recorded its two descriptors, the new one in `aux`, and a chown its own there.
+    pub(crate) fn of(kind: u32, detail: u32, aux: u32, marked: bool) -> Self {
         let held = |fd: u32| (fd != AT_FDCWD).then_some(fd);
+        let file = |fd| Self {
+            file: held(fd),
+            args: None,
+        };
         match kind {
-            EventKind::OPENAT | EventKind::UNLINK | EventKind::CHMOD => Self {
-                file: held(detail),
-                args: None,
-            },
-            EventKind::RENAME if both => Self {
+            EventKind::OPENAT | EventKind::UNLINK | EventKind::CHMOD | EventKind::EXECVEAT => {
+                file(detail)
+            }
+            EventKind::CHOWN if marked => file(aux),
+            EventKind::RENAME if marked => Self {
                 file: held(detail),
                 args: held(aux),
             },
@@ -64,8 +68,21 @@ impl Dirfds {
     }
 }
 
+/// Where the relative paths of an event start, as its record says.
+#[derive(Debug, Default)]
+pub(crate) struct Origin {
+    pub(crate) dirfds: Dirfds,
+    /// The directory the kernel read during the call; of a rename, that of the new name.
+    pub(crate) recorded: Option<String>,
+    /// The old name of a rename starts from `recorded` too.
+    pub(crate) recorded_for_both: bool,
+    /// `filename` is the text of a symlink, which starts at the link and not where the process is.
+    pub(crate) symlink: bool,
+}
+
 /// Makes the paths of the event say what the kernel acted on, and raises an open of a sensitive file.
-pub(crate) fn resolve(event: &mut TraceEvent, dirfds: Dirfds, dirs: &dyn ProcDirs) {
+pub(crate) fn resolve(event: &mut TraceEvent, origin: &Origin, dirs: &dyn ProcDirs) {
+    let exec = matches!(event.kind, EventKind::EXECVE | EventKind::EXECVEAT);
     let file_event = matches!(
         event.kind,
         EventKind::OPENAT
@@ -74,21 +91,68 @@ pub(crate) fn resolve(event: &mut TraceEvent, dirfds: Dirfds, dirs: &dyn ProcDir
             | EventKind::CHMOD
             | EventKind::CHOWN
     );
-    if !file_event && !matches!(event.kind, EventKind::EXECVE | EventKind::EXECVEAT) {
+    if !file_event && !exec {
         return;
     }
     clean_in_place(&mut event.filename);
     if event.kind == EventKind::RENAME {
         clean_in_place(&mut event.args);
     }
-    if !file_event {
+    if exec {
+        note_exec_directory(event, origin, dirs);
         return;
     }
     let floor = relative_floor(&event.filename, event.flags);
-    join_directories(event, dirfds, dirs);
+    // The text of a symlink stays out of the joins.
+    let text = origin.symlink.then(|| std::mem::take(&mut event.filename));
+    join_recorded(event, origin);
+    join_directories(event, origin.dirfds, dirs);
+    if let Some(text) = text {
+        let link = event
+            .args
+            .rsplit_once('/')
+            .filter(|_| event.args.starts_with('/'));
+        event.filename = match link {
+            Some((parent, _)) if relative(&text) => join(parent, &text),
+            _ => text,
+        };
+    }
     if event.kind == EventKind::OPENAT {
         let graded = sensitivity(&event.filename, event.flags).max(floor);
         event.severity = event.severity.max(graded);
+    }
+}
+
+/// `filename` of an exec stays as the process wrote it; `cwd` says where it starts.
+fn note_exec_directory(event: &mut TraceEvent, origin: &Origin, dirs: &dyn ProcDirs) {
+    if !relative(&event.filename) {
+        return;
+    }
+    let dir = match (&origin.recorded, origin.dirfds.file) {
+        (Some(recorded), _) => Some(recorded.clone()),
+        (None, Some(fd)) => directory(dirs.fd(event.pid, fd)),
+        (None, None) => directory(dirs.cwd(event.pid)),
+    };
+    if let Some(dir) = dir {
+        event.cwd = dir.into();
+    }
+}
+
+fn join_recorded(event: &mut TraceEvent, origin: &Origin) {
+    let Some(dir) = &origin.recorded else {
+        return;
+    };
+    if event.kind == EventKind::RENAME {
+        if relative(&event.args) {
+            event.args = join(dir, &event.args);
+        }
+        if !origin.recorded_for_both {
+            return;
+        }
+    }
+    if relative(&event.filename) {
+        event.filename = join(dir, &event.filename);
+        event.cwd = dir.as_str().into();
     }
 }
 
@@ -133,8 +197,8 @@ fn join_directories(event: &mut TraceEvent, dirfds: Dirfds, dirs: &dyn ProcDirs)
     event.cwd = cwd.into();
 }
 
-/// A link to a directory that still has a path: not a socket, an anonymous inode or a deleted directory.
-fn directory(link: Option<PathBuf>) -> Option<String> {
+/// A link that still leads to a path: not a socket, an anonymous inode or a deleted directory.
+pub(crate) fn directory(link: Option<PathBuf>) -> Option<String> {
     let link = link?;
     let path = lossy(link.as_os_str().as_bytes());
     (path.starts_with('/') && !path.ends_with(" (deleted)")).then(|| clean(&path).into_owned())

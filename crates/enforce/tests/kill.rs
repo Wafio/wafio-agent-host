@@ -35,7 +35,7 @@ async fn deferring() -> Host {
 }
 
 fn act(host: &Host, mut event: TraceEvent) -> TraceEvent {
-    host.enforcer.on_event(&mut event);
+    host.on_event(&mut event);
     event
 }
 

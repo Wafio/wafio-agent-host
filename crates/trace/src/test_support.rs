@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, mem::offset_of, mem::size_of, path::PathBuf, sync::Arc};
 
 use wafio_host_bpf::{
-    HostMemory, MapSizes, MemorySource, ScaleSource, TraceAttachReport, abi::WafioEvent,
+    HostMemory, MapSizes, MemorySource, ScaleSource, TraceAttachReport,
+    abi::{TraceHeld, WafioEvent},
     fake::trace_maps,
 };
 use wafio_host_enforce::{EnforceSettings, Enforcer, KillOutcome, LsmState, Signals};
@@ -157,6 +158,24 @@ impl Record {
         action: u32 => action,
         process_start: u64 => process_start_ns,
         proc_flags: u32 => proc_flags,
+        detail: u32 => detail,
+        aux: u32 => aux,
+    }
+
+    pub(crate) fn args(&mut self, region: &[u8]) -> &mut Self {
+        self.put(offset_of!(WafioEvent, args), region)
+    }
+
+    pub(crate) fn address(&mut self, bytes: &[u8]) -> &mut Self {
+        self.put(offset_of!(WafioEvent, addr), bytes)
+    }
+
+    /// The bytes after the event, as a record with the file an open reached has them.
+    pub(crate) fn behind(&mut self, file: &[u8]) -> &mut Self {
+        self.0.truncate(size_of::<WafioEvent>());
+        self.0.extend_from_slice(file);
+        self.0.resize(size_of::<TraceHeld>(), 0);
+        self
     }
 
     pub(crate) fn signal(&mut self, attempted: u32, result: i32) -> &mut Self {

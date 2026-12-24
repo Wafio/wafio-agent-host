@@ -28,7 +28,11 @@ fn event(kind: u32, filename: &str, args: &str) -> TraceEvent {
 
 fn resolved(mut event: TraceEvent, dirfd: u32, dirs: &FakeDirs) -> TraceEvent {
     let dirfds = Dirfds::of(event.kind, dirfd, AT_FDCWD, false);
-    resolve(&mut event, dirfds, dirs);
+    let origin = Origin {
+        dirfds,
+        ..Origin::default()
+    };
+    resolve(&mut event, &origin, dirs);
     event
 }
 
@@ -38,11 +42,11 @@ fn renamed(old: (u32, &str), new: (u32, &str), both: bool) -> TraceEvent {
         Some("/expected/cwd"),
         &[(5, "/etc"), (6, "/tmp"), (7, "socket:[1]")],
     );
-    resolve(
-        &mut event,
-        Dirfds::of(EventKind::RENAME, old.0, new.0, both),
-        &fake,
-    );
+    let origin = Origin {
+        dirfds: Dirfds::of(EventKind::RENAME, old.0, new.0, both),
+        ..Origin::default()
+    };
+    resolve(&mut event, &origin, &fake);
     event
 }
 
@@ -77,11 +81,11 @@ fn a_path_stays_relative_and_marked_when_the_process_is_gone_or_its_directory_is
 }
 
 #[test]
-fn exec_and_other_events_are_not_resolved() {
+fn an_exec_keeps_its_name_and_other_events_are_not_resolved() {
     let exec = resolved(event(EventKind::EXECVE, "relative-bin", ""), 0, &running());
     assert_eq!(
         (&*exec.filename, &*exec.cwd, exec.path_unresolved),
-        ("relative-bin", "", false)
+        ("relative-bin", "/expected/cwd", false)
     );
     let exec = resolved(
         event(EventKind::EXECVE, "/usr//bin/./id", "/a//b"),

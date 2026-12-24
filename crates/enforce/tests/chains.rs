@@ -299,7 +299,7 @@ async fn a_chain_kills_no_process_a_policy_killed_already() {
     let host = host().await;
     host.replace(vec![policy(1, "kill")]);
     let mut event = event("execve");
-    host.enforcer.on_event(&mut event);
+    host.on_event(&mut event);
     host.enforcer
         .on_chain_steps(&[complete("a", "drop and run")], &mut event);
     assert_eq!(event.policy_id, 1);

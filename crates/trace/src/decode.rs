@@ -1,4 +1,4 @@
-//! Turns a ring record into an event.
+//! Turns a ring record into an event, its marks and what stored policies see of it.
 //!
 //! An IPv4 address is always reported, `0.0.0.0` too; an all-zero IPv6 address is left out, and a mapped one becomes
 //! IPv4. An unknown severity counts as info and an unknown action as monitor.
@@ -11,20 +11,24 @@ use std::{
 
 use thiserror::Error;
 use wafio_host_bpf::abi::{
-    EVENT_ARGS_UNREADABLE, EVENT_DIRFDS, EVENT_OPEN_RESULT, EVENT_PATH_LATE, PROC_PROTECTED,
-    WafioEvent,
+    CALL_SYMLINK, EVENT_CALL_SHIFT, EVENT_DIRECTORY, EVENT_DIRFDS, EVENT_OPEN_RESULT,
+    EVENT_PATH_CUT, EVENT_PATH_LATE, PROC_PROTECTED, WafioEvent,
 };
 use wafio_host_model::{
     Timestamp,
-    trace::{Action, ActivityOutcome, EventKind, Severity, SignalOutcome, TraceEvent, event_kind},
+    trace::{
+        Action, ActivityOutcome, EventKind, Observed, Severity, SignalOutcome, StandardView,
+        TraceEvent, event_kind,
+    },
 };
 
 use crate::{
     describe::describe,
-    paths::{self, Dirfds, ProcDirs},
+    paths::{self, Dirfds, Origin, ProcDirs},
     text,
 };
 
+mod marks;
 #[cfg(test)]
 mod tests;
 
@@ -56,32 +60,83 @@ impl Decoder {
         }
     }
 
-    pub(crate) fn decode(&self, record: &[u8]) -> Result<TraceEvent, TooShort> {
+    pub(crate) fn decode(&self, record: &[u8]) -> Result<Observed, TooShort> {
         let short = TooShort {
             length: record.len(),
         };
         let raw = WafioEvent::from_record(record).ok_or(short)?;
         // The tail of a short record is not the kernel's.
-        let (proc_flags, aux) = if record.len() >= size_of::<WafioEvent>() {
+        let (flags, aux) = if record.len() >= size_of::<WafioEvent>() {
             (raw.proc_flags, raw.aux)
         } else {
             (0, 0)
         };
-        let mut event = self.fields(&raw);
-        event.exe_verified = proc_flags & PROC_PROTECTED != 0;
-        event.activity_outcome = activity(&event, proc_flags);
-        signal(&mut event, &raw);
-        event.description = describe(&event);
-        if event.kind == EventKind::OPENAT {
-            note_open(&mut event, proc_flags);
-        }
-        let both = proc_flags & EVENT_DIRFDS != 0;
-        let dirfds = Dirfds::of(event.kind, event.detail, aux, both);
-        paths::resolve(&mut event, dirfds, &*self.dirs);
-        Ok(event)
+        let reached = marks::reached_file(record);
+        let mut event = self.event(&raw, flags, aux, false);
+        marks::note_reached(&mut event, reached);
+        Ok(Observed {
+            marks: marks::of(&raw, flags, reached),
+            standard: self.standard_view(&raw, flags, aux, &event),
+            event,
+        })
     }
 
-    fn fields(&self, raw: &WafioEvent) -> TraceEvent {
+    /// The event of a record with these marks. `lost_path` takes the filename as never read.
+    fn event(&self, raw: &WafioEvent, flags: u32, aux: u32, lost_path: bool) -> TraceEvent {
+        let mut event = self.fields(raw, flags, lost_path);
+        marks::take_path(&mut event, raw, flags, aux, &*self.dirs);
+        event.exe_verified = flags & PROC_PROTECTED != 0;
+        event.activity_outcome = activity(&event, flags);
+        signal(&mut event, raw);
+        event.description = describe(&event);
+        marks::describe(&mut event, raw, flags);
+        let marked = flags & EVENT_DIRFDS != 0;
+        let origin = Origin {
+            dirfds: Dirfds::of(event.kind, event.detail, aux, marked),
+            recorded: marks::recorded_dir(raw, flags),
+            recorded_for_both: raw.detail == aux,
+            symlink: flags >> EVENT_CALL_SHIFT == CALL_SYMLINK,
+        };
+        paths::resolve(&mut event, &origin, &*self.dirs);
+        event
+    }
+
+    /// Stored policies and kill chains match what they matched when they were written: not a call their event type did
+    /// not stand for then, and a path as it read then.
+    fn standard_view(
+        &self,
+        raw: &WafioEvent,
+        flags: u32,
+        aux: u32,
+        event: &TraceEvent,
+    ) -> StandardView {
+        if flags >> EVENT_CALL_SHIFT != 0 {
+            return StandardView::Hidden;
+        }
+        let late = flags & EVENT_PATH_LATE != 0 && raw.event_type != EventKind::OPENAT;
+        // Its descriptor was not recorded then, and a relative name started from the working directory.
+        let chown = raw.event_type == EventKind::CHOWN
+            && flags & EVENT_DIRFDS != 0
+            && raw.filename[0] != b'/'
+            && aux != paths::AT_FDCWD;
+        if !late && !chown && flags & EVENT_PATH_CUT == 0 {
+            return StandardView::Same;
+        }
+        let mut then = flags & !(EVENT_PATH_CUT | EVENT_DIRECTORY);
+        if chown {
+            then &= !EVENT_DIRFDS;
+        }
+        let then = self.event(raw, then, aux, late);
+        StandardView::Changed(Box::new(TraceEvent {
+            filename: then.filename,
+            cwd: then.cwd,
+            path_unresolved: then.path_unresolved,
+            severity: then.severity,
+            ..event.clone()
+        }))
+    }
+
+    fn fields(&self, raw: &WafioEvent, flags: u32, lost_path: bool) -> TraceEvent {
         let kind = event_kind(raw.event_type);
         let wall = i64::try_from(raw.timestamp_ns).unwrap_or(i64::MAX);
         TraceEvent {
@@ -101,12 +156,12 @@ impl Decoder {
             severity: Severity::from_number(raw.severity).unwrap_or_default(),
             comm: text::c_string(&raw.comm),
             // Older objects leave the path of an earlier event in one that writes none.
-            filename: if writes_filename(raw.event_type) {
+            filename: if writes_filename(raw.event_type) && !lost_path {
                 text::c_string(&raw.filename)
             } else {
                 Box::default()
             },
-            args: text::joined(&raw.args),
+            args: marks::args(raw, flags),
             flags: raw.flags,
             return_value: raw.ret_val,
             detail: raw.detail,
@@ -201,23 +256,4 @@ fn signal(event: &mut TraceEvent, raw: &WafioEvent) {
             SignalOutcome::Failed
         }
     });
-}
-
-/// Says on an open what the kernel could not read.
-fn note_open(event: &mut TraceEvent, proc_flags: u32) {
-    if proc_flags & EVENT_ARGS_UNREADABLE != 0 {
-        event.args_unreadable = true;
-        event
-            .description
-            .to_mut()
-            .push_str(" [open_how unreadable: treated as read-write]");
-    }
-    if proc_flags & EVENT_PATH_LATE != 0 {
-        let note = if event.filename.is_empty() {
-            " [path unreadable]"
-        } else {
-            " [path read at exit]"
-        };
-        event.description.to_mut().push_str(note);
-    }
 }
