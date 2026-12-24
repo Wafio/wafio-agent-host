@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -310,11 +311,12 @@ func TestLocalAPIBodyLimit(t *testing.T) {
 	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stop, err := startLocalAPI(ctx, HostConfig{ListenAddr: addr}, testAgentToken, "", nil, nil, make(chan error, 1))
+	listeners, err := buildListeners(HostConfig{ListenAddr: addr})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	defer closeListeners(listeners)
+	startLocalAPI(ctx, HostConfig{ListenAddr: addr}, listeners, testAgentToken, "", nil, nil, make(chan error, 1))
 	post := func(token string, size int) int {
 		req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/nope", strings.NewReader(strings.Repeat("a", size)))
 		if err != nil {
@@ -366,11 +368,12 @@ func TestLocalAPIAnswersPastTheConnectionLimit(t *testing.T) {
 	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stop, err := startLocalAPI(ctx, HostConfig{ListenAddr: addr}, testAgentToken, jail, nil, nil, make(chan error, 1))
+	listeners, err := buildListeners(HostConfig{ListenAddr: addr})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	defer closeListeners(listeners)
+	startLocalAPI(ctx, HostConfig{ListenAddr: addr}, listeners, testAgentToken, jail, nil, nil, make(chan error, 1))
 
 	// call reports the status and whether an open connection served it.
 	call := func(client *http.Client, method, path, token, body string) (int, bool) {
@@ -614,5 +617,24 @@ func TestJailTokenRefusal(t *testing.T) {
 	}
 	if strings.Contains(out, jail) || strings.Contains(out, testAgentToken) {
 		t.Error("log output contains a token")
+	}
+}
+
+// An agent that cannot listen writes no token file: a second one started by hand
+// leaves the running agent's files alone.
+func TestRunHostThatCannotListenWritesNoToken(t *testing.T) {
+	own, shared, _ := testTokenFiles(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	if _, err := runHostLog(t, HostConfig{ListenAddr: ln.Addr().String()}); err == nil {
+		t.Fatal("the agent ran on an address that is taken")
+	}
+	for _, path := range []string{own, shared} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was written (%v)", path, err)
+		}
 	}
 }
