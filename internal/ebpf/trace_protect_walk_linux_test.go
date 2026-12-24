@@ -237,9 +237,9 @@ func TestSymlinkInWritableDirectoryProtectsNothing(t *testing.T) {
 
 	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{configured}, ReplaceDefaults: true})
 	s.refreshExeLeads(proc)
-	got, untrusted, err := s.scanProtectedTGIDs(proc, os.Getpid())
-	if err != nil || len(got) != 0 || !slices.Equal(untrusted, []string{loose}) {
-		t.Fatalf("scan with the symlink in a writable directory: %+v, untrusted %v (%v), want no process and %s named", got, untrusted, err, loose)
+	got, notes, err := s.scanProtectedTGIDs(proc, os.Getpid())
+	if err != nil || len(got) != 0 || !slices.Equal(notes.untrusted, []string{loose}) {
+		t.Fatalf("scan with the symlink in a writable directory: %+v, untrusted %v (%v), want no process and %s named", got, notes.untrusted, err, loose)
 	}
 	if reason := s.protectedPIDReason(proc, uint32(pid), os.Getpid(), ""); reason != "" {
 		t.Fatalf("the guard says %q for a process behind a symlink in a writable directory", reason)
@@ -250,9 +250,9 @@ func TestSymlinkInWritableDirectoryProtectsNothing(t *testing.T) {
 
 	mkdirExact(t, loose, 0o755)
 	s.refreshExeLeads(proc)
-	got, untrusted, err = s.scanProtectedTGIDs(proc, os.Getpid())
-	if err != nil || len(got) != 1 || len(untrusted) != 0 {
-		t.Fatalf("scan after the directory was fixed: %+v, untrusted %v (%v), want the child protected", got, untrusted, err)
+	got, notes, err = s.scanProtectedTGIDs(proc, os.Getpid())
+	if err != nil || len(got) != 1 || len(notes.untrusted) != 0 {
+		t.Fatalf("scan after the directory was fixed: %+v, untrusted %v (%v), want the child protected", got, notes.untrusted, err)
 	}
 	if images := s.kernelImages(proc, got); len(images) != 1 {
 		t.Fatalf("%d kernel images after the fix, want 1: %v", len(images), images)
@@ -281,9 +281,9 @@ func TestConfiguredPathBehindWritableAncestorProtectsNothing(t *testing.T) {
 
 	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{configured}, ReplaceDefaults: true})
 	s.refreshExeLeads(proc)
-	got, untrusted, err := s.scanProtectedTGIDs(proc, os.Getpid())
-	if err != nil || len(got) != 0 || !slices.Equal(untrusted, []string{svc}) {
-		t.Fatalf("scan with a writable directory above the last: %+v, untrusted %v (%v), want no process and %s named", got, untrusted, err, svc)
+	got, notes, err := s.scanProtectedTGIDs(proc, os.Getpid())
+	if err != nil || len(got) != 0 || !slices.Equal(notes.untrusted, []string{svc}) {
+		t.Fatalf("scan with a writable directory above the last: %+v, untrusted %v (%v), want no process and %s named", got, notes.untrusted, err, svc)
 	}
 	if reason := s.protectedPIDReason(proc, uint32(pid), os.Getpid(), ""); reason != "" {
 		t.Fatalf("the guard says %q for a process behind a writable directory", reason)
@@ -300,9 +300,9 @@ func TestConfiguredPathBehindWritableAncestorProtectsNothing(t *testing.T) {
 	}
 
 	s.refreshExeLeads(proc)
-	got, untrusted, err = s.scanProtectedTGIDs(proc, os.Getpid())
-	if err != nil || len(got) != 1 || len(untrusted) != 0 {
-		t.Fatalf("scan after the directory was fixed: %+v, untrusted %v (%v), want the child protected", got, untrusted, err)
+	got, notes, err = s.scanProtectedTGIDs(proc, os.Getpid())
+	if err != nil || len(got) != 1 || len(notes.untrusted) != 0 {
+		t.Fatalf("scan after the directory was fixed: %+v, untrusted %v (%v), want the child protected", got, notes.untrusted, err)
 	}
 	if images := s.kernelImages(proc, got); len(images) != 1 {
 		t.Fatalf("%d kernel images after the fix, want 1: %v", len(images), images)

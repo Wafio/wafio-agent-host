@@ -359,6 +359,8 @@ type procIdentity struct {
 	// unsettled: the reads did not come from one program that is loaded to the
 	// end, so preload is not known.
 	unsettled bool
+	// loading: unsettled because the kernel is still loading the program.
+	loading bool
 	// kthread: /proc/<pid>/stat flags carry PF_KTHREAD. Read only when exe is
 	// unreadable: a kernel thread has no exe, but neither has a zombie leader
 	// whose live threads renamed themselves.
@@ -572,15 +574,29 @@ const identityReads = 3
 // identityRetryWait lets an exec finish before the next read.
 const identityRetryWait = 2 * time.Millisecond
 
+// identityLoadWait is how long a program that is still being loaded is waited
+// for: from a slow disk that takes tens of milliseconds. The ring readers do
+// not wait for it (boundedChecks).
+const identityLoadWait = 500 * time.Millisecond
+
 // readProcIdentity reads a process's identity under procRoot. The verification
 // fields are filled only for protected-binary candidates, and reading them can
 // wait for the process or for a file system.
 func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) procIdentity {
-	for n := 1; ; n++ {
+	start := time.Now()
+	for n := 1; ; {
 		id, link := s.readProcIdentityOnce(procRoot, pid)
-		if ok, _ := s.matchIdentity(id); ok || link == "" || n == identityReads {
+		if ok, _ := s.matchIdentity(id); ok || link == "" {
 			return id
 		}
+		if id.loading && time.Since(start) < identityLoadWait {
+			time.Sleep(identityRetryWait)
+			continue
+		}
+		if n == identityReads {
+			return id
+		}
+		n++
 		if id.unsettled {
 			time.Sleep(identityRetryWait)
 			continue
@@ -627,6 +643,8 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 			now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
 			id.unsettled = err != nil || linkErr != nil || now != link ||
 				after != before || !after.whole(size)
+			// The start of the code is set last.
+			id.loading = id.unsettled && linkErr == nil && now == link && after.startCode == 0
 		}
 	}
 	return id, link
@@ -973,22 +991,30 @@ func (p protectedTGID) image() (protectedImage, bool) {
 	return rootImage(p.name), true
 }
 
+// scanNotes is what a scan found beside the protected processes.
+type scanNotes struct {
+	// untrusted lists the paths an account other than root can write, for the
+	// processes that would be protected if that were not so (hostExeCheck), and
+	// what stopped the walk of a configured path (refreshExeLeads), a directory
+	// that holds a symlink among them.
+	untrusted []string
+	// unsettled lists the processes that could not be read to the end: whether
+	// they are protected is not known.
+	unsettled []uint32
+}
+
 // scanProtectedTGIDs walks procRoot and returns the protected processes
 // (excluding pid<=1 and selfPID, which the kernel guards already) with their
 // start times. Unreadable entries are skipped: a process we cannot identify
 // here is still covered by the userspace guard at kill time, and one whose
-// start time cannot be read gets no kernel entry. The second result lists the
-// paths an account other than root can write, for the processes that would be
-// protected if that were not so (hostExeCheck): they are left out of the first.
-// It also lists what stopped the walk of a configured path (refreshExeLeads), a
-// directory that holds a symlink among them.
-func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) ([]protectedTGID, []string, error) {
+// start time cannot be read gets no kernel entry.
+func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) ([]protectedTGID, scanNotes, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil, nil, err
+		return nil, scanNotes{}, err
 	}
 	var out []protectedTGID
-	var untrusted []string
+	var notes scanNotes
 	for _, e := range entries {
 		pid, err := strconv.ParseUint(e.Name(), 10, 32)
 		if err != nil || pid <= 1 || int64(pid) == int64(selfPID) {
@@ -1001,11 +1027,15 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 			// signalled anyway.
 			continue
 		}
+		if id.unsettled {
+			notes.unsettled = append(notes.unsettled, uint32(pid))
+			continue
+		}
 		if ok, _ := s.matchIdentity(id); !ok {
 			if id.untrusted != "" {
 				id.hostExe = triYes
 				if ok, _ := s.matchIdentity(id); ok {
-					untrusted = append(untrusted, id.untrusted)
+					notes.untrusted = append(notes.untrusted, id.untrusted)
 				}
 			}
 			continue
@@ -1029,10 +1059,11 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 		out = append(out, p)
 	}
 	if leads := s.leads.Load(); leads != nil {
-		untrusted = append(untrusted, leads.untrusted...)
+		notes.untrusted = append(notes.untrusted, leads.untrusted...)
 	}
-	slices.Sort(untrusted)
-	return out, slices.Compact(untrusted), nil
+	slices.Sort(notes.untrusted)
+	notes.untrusted = slices.Compact(notes.untrusted)
+	return out, notes, nil
 }
 
 // keepImportant is the n of tgids a kernel map too small for all of them
