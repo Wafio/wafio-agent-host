@@ -9,6 +9,8 @@ use wafio_host_bpf::{
 
 use super::*;
 
+mod kernel;
+
 const NOW: u64 = 10_000_000_000_000;
 const HOUR: u64 = 3_600_000_000_000;
 

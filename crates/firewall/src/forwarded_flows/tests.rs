@@ -19,6 +19,8 @@ use crate::{
     test_support::{attach, settings},
 };
 
+mod kernel;
+
 const NOW: u64 = 1_000_000_000_000;
 
 fn attr(kind: u16, value: &[u8]) -> Vec<u8> {

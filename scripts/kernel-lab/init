@@ -31,5 +31,7 @@ WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-lab.test --ignored --nocapture --test-t
 echo "LAB-RUST-EXIT $?"
 WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-unit.test --nocapture --test-threads=1 loader::tests::kernel 2>&1
 echo "LAB-RUST-EXIT $?"
+WAFIO_TEST_BPF_DIR=/objs/ebpf /objs/rust-firewall.test --nocapture --test-threads=1 tests::kernel:: 2>&1
+echo "LAB-RUST-EXIT $?"
 echo "LAB-END"
 poweroff -f
