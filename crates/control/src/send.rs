@@ -93,7 +93,6 @@ impl Session<'_> {
             let metrics = n == 0 && self.demand().metrics_due(Instant::now(), cadence.metrics);
             let mut batch = FastBatch::default();
             source.fill_fast(&mut batch, BATCH_LIMIT, metrics);
-            batch.cut_long_strings();
             if metrics {
                 cadence.metrics = Some(Instant::now());
             }
@@ -183,7 +182,8 @@ impl Session<'_> {
     }
 
     /// Keeps the events of one drain until their receipt, as far as the retention has room.
-    pub(crate) fn retain_fast(&self, batch: FastBatch) {
+    pub(crate) fn retain_fast(&self, mut batch: FastBatch) {
+        batch.cut_long_strings();
         self.agent.link.state().deferred.push_back(batch);
         self.encode_deferred();
     }
@@ -322,7 +322,6 @@ impl Session<'_> {
             }
             let mut batch = FastBatch::default();
             self.agent.source.fill_fast(&mut batch, BATCH_LIMIT, false);
-            batch.cut_long_strings();
             if !batch.has_content() {
                 break;
             }
