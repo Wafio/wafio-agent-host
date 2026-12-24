@@ -14,6 +14,8 @@ use crate::{
     FirewallMaps, KprobeTwins, LsmMaps, TraceMaps,
     abi::{IpKey, IpListVal, Prefix4Key},
     map::map_data,
+    probes::{TRACE_PROBES, kernel_functions},
+    trace_program::attach::attach_probe,
 };
 
 /// The built objects and a pin directory, or `None` where nothing can be loaded.
@@ -210,4 +212,32 @@ fn the_trace_and_lsm_objects_load_on_shared_maps() {
         assert_eq!(id(&lsm, name), map.info().unwrap().id(), "{name}");
     }
     LsmMaps::take(&mut lsm, Vec::new(), dropped).unwrap();
+}
+
+/// Where the kernel refuses a probe on a function it has, the program that takes its place attaches.
+#[test]
+fn a_refused_kprobe_gives_way_to_its_replacement() {
+    let Some(lab) = Lab::new("instead") else {
+        return;
+    };
+    let object = lab.object("wafio_trace.o");
+    let loaded = load_trace(&object, &small_sizes(), KprobeTwins::Off).unwrap();
+    let mut object = loaded.object;
+    for name in ["raw_sendmsg", "ia32_sys_call"] {
+        let probe = TRACE_PROBES
+            .iter()
+            .find(|probe| probe.name == name)
+            .unwrap();
+        // Not a kprobe program, so the kprobe fails.
+        let refused = probe.program_named("trace_raw_sendmsg");
+        let found = kernel_functions(&[name.to_owned()]).unwrap();
+
+        let attached = attach_probe(&mut object, &refused);
+
+        match attached {
+            Ok(link) => drop(link),
+            Err(failure) => assert!(failure.absent && found.is_empty(), "{}", failure.reason),
+        }
+        println!("LAB-INFO {name} in the symbol table: {}", !found.is_empty());
+    }
 }

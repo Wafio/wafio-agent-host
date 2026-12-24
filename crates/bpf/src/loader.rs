@@ -13,7 +13,7 @@ use std::{
     error::Error,
     fmt::Write as _,
     fs, io,
-    os::unix::fs::DirBuilderExt,
+    os::{fd::AsFd, unix::fs::DirBuilderExt},
     path::{Path, PathBuf},
 };
 
@@ -26,7 +26,7 @@ use aya::{
 pub(crate) use firewall::{FirewallObjects, load_firewall, rearm};
 pub(crate) use trace::{SharedMaps, TraceObject, load_lsm, load_trace};
 
-use crate::{DroppedProgram, LoadError, SizedMap, errno_of, probes};
+use crate::{DroppedProgram, LoadError, SizedMap, errno_of, map::map_data, probes};
 
 /// Maps of a loaded object that the next one uses instead of creating its own.
 struct Shared<'a> {
@@ -108,6 +108,30 @@ pub(crate) fn known_sections(mut object: Vec<u8>) -> Vec<u8> {
         object[start..from].copy_from_slice(KNOWN);
     }
     object
+}
+
+/// A handle of its own on a map of the object, which stays when the object gives the map away. `None` without it.
+pub(crate) fn duplicate(
+    object: &Ebpf,
+    path: &Path,
+    name: &str,
+) -> Result<Option<MapData>, LoadError> {
+    let Some(data) = object.map(name).and_then(map_data) else {
+        return Ok(None);
+    };
+    let failed = |reason, errno| LoadError::Maps {
+        path: path.to_owned(),
+        reason,
+        errno,
+    };
+    let fd = data
+        .fd()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|error| failed(error.to_string(), error.raw_os_error()))?;
+    MapData::from_fd(fd)
+        .map(Some)
+        .map_err(|error| failed(chain(&error), errno_of(&error)))
 }
 
 /// Whether the object at `path` has the map.

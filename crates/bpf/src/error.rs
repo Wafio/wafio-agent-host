@@ -193,6 +193,7 @@ mod tests {
             assert!(!program(errno).is_lasting(), "{errno}");
         }
         assert!(!AttachError::Interface("eth9".to_owned()).is_lasting());
+        assert!(!AttachError::InterfaceReplaced(None).is_lasting());
         let pins = |source| LoadError::PinDir {
             path: "/sys/fs/bpf/wafio".into(),
             source,

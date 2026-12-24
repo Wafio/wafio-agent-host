@@ -1,13 +1,13 @@
 //! The XDP and TC objects: TC gets the maps both use from XDP, and the XDP entry program its tail calls.
 
-use std::{fs, io, os::fd::AsFd, path::Path};
+use std::{fs, io, path::Path};
 
 use aya::{
     Ebpf,
     maps::{MapData, ProgramArray},
 };
 
-use super::{Need, Shared, chain, declares, load_programs, open};
+use super::{Need, Shared, chain, declares, duplicate, load_programs, open};
 use crate::{
     DroppedProgram, LoadError, MapSizes, ObjectFeatures, UnfilteredFamily, errno_of,
     firewall_program::CONNECTIONS, map::map_data,
@@ -92,7 +92,11 @@ pub(crate) fn load_firewall(
     }
     let mut tc = tc?;
     load_programs(&mut tc, None, |_| Need::Required)?;
-    let connections = handle(&xdp, xdp_path, CONNECTIONS)?;
+    let connections = duplicate(&xdp, xdp_path, CONNECTIONS)?.ok_or_else(|| LoadError::Maps {
+        path: xdp_path.to_owned(),
+        reason: format!("the object has no map {CONNECTIONS}"),
+        errno: None,
+    })?;
     let (tail_calls, unfiltered) = dispatch(&mut xdp, xdp_path, &dropped)?;
     let features = features(&xdp, &tc);
     Ok(FirewallObjects {
@@ -104,24 +108,6 @@ pub(crate) fn load_firewall(
         dropped,
         unfiltered,
     })
-}
-
-fn handle(object: &Ebpf, path: &Path, name: &str) -> Result<MapData, LoadError> {
-    let failed = |reason, errno| LoadError::Maps {
-        path: path.to_owned(),
-        reason,
-        errno,
-    };
-    let data = object
-        .map(name)
-        .and_then(map_data)
-        .ok_or_else(|| failed(format!("the object has no map {name}"), None))?;
-    let fd = data
-        .fd()
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|error| failed(error.to_string(), error.raw_os_error()))?;
-    MapData::from_fd(fd).map_err(|error| failed(chain(&error), errno_of(&error)))
 }
 
 /// Fills the array the entry program jumps through.

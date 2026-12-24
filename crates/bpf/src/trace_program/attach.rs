@@ -25,9 +25,9 @@ use crate::{
 const NOT_IN_OBJECT: &str = "program missing from BPF object";
 
 /// Why a probe is not attached, and whether that is because the kernel has no such tracepoint or function.
-pub(super) struct Failure {
-    pub(super) reason: String,
-    pub(super) absent: bool,
+pub(crate) struct Failure {
+    pub(crate) reason: String,
+    pub(crate) absent: bool,
 }
 
 impl Failure {
@@ -38,7 +38,7 @@ impl Failure {
         }
     }
 
-    fn present(reason: String) -> Self {
+    pub(super) fn present(reason: String) -> Self {
         Self {
             reason,
             absent: false,
@@ -46,7 +46,7 @@ impl Failure {
     }
 }
 
-pub(super) type Link = Box<dyn Send>;
+pub(crate) type Link = Box<dyn Send>;
 
 /// Attaches every probe that the kernel and the object allow: a chosen kprobe twin, or else the tracepoint. Probes on
 /// demand wait for a policy and are not expected.
@@ -80,6 +80,18 @@ pub(super) fn probes(
         }
     }
     run.finish()
+}
+
+/// Attaches one probe on demand, or says why the object has no program for it.
+pub(super) fn on_demand(
+    object: &mut Ebpf,
+    probe: &TraceProbe,
+    dropped: &[DroppedProgram],
+) -> Result<Link, Failure> {
+    match why_dropped(dropped, &probe.program()) {
+        Some(why) => Err(Failure::present(rejected(why))),
+        None => attach_probe(object, probe),
+    }
 }
 
 /// Attaches every LSM program that loaded and returns the hooks that run. A refused one joins `dropped`. The links
@@ -223,7 +235,7 @@ fn attach_kprobe(program: &mut Program, symbol: &str) -> Result<Link, ProgramErr
 }
 
 /// Attaches one probe of the table with its program, which the object has.
-pub(super) fn attach_probe(object: &mut Ebpf, probe: &TraceProbe) -> Result<Link, Failure> {
+pub(crate) fn attach_probe(object: &mut Ebpf, probe: &TraceProbe) -> Result<Link, Failure> {
     if probe.hook == Hook::Kprobe {
         return attach_function(object, probe);
     }
