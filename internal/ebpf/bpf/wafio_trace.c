@@ -883,7 +883,8 @@ static __always_inline int trace_open_name_candidate(const struct wafio_event *e
     }
     __u8 *listed = nonempty ? bpf_map_lookup_elem(&trace_priority_names, &h) : 0;
     /* An absolute open that stays off this ring keeps its result. */
-    return listed && !(*listed == TRACE_NAME_RELATIVE && evt->filename[0] == '/');
+    return listed && !(*listed == TRACE_NAME_RELATIVE && evt->filename[0] == '/') &&
+           (modifies || *listed != TRACE_NAME_WRITE);
 }
 
 /* Shed exemption of an openat, asked only when the event would be shed (so a

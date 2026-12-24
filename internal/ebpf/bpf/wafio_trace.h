@@ -238,9 +238,10 @@ struct trace_open_ctl {
 #define TRACE_KEEP_NAME  1  /* also a read whose final component it is      */
 #define TRACE_KEEP_DIR   2  /* also a read with it as any component         */
 #define TRACE_KEEP_WRITE 4  /* writes only (network config, systemd units)  */
-/* trace_priority_names value of a name the agent raises for a relative path
- * only; 1 is a name that routes any path. */
+/* trace_priority_names values of a name the agent raises for a relative path only and
+ * for a write only; 1 is a name that routes any path. */
 #define TRACE_NAME_RELATIVE 2
+#define TRACE_NAME_WRITE    3
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  TRACE EVENT (sent via BPF ringbuf to userspace)

@@ -120,7 +120,7 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]u
 			continue
 		}
 		if p.MatchFilename == "" {
-			for name, paths := range raisedOpenNames(ParseSeverityName(p.MinSeverity)) {
+			for name, paths := range raisedOpenNames(ParseSeverityName(p.MinSeverity), fullCoverage(p)) {
 				if names[name] != traceNameAny {
 					names[name] = paths
 				}
@@ -136,27 +136,32 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]u
 	return names
 }
 
-// The values of trace_priority_names: the name routes any path, or a relative
-// one only (TRACE_NAME_RELATIVE).
+// The values of trace_priority_names: the name routes any path, a relative one only
+// (TRACE_NAME_RELATIVE) or, as the last component too, a write only (TRACE_NAME_WRITE).
 const (
 	traceNameAny      uint8 = 1
 	traceNameRelative uint8 = 2
+	traceNameWrite    uint8 = 3
 )
 
 // raisedOpenNames lists the files that sensitiveOpenSeverity and
 // relativeSensitiveSeverity can raise to minSev or above and that are worth
 // routing by name. Directory names (etc, proc, sys) are left out: the kernel
-// routes every write below a listed component, and a routed open loses its
-// result. passwd and sudoers are left out too, for every read of them.
+// routes every write below a listed component. passwd, sudoers and sudoers.d route a write
+// only, for a policy with full coverage: their opens keep the result (TRACE_OPEN_FILE).
 // gshadow and master.passwd are raised for a relative path only.
-func raisedOpenNames(minSev uint32) map[string]uint8 {
-	switch {
-	case minSev > SevHigh:
+func raisedOpenNames(minSev uint32, full bool) map[string]uint8 {
+	if minSev > SevHigh {
 		return nil
-	case minSev > SevMedium:
-		return map[string]uint8{"shadow": traceNameAny}
 	}
-	return map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameRelative, "master.passwd": traceNameRelative}
+	names := map[string]uint8{"shadow": traceNameAny}
+	if full {
+		names["passwd"], names["sudoers"], names["sudoers.d"] = traceNameWrite, traceNameWrite, traceNameWrite
+	}
+	if minSev <= SevMedium {
+		names["gshadow"], names["master.passwd"] = traceNameRelative, traceNameRelative
+	}
+	return names
 }
 
 // finalPathComponent returns the lowercased last component of a filename

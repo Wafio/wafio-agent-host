@@ -311,6 +311,13 @@ int main(void) {
   EXPECT(trace_priority_events.n == 0, "an absolute open took the ring for a relative name");
   emit_open("gshadow", SEV_INFO);
   EXPECT(trace_priority_events.n == 1, "a relative open of a raised name lost behind the flood");
+  /* A name raised for writes only leaves a read alone. */
+  reset(); names[nnames] = name_hash("sudoers"); nameval[nnames++] = TRACE_NAME_WRITE; ctl0.open_names = 2;
+  emit_open("/etc/./sudoers", SEV_INFO);
+  EXPECT(trace_priority_events.n == 0, "a read took the ring for a name of writes");
+  emit_open_flags("/etc/./sudoers", SEV_INFO, 1);
+  emit_open_flags("sudoers", SEV_INFO, 01000);
+  EXPECT(trace_priority_events.n == 2, "a write of a raised name lost behind the flood");
   /* No names listed: the scan is skipped. */
   reset(); ctl0.open_names = 0;
   emit_open("/etc/./shadow", SEV_INFO);
