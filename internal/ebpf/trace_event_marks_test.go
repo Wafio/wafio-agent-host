@@ -45,6 +45,7 @@ func TestEventMarksMatchHeader(t *testing.T) {
 		"TRACE_CALL_SYMLINK":   uint64(traceCallSymlink),
 		"TRACE_CALL_PIDFD":     uint64(traceCallPidfd),
 		"TRACE_CALL_ABI32":     uint64(traceCallABI32),
+		"TRACE_CALL_UNASKED":   uint64(traceCallUnasked),
 	} {
 		if got, ok := defines[name]; !ok || got != want {
 			t.Errorf("%s = %d in wafio_trace.h (found %v), %d in Go", name, got, ok, want)

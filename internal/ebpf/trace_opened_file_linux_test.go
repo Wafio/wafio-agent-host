@@ -26,14 +26,15 @@ import (
 )
 
 // A policy with full coverage on a directory matches every open of a file in it: behind a
-// link, of a 32-bit program, through io_uring, by a file handle and while no open can
-// wait. The log entry names the path the program used, where an event has it, and the
-// file. A policy without full coverage matches as before, and without a policy nothing
-// is added.
+// link, of a 32-bit program, through io_uring, by a file handle, by a call that opens a
+// file for the kernel and while no open can wait, and the open of a fanotify event. The log
+// entry names the path the program used, where an event has it, and the file. A policy
+// without full coverage matches as before, and without a policy nothing is added.
 func TestKernelOpenedFile(t *testing.T) {
 	tm, dir := openedFileLab(t, TraceManagerConfig{})
 	file := filepath.Join(dir, "watched", "f")
 	reached, seen := " [reached "+file+"]", "Opened "+file+" (read) [seen when the kernel opened the file]"
+	unasked := "Opened " + file + " (read) [opened by the kernel, no call named the file]"
 	// An overlay with the watched path in a layer, as a container has it: what the overlay
 	// opens below its own file is no open of the program.
 	layer, over := filepath.Join(dir, "layer"), filepath.Join(dir, "watched", "over")
@@ -52,6 +53,9 @@ func TestKernelOpenedFile(t *testing.T) {
 		"uring":    seen,
 		"worker":   seen,
 		"handle":   seen,
+		"acct":     strings.Replace(seen, "(read)", "(write)", 1),
+		"fanotify": unasked,
+		"scanner":  unasked,
 		"exec":     "",
 		"late":     "Opened /dev/null (read) [path read at exit] [reached " + filepath.Join(dir, "watched", "fifo") + "]",
 	}
@@ -97,6 +101,27 @@ func TestKernelOpenedFile(t *testing.T) {
 		if named != strings.HasPrefix(step.name, "full") {
 			t.Errorf("%s: an event with the path of the file: %t", step.name, named)
 		}
+	}
+
+	// A dying process writes its core.
+	const pattern = "/proc/sys/kernel/core_pattern"
+	before, err := os.ReadFile(pattern)
+	if err := errors.Join(err, os.WriteFile(pattern, []byte(filepath.Dir(file)+"/core"), 0)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(pattern, before, 0) })
+	dying := exec.Command("/bin/sh", "-c", "ulimit -c unlimited; kill -ABRT $$")
+	_ = dying.Run()
+	var core []string
+	for deadline := time.Now().Add(10 * time.Second); len(core) == 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for _, e := range tm.GetEnforcementLog(100) {
+			if e.Event.PID == uint32(dying.Process.Pid) {
+				core = append(core, e.Event.Description)
+			}
+		}
+	}
+	if len(core) != 1 || !strings.HasPrefix(core[0], "Opened "+filepath.Dir(file)+"/core") || !strings.HasSuffix(core[0], "[opened by the kernel, no call named the file]") {
+		t.Errorf("core dump: %q", core)
 	}
 
 	// Every place of the waiting opens is taken.
@@ -207,7 +232,8 @@ func TestKernelOpenedFileFromAnyDirectory(t *testing.T) {
 }
 
 // A Kill policy with full coverage kills for a file behind a link, also while the open of
-// a FIFO still waits, and not a protected process.
+// a FIFO still waits, and for one opened by a handle. It does not kill a protected process,
+// and not one that a fanotify event brings the file to.
 func TestKernelOpenedFileKills(t *testing.T) {
 	const guarded = "/wafio-guarded" // a protected program has to be where only root can write
 	tm, dir := openedFileLab(t, TraceManagerConfig{ProtectedExePaths: []string{guarded}})
@@ -231,10 +257,19 @@ func TestKernelOpenedFileKills(t *testing.T) {
 		}
 		for _, tc := range []struct {
 			program, how string
-			killed       bool
-		}{{testBinary(t), "link", true}, {testBinary(t), "fifo", true}, {guarded, "link", false}} {
+			action       string
+			marked       string
+		}{
+			{testBinary(t), "link", "kill", " [reached "},
+			{testBinary(t), "fifo", "kill", " [reached "},
+			{testBinary(t), "handle", "kill", " [seen when the kernel opened "},
+			{guarded, "link", "", " [reached "},
+			{testBinary(t), "fanotify", "alert", " [opened by the kernel, "},
+			{testBinary(t), "scanner", "alert", " [opened by the kernel, "},
+		} {
+			killed := tc.action == "kill"
 			if severity == "high" {
-				if tc.how == "fifo" {
+				if tc.how != "link" {
 					continue
 				}
 				tc.how = "shadow"
@@ -260,9 +295,9 @@ func TestKernelOpenedFileKills(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			_ = stdin.Close()
-			if !tc.killed {
+			if !killed {
 				if err := cmd.Wait(); err != nil {
-					t.Errorf("%s, %s: the protected process: %v", severity, tc.how, err)
+					t.Errorf("%s, %s: the process: %v", severity, tc.how, err)
 				}
 			} else {
 				ended := make(chan error, 1)
@@ -278,8 +313,8 @@ func TestKernelOpenedFileKills(t *testing.T) {
 					t.Errorf("%s, %s: the process ended with %v", severity, tc.how, cmd.ProcessState)
 				}
 			}
-			if e := entry(); e == nil || e.Success != tc.killed || !strings.Contains(e.Event.Description, " [reached ") ||
-				!tc.killed && !strings.Contains(e.FailureReason, "protected process") {
+			if e := entry(); e == nil || e.Success != (tc.action != "") || !strings.Contains(e.Event.Description, tc.marked) ||
+				tc.action != "" && e.Action != tc.action || tc.action == "" && !strings.Contains(e.FailureReason, "protected process") {
 				t.Errorf("%s, %s: log entry %+v", severity, tc.how, e)
 			}
 		}
@@ -397,6 +432,11 @@ func TestOpenedFileHelper(t *testing.T) {
 		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
 	case "late":
 		err = lateOpen(t, dir)
+	case "acct":
+		err = unix.Acct(file)
+		_, _, _ = unix.Syscall(unix.SYS_ACCT, 0, 0, 0) // off again
+	case "fanotify", "scanner": // the open is one of another process
+		err = fanotifyRead(filepath.Join(dir, "watched"), file, how == "scanner")
 	case "directories":
 		for lines := bufio.NewScanner(os.Stdin); err == nil && lines.Scan(); {
 			err = errors.Join(unix.Chdir(lines.Text()), open("link/f"), open("own"))
@@ -495,6 +535,32 @@ func uringSubmit(requests ...uringRequest) (wait func() error, err error) {
 		runtime.KeepAlive(requests)
 		return nil
 	}, nil
+}
+
+// fanotifyRead reads the event of an open of file by a shell, with io_uring if so. The
+// kernel opens the file for the reader.
+func fanotifyRead(dir, file string, uring bool) error {
+	group, err := unix.FanotifyInit(unix.FAN_CLASS_NOTIF|unix.FAN_CLOEXEC, unix.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	if err := unix.FanotifyMark(group, unix.FAN_MARK_ADD, unix.FAN_OPEN|unix.FAN_EVENT_ON_CHILD, unix.AT_FDCWD, dir); err != nil {
+		return err
+	}
+	_ = exec.Command("/bin/sh", "-c", ": < "+file).Run() // a Kill policy ends it
+	event := make([]byte, 4096)
+	if uring {
+		const read = 22
+		wait, err := uringSubmit(uringRequest{op: read, fd: group, addr: unsafe.Pointer(&event[0]), size: uint32(len(event))})
+		if err != nil {
+			return err
+		}
+		err = wait()
+		runtime.KeepAlive(event)
+		return err
+	}
+	_, err = unix.Read(group, event)
+	return err
 }
 
 // lateOpen opens the FIFO by a path on a page the thread never touched and writes another

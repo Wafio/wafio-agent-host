@@ -6,22 +6,7 @@ import "testing"
 // from what runs after the call, on kernels with the helper for the saved registers and on
 // those without.
 func TestTraceRunningCall(t *testing.T) {
-	src := `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
-` + bpfSourceDefines(t, "wafio_trace.c", "TRACE_NR_", "TRACE_NO_", "TRACE_ENOSYS") + bpfSourceStruct(t, "wafio_trace.c", "trace_running") + `
-struct pt_regs { unsigned long di, ax, orig_ax, cs; };
-struct task_struct { void *stack; };
-enum bpf_func_id { BPF_FUNC_task_pt_regs = 175 };
-static _Alignas(16) char stack[16384];
-static struct task_struct task = { stack };
-static struct pt_regs *saved = (struct pt_regs *)(stack + sizeof stack - sizeof(struct pt_regs));
-static int has_helper;
-#define BPF_CORE_READ(p, field) ((p)->field)
-#define bpf_core_enum_value_exists(type, value) has_helper
-#define bpf_core_type_size(type) sizeof(type)
-static __u64 bpf_get_current_task(void) { return (__u64)&task; }
-static struct task_struct *bpf_get_current_task_btf(void) { return &task; }
-static long bpf_task_pt_regs(struct task_struct *t) { return t == &task ? (long)saved : 0; }
-` + bpfSourceHelper(t, "wafio_trace.c", "trace_running_call") + `
+	out := runNativeC(t, "trace_running_call", runningCallHarness(t)+`
 int main(void) {
   static const struct { const char *name; unsigned long cs, nr; long ax; int runs; __u64 call; __u32 fd; } cases[] = {
     { "64-bit sendmsg", 0x33, TRACE_NR_SENDMSG, -38, 1, TRACE_NR_SENDMSG, 5 },
@@ -42,8 +27,63 @@ int main(void) {
     }
   return 0;
 }
-`
-	if out := runNativeC(t, "trace_running_call", src); out != "" {
+`)
+	if out != "" {
 		t.Error(out)
 	}
+}
+
+// trace_open_asked tells a file that a call named from one that the kernel opened by
+// itself: for the reader of a fanotify event, below another open, for a core dump, for a
+// driver.
+func TestTraceOpenAsked(t *testing.T) {
+	out := runNativeC(t, "trace_open_asked", runningCallHarness(t)+`
+int main(void) {
+  static struct nameidata first, below = { &first };
+  static const struct { const char *name; struct nameidata *walk; __u32 flags; unsigned long nr; long ax; int asked; } cases[] = {
+    { "open", &first, 0, 2, -38, 1 }, { "openat", &first, 0, 257, -38, 1 }, { "openat2", &first, 0, 437, -38, 1 },
+    { "openat of an x32 program", &first, 0, 257 | TRACE_X32_SYSCALL_BIT, -38, 1 },
+    { "32-bit open", &first, 0, 5, -38, 1 }, { "32-bit openat", &first, 0, 295, -38, 1 },
+    { "open_by_handle_at", &first, 0, 304, -38, 1 }, { "32-bit open_by_handle_at", &first, 0, 342, -38, 1 },
+    { "io_uring_enter", &first, 0, 426, -38, 1 }, { "io_uring after a read", &first, 0, 0, 5, 1 },
+    { "worker of io_uring", &first, 0, 0, 0, 1 },
+    { "read of a fanotify event", 0, 0, 0, -38, 0 }, { "read of one through io_uring", 0, 0, 426, -38, 0 },
+    { "path of the kernel in an ioctl", &first, 0, 16, -38, 0 }, { "path below an open", &below, 0, 257, -38, 0 },
+    { "core dump", &first, 0x400, 0, 5, 0 },
+  };
+  for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+    *saved = (struct pt_regs){ .ax = cases[i].ax, .orig_ax = cases[i].nr, .cs = 0x33 };
+    task.nameidata = cases[i].walk;
+    task.flags = cases[i].flags;
+    if (trace_open_asked() != cases[i].asked)
+      printf("%s: asked %d\n", cases[i].name, !cases[i].asked);
+  }
+  return 0;
+}
+`)
+	if out != "" {
+		t.Error(out)
+	}
+}
+
+// runningCallHarness is the C of the tests above: a thread with its saved registers.
+func runningCallHarness(t *testing.T) string {
+	return `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
+` + bpfSourceDefines(t, "wafio_trace.c", "TRACE_NR_", "TRACE_NO_", "TRACE_ENOSYS", "TRACE_X32_", "TRACE_PF_") + bpfSourceStruct(t, "wafio_trace.c", "trace_running") + `
+struct pt_regs { unsigned long di, ax, orig_ax, cs; };
+struct nameidata { struct nameidata *saved; };
+struct task_struct { void *stack; struct nameidata *nameidata; __u32 flags; };
+enum bpf_func_id { BPF_FUNC_task_pt_regs = 175 };
+static _Alignas(16) char stack[16384];
+static struct task_struct task = { stack };
+static struct pt_regs *saved = (struct pt_regs *)(stack + sizeof stack - sizeof(struct pt_regs));
+static int has_helper;
+#define BPF_CORE_READ(p, field) ((p)->field)
+#define bpf_core_enum_value_exists(type, value) has_helper
+#define bpf_core_type_size(type) sizeof(type)
+static __u64 bpf_get_current_task(void) { return (__u64)&task; }
+static struct task_struct *bpf_get_current_task_btf(void) { return &task; }
+static long bpf_task_pt_regs(struct task_struct *t) { return t == &task ? (long)saved : 0; }
+` + bpfSourceHelper(t, "wafio_trace.c", "trace_running_call") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_asked")
 }

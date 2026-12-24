@@ -605,13 +605,13 @@ int main(void) {
   EXPECT(trace_priority_events.n == 1, "covered call not routed");
   rules[13].enabled = TRACE_PRIO_RULE_FULL;
   __u32 kills = 0;
-  for (__u32 call = 1; call <= TRACE_CALL_ABI32; call++) {
+  for (__u32 call = 1; call <= TRACE_CALL_UNASKED; call++) {
     reset();
     e.proc_flags = call << TRACE_EVT_CALL_SHIFT;
     submit_event(&e);
     kills |= (__u32)(trace_priority_events.n == 1) << call;
   }
-  EXPECT(kills == (0x7ffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32)), "calls of full coverage not routed");
+  EXPECT(kills == (0x7fffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32 | 1u << TRACE_CALL_UNASKED)), "calls of full coverage not routed");
 
   static char path[400];
   memset(path, 'a', 399); path[0] = '/';

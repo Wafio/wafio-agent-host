@@ -815,12 +815,14 @@ static __always_inline struct trace_priority_ctl *trace_prio_ctl(void)
     return bpf_map_lookup_elem(&trace_priority_ctl, &zero);
 }
 
-/* The calls that no Kill policy kills for: ordinary programs make them, and tkill
- * names a thread that can be the caller's own (alertOnlyCalls in the agent). */
+/* The calls that no Kill policy kills for: ordinary programs make them, tkill names a
+ * thread that can be the caller's own, and a file that the kernel opened by itself is no
+ * act of the program (alertOnlyCalls in the agent). */
 static __always_inline int trace_call_alert_only(__u32 call)
 {
     return call == TRACE_CALL_DUP2 || call == TRACE_CALL_MMAP ||
-           call == TRACE_CALL_TKILL || call == TRACE_CALL_ABI32;
+           call == TRACE_CALL_TKILL || call == TRACE_CALL_ABI32 ||
+           call == TRACE_CALL_UNASKED;
 }
 
 /* An event is a kill candidate when the kernel already killed for it
@@ -1626,6 +1628,46 @@ static __always_inline void trace_open_flush(void)
     trace_open_release(TRACE_OPEN_NO_EXIT);
 }
 
+#define TRACE_NR_CONNECT  42
+#define TRACE_NR_ACCEPT   43
+#define TRACE_NR_SENDTO   44
+#define TRACE_NR_SENDMSG  46
+#define TRACE_NR_ACCEPT4  288
+#define TRACE_NR_SENDMMSG 307
+#define TRACE_X32_SYSCALL_BIT 0x40000000
+#define TRACE_NO_CALL     ((__u64)-1)
+#define TRACE_NO_FD       ((__u32)-1)
+#define TRACE_ENOSYS      38
+
+/* The system call this thread of a program is in: its number, and its first argument when
+ * that is the socket. The saved ax is -ENOSYS until the call has its result; what io_uring
+ * runs after that, before the return to the program, is not part of the call. A kernel
+ * thread has no program: its saved registers are not those of one. */
+struct trace_running {
+    __u64 nr;
+    __u32 fd;
+};
+
+static __always_inline int trace_running_call(struct trace_running *c)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct pt_regs *regs;
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
+        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
+        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
+                                  bpf_core_type_size(struct pt_regs));
+    if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
+        return 0;
+    c->nr = BPF_CORE_READ(regs, ax) == (unsigned long)-TRACE_ENOSYS ? BPF_CORE_READ(regs, orig_ax)
+                                                                    : TRACE_NO_CALL;
+    c->fd = TRACE_NO_FD;
+    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
+        c->nr == TRACE_NR_SENDMMSG)
+        c->fd = (__u32)BPF_CORE_READ(regs, di);
+    return 1;
+}
+
 /* ── The file an open reached ───────────────────────────────────────────────
  * Behind a symbolic link it has another path than the call. A policy with full
  * coverage is matched on both; the agent attaches this program for the first one
@@ -1634,6 +1676,31 @@ static __always_inline void trace_open_flush(void)
 #define TRACE_FMODE_EXEC      0x20       /* in f_flags: an exec opens the file */
 #define TRACE_FMODE_NOACCOUNT 0x20000000 /* overlayfs opens the file behind its own */
 #define TRACE_PF_KTHREAD      0x00200000
+#define TRACE_PF_SIGNALED     0x00000400
+
+/* Whether a call of the program named the file it opens here, by path or by handle: the
+ * thread walks a path, and not one that the kernel opens below the first. The kernel also
+ * opens files for a program that asked for something else: a fanotify event brings one to
+ * its reader, a dying process writes its core. */
+static __always_inline int trace_open_asked(void)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct nameidata *walk = BPF_CORE_READ(task, nameidata);
+    struct trace_running call;
+    if (!walk || BPF_CORE_READ(walk, saved) ||
+        (BPF_CORE_READ(task, flags) & TRACE_PF_SIGNALED) || !trace_running_call(&call))
+        return 0;
+    if (call.nr == TRACE_NO_CALL)
+        return 1; /* io_uring */
+    switch ((__u32)call.nr & ~TRACE_X32_SYSCALL_BIT) {
+    /* open, creat, openat, openat2, open_by_handle_at, acct, swapon, io_uring_enter */
+    case 2: case 85: case 257: case 437: case 304: case 163: case 167: case 426:
+    /* the same of a 32-bit program, where another number */
+    case 5: case 8: case 295: case 342: case 51: case 87:
+        return 1;
+    }
+    return 0;
+}
 
 static __always_inline int trace_same_path(const char *a, const char *b)
 {
@@ -1721,7 +1788,7 @@ int trace_opened_file(__u64 *ctx)
     evt->filename[0] = '/'; /* init_event empties the path, in this byte */
     evt->flags = file->f_flags;
     evt->detail = TRACE_AT_FDCWD;
-    trace_mark_call(evt, TRACE_CALL_OPENED);
+    trace_mark_call(evt, trace_open_asked() ? TRACE_CALL_OPENED : TRACE_CALL_UNASKED);
     bump_stat(TRACE_EVENT_OPEN);
     submit_event_routed(evt, 2);
     return 0;
@@ -1779,7 +1846,6 @@ static __always_inline int trace_ksyscall_args(struct pt_regs *ctx, __u64 *a)
 /* An x32 task enters the same __x64_sys_<name> wrapper, but the syscall
  * tracepoints skip x32: an open entered here never gets its exit probe, so it
  * must not wait for one (kind 0). */
-#define TRACE_X32_SYSCALL_BIT 0x40000000
 static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32 kind)
 {
     struct pt_regs *regs = (struct pt_regs *)ctx->di;
@@ -3131,44 +3197,6 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
  * sockets and open connections. Kprobes on the UDP, raw, ping and TCP functions
  * cost those nothing, and see every message of a sendmmsg and what io_uring and
  * 32-bit programs send, with the address the kernel uses. */
-#define TRACE_NR_CONNECT  42
-#define TRACE_NR_ACCEPT   43
-#define TRACE_NR_SENDTO   44
-#define TRACE_NR_SENDMSG  46
-#define TRACE_NR_ACCEPT4  288
-#define TRACE_NR_SENDMMSG 307
-#define TRACE_NO_CALL     ((__u64)-1)
-#define TRACE_NO_FD       ((__u32)-1)
-#define TRACE_ENOSYS      38
-
-/* The system call this thread of a program is in: its number, and its first argument when
- * that is the socket. The saved ax is -ENOSYS until the call has its result; what io_uring
- * runs after that, before the return to the program, is not part of the call. A kernel
- * thread has no program: its saved registers are not those of one. */
-struct trace_running {
-    __u64 nr;
-    __u32 fd;
-};
-
-static __always_inline int trace_running_call(struct trace_running *c)
-{
-    struct task_struct *task = (void *)bpf_get_current_task();
-    struct pt_regs *regs;
-    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
-        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
-    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
-        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
-                                  bpf_core_type_size(struct pt_regs));
-    if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
-        return 0;
-    c->nr = BPF_CORE_READ(regs, ax) == (unsigned long)-TRACE_ENOSYS ? BPF_CORE_READ(regs, orig_ax)
-                                                                    : TRACE_NO_CALL;
-    c->fd = TRACE_NO_FD;
-    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
-        c->nr == TRACE_NR_SENDMMSG)
-        c->fd = (__u32)BPF_CORE_READ(regs, di);
-    return 1;
-}
 
 /* Whether the address of a protocol function is one it sends to itself: the IPv6
  * functions pass an IPv4 one on to their IPv4 twin, which takes no family as IPv4. */

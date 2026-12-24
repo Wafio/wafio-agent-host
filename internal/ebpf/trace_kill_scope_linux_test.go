@@ -140,6 +140,7 @@ func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
 		{"file behind a path that was not read", "openat", "/etc/ssl/", openRecord("", "", "/etc/ssl/certs/x"), ActionKill},
 		{"another file behind a link", "openat", "/etc/ssl/", openRecord("/tmp/link", "", "/srv/x"), ActionMonitor},
 		{"open seen by its file alone", "openat", "/etc/ssl/", seen, ActionKill},
+		{"open that no call asked for", "openat", "/etc/ssl/", ringRecord(TraceOpen, SevInfo, traceCallUnasked<<traceEvtCallShift, 0, "/etc/ssl/certs/x"), ActionAlert},
 		{"setresuid", "setuid", "", call(TraceSetuid, 2), ActionKill},
 		{"pkey_mprotect", "mprotect", "", call(TraceMprotect, 7), ActionKill},
 		{"tgkill", "kill", "", call(TraceKill, 13), ActionKill},

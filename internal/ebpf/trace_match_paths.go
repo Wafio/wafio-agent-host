@@ -18,8 +18,10 @@ import (
 // directory, and a path or address the kernel could not read.
 
 // alertOnlyCalls are the calls that no Kill policy kills for: ordinary programs make
-// them (JVM, PHP, inetd), and tkill names a thread that can be the caller's own.
-var alertOnlyCalls = []uint32{traceCallDup2, traceCallMmap, traceCallTkill, traceCallABI32}
+// them (JVM, PHP, inetd), tkill names a thread that can be the caller's own, and a file
+// that the kernel opened by itself is no act of the program: a fanotify event brings one
+// to its reader, often a virus scanner.
+var alertOnlyCalls = []uint32{traceCallDup2, traceCallMmap, traceCallTkill, traceCallABI32, traceCallUnasked}
 
 // fullCoverage reports whether p chose full coverage; any other value is standard.
 func fullCoverage(p *EnforcementPolicy) bool {

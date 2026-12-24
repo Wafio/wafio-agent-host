@@ -48,6 +48,7 @@ const (
 	traceCallSymlink uint32 = 20
 	traceCallPidfd   uint32 = 16
 	traceCallABI32   uint32 = 22
+	traceCallUnasked uint32 = 26
 )
 
 // traceCallNames names the TRACE_CALL_* values.
@@ -57,7 +58,7 @@ var traceCallNames = map[uint32]string{
 	13: "tgkill", traceCallTkill: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
 	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call", 23: "seen when the kernel opened the file",
-	24: "seen when the kernel connected", 25: "32-bit call",
+	24: "seen when the kernel connected", 25: "32-bit call", traceCallUnasked: "opened by the kernel, no call named the file",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }
