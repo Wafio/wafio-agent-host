@@ -142,6 +142,7 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "udpv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "rawv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "ping_v6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_socket_connect", group: "kprobe", name: "security_socket_connect", kprobe: true, optional: true},
 	{funcName: "trace_ipv4_fastopen", group: "kprobe", name: "tcp_v4_connect", kprobe: true, optional: true},
 	{funcName: "trace_ipv6_fastopen", group: "kprobe", name: "tcp_v6_connect", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_sys_enter_bind", group: "syscalls", name: "sys_enter_bind"},
