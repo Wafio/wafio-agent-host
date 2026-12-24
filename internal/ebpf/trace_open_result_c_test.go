@@ -282,25 +282,20 @@ int main(void) {
   enter("/srv/data", 0, 1);
   reach("/srv/data");
   reach("/lower/shadow");
-  EXPECT(shared->n + priority->n == 0 && pending[0].ev.args[0] == 0, "a second file replaced the first, which had the path of the call");
+  EXPECT(shared->n + priority->n == 0 && pending[0].held.evt.args[0] == 0, "a second file replaced the first, which had the path of the call");
 
-  setup();
-  enter("link", TRACE_EVT_DIR, 1);
-  pending[0].ev.args[0] = 'd'; /* the directory */
-  reach("/srv/data");
-  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
-  EXPECT(shared->n == 1 && !strcmp(shared->file[0], "/srv/data"), "no file behind a directory");
-  setup();
-  enter("link", TRACE_EVT_DIR, 1);
-  pending[0].ev.args[TRACE_FILE_OFF] = 'd'; /* a deep one */
-  reach("/srv/data");
-  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
-  EXPECT(shared->n == 1 && !(shared->flags[0] & TRACE_EVT_FILE) && !strcmp(shared->file[0], "d"), "the file overwrote the directory");
-  setup();
-  enter("shadow", TRACE_EVT_DIR, 1);
-  pending[0].ev.args[TRACE_FILE_OFF] = 'd';
-  reach("/etc/shadow");
-  EXPECT(priority->n == 1 && pending_count() == 0, "a kill candidate below a deep directory stayed");
+  /* The directory of a relative path fills args, whole or not. */
+  for (int whole = 0; whole < 2; whole++) {
+    char args[1024];
+    setup();
+    enter("link", whole ? TRACE_EVT_DIR : 0, 1);
+    memset(args, 'd', sizeof args);
+    memcpy(pending[0].held.evt.args, args, sizeof args);
+    reach("/srv/data");
+    EXPECT(!memcmp(pending[0].held.evt.args, args, sizeof args), "the file overwrote the directory");
+    trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+    EXPECT(shared->n == 1 && !strcmp(shared->file[0], "/srv/data"), "no file behind a directory");
+  }
 
   /* The path was unreadable at entry: the open waits for its exit, on the ring its file
    * asks for. */
@@ -358,8 +353,8 @@ int main(void) {
   /* A readable path is read at entry and never waits for it. */
   setup(1);
   enter("/etc/shadow", 0, 1, TRACE_OPEN_KIND_OPENAT);
-  EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "a readable path was held for a reread");
-  EXPECT(!(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE), "a readable path was marked late");
+  EXPECT(pending_count() == 1 && pending[0].held.evt.ret_val == 0, "a readable path was held for a reread");
+  EXPECT(!(pending[0].held.evt.proc_flags & TRACE_EVT_PATH_LATE), "a readable path was marked late");
   trace_open_exit(TRACE_OPEN_KIND_OPENAT, 4);
   EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/shadow") == 0 && trace_events.sev[0] == SEV_HIGH, "readable open lost its path");
   EXPECT(!(trace_events.flags[0] & TRACE_EVT_PATH_LATE), "a path read at entry was marked late");
@@ -370,7 +365,7 @@ int main(void) {
   enter("/etc/hostname", 0, 0, TRACE_OPEN_KIND_OPENAT);
   EXPECT(exported() == 0 && pending_count() == 1, "open with an unreadable path was not held");
   EXPECT(enforce_calls == 0, "enforcement ran before the path was known");
-  EXPECT(pending[0].ev.ret_val != 0, "the user pointer was not kept");
+  EXPECT(pending[0].held.evt.ret_val != 0, "the user pointer was not kept");
   page_mapped = 1;
   trace_open_exit(TRACE_OPEN_KIND_OPENAT, 9);
   EXPECT(trace_events.n == 1 && strcmp(trace_events.name[0], "/etc/hostname") == 0, "path not read at exit");
@@ -449,12 +444,12 @@ int main(void) {
   EXPECT(trace_events.name[0][0] == 0 && (trace_events.flags[0] & TRACE_EVT_PATH_LATE), "open refused by a full map lost its path unmarked");
   setup(1);
   enter(NULL, 0, 1, TRACE_OPEN_KIND_OPENAT);
-  EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "a NULL path was held for a reread");
-  EXPECT(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE, "a NULL path was not marked");
+  EXPECT(pending_count() == 1 && pending[0].held.evt.ret_val == 0, "a NULL path was held for a reread");
+  EXPECT(pending[0].held.evt.proc_flags & TRACE_EVT_PATH_LATE, "a NULL path was not marked");
   setup(1);
   enter("", 0, 1, TRACE_OPEN_KIND_OPENAT);
-  EXPECT(pending_count() == 1 && pending[0].ev.ret_val == 0, "an empty path was held for a reread");
-  EXPECT(!(pending[0].ev.proc_flags & TRACE_EVT_PATH_LATE), "an empty path that read fine was marked");
+  EXPECT(pending_count() == 1 && pending[0].held.evt.ret_val == 0, "an empty path was held for a reread");
+  EXPECT(!(pending[0].held.evt.proc_flags & TRACE_EVT_PATH_LATE), "an empty path that read fine was marked");
 
   /* An open that waited for its path and loses its exit (the thread went on or
    * exited) leaves with an empty path and no result, marked, and never

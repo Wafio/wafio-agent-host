@@ -107,7 +107,7 @@ var sizedMaps = []sizedMap{
 	{mapBandwidth, 100000, 8192, true, 124},
 	{mapGeoIP, 100000, 16384, true, 88},
 	{mapJail, 65536, 16384, false, 108},
-	{traceMapOpenPending, 2048, 512, false, 1512},
+	{traceMapOpenPending, 2048, 512, false, 1768},
 }
 
 // MapSizes is the size chosen for each sized map, by map name: entries, except

@@ -14,7 +14,7 @@ func tracePriorityHarness(t *testing.T, body string) string {
 	t.Helper()
 	src := `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
 typedef int32_t __s32; typedef int64_t __s64;
-` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_NAME_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_", "TRACE_SHARE_", "TRACE_CALL_", "TRACE_FILE_OFF") +
+` + bpfSourceDefines(t, "wafio_trace.h", "TRACE_ACTION_", "SEV_", "TRACE_PRIO_", "TRACE_FNV64_", "TRACE_FILENAME_LEN", "TRACE_EVENT_OPEN", "TRACE_SHED_", "TRACE_NOISE_TYPES", "TRACE_KEEP_", "TRACE_NAME_", "TRACE_EVT_", "TRACE_OPEN_", "TRACE_ERESTART_", "TRACE_SHARE_", "TRACE_CALL_") +
 		bpfSourceDefines(t, "wafio_trace.c", "TRACE_ROUTE_", "TRACE_RATE_") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_config") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_rule") +
@@ -22,7 +22,7 @@ typedef int32_t __s32; typedef int64_t __s64;
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
 struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; };
-` + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
+` + bpfSourceStruct(t, "wafio_trace.c", "trace_held") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
 
 /* Maps: identity tokens dispatched by address. */
 static int trace_config_map, trace_priority_rules, trace_stats, trace_priority_stats, trace_priority_ctl, trace_priority_names, trace_shed_stats, trace_keep_names;
@@ -42,7 +42,7 @@ static __u64 keep[16]; static __u8 keepval[16]; static int nkeep;
  * programs run as is current_tid. */
 #define PENDING_CAP 3
 #define BPF_ANY 0
-static struct { int used; __u64 key; struct wafio_event ev; } pending[PENDING_CAP];
+static struct { int used; __u64 key; struct trace_held held; } pending[PENDING_CAP];
 static __u64 current_tid = 100;
 static __u64 bpf_get_current_pid_tgid(void) { return current_tid; }
 static int pending_count(void) { int n = 0; for (int i = 0; i < PENDING_CAP; i++) n += pending[i].used; return n; }
@@ -52,7 +52,7 @@ static void *bpf_map_lookup_elem(void *map, const void *key) {
     return NULL;
   }
   if (map == &trace_open_pending) {
-    for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) return &pending[i].ev;
+    for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) return &pending[i].held;
     return NULL;
   }
   if (map == &trace_open_ctl) return *(const __u32 *)key == 0 ? (void *)&open_ctl0 : NULL;
@@ -86,11 +86,11 @@ static long bpf_map_update_elem(void *map, const void *key, const void *value, _
   if (map != &trace_open_pending) return -22;
   int free = -1;
   for (int i = 0; i < PENDING_CAP; i++) {
-    if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].ev = *(const struct wafio_event *)value; return 0; }
+    if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].held.evt = *(const struct wafio_event *)value; return 0; }
     if (!pending[i].used && free < 0) free = i;
   }
   if (free < 0) return -7; /* E2BIG: full */
-  pending[free].used = 1; pending[free].key = *(const __u64 *)key; pending[free].ev = *(const struct wafio_event *)value;
+  pending[free].used = 1; pending[free].key = *(const __u64 *)key; pending[free].held.evt = *(const struct wafio_event *)value;
   return 0;
 }
 static long bpf_map_delete_elem(void *map, const void *key) {
@@ -101,12 +101,12 @@ static long bpf_map_delete_elem(void *map, const void *key) {
 struct ring { int cap, n; __u32 sev[256]; __s64 ret[256]; __u32 flags[256]; __u32 aux[256]; __u32 act[256]; char name[256][64]; char file[256][64]; };
 static struct ring trace_events = { .cap = 3 }, trace_priority_events = { .cap = 2 };
 static long bpf_ringbuf_output(void *ringp, void *data, __u64 size, __u64 flags) {
-  struct ring *r = ringp; const struct wafio_event *e = data; (void)size; (void)flags;
+  struct ring *r = ringp; const struct wafio_event *e = data; (void)flags;
   if (r->n >= r->cap) return -28; /* full */
   if (r->n < 256) {
     r->sev[r->n] = e->severity; r->ret[r->n] = e->ret_val; r->flags[r->n] = e->proc_flags; r->aux[r->n] = e->aux; r->act[r->n] = e->action;
     strncpy(r->name[r->n], e->filename, 63); r->name[r->n][63] = 0;
-    strncpy(r->file[r->n], e->args + (e->proc_flags & TRACE_EVT_DIR ? TRACE_FILE_OFF : 0), 63); r->file[r->n][63] = 0;
+    strncpy(r->file[r->n], size > sizeof *e ? ((const struct trace_held *)data)->file : "", 63); r->file[r->n][63] = 0;
   }
   r->n++;
   return 0;

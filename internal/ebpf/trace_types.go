@@ -113,6 +113,7 @@ type RawTraceEvent struct {
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
+	File            string   // openedFile
 }
 
 // ParseRawTraceEvent decodes a raw wafio_event from the ringbuf.
@@ -150,6 +151,7 @@ func ParseRawTraceEvent(data []byte) (*RawTraceEvent, error) {
 	if len(data) >= TraceEventSizeWithIdentity {
 		e.ProcFlags = binary.LittleEndian.Uint32(data[1432:1436])
 		e.Aux = binary.LittleEndian.Uint32(data[1436:1440])
+		e.File = openedFile(data)
 	}
 	return e, nil
 }
@@ -328,8 +330,9 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	// severity before the event reaches policy matching, rule evaluation and
 	// persistence.
 	normalizeEventPaths(r, &te)
-	if file := openedFile(r.ProcFlags, r.Args[:]); file != "" && file != te.Filename {
-		te.Description += " [reached " + file + "]"
+	cut := len(r.File) == len(r.Filename)-1 // the kernel keeps the start of a longer one
+	if r.File != "" && r.File != te.Filename && !(cut && strings.HasPrefix(te.Filename, r.File)) {
+		te.Description += " [reached " + r.File + "]"
 	}
 
 	return te

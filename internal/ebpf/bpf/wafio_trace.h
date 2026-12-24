@@ -331,10 +331,9 @@ struct wafio_event {
 #define TRACE_DIR_RENAME 8
 /* rename events: the new path did not fit args. */
 #define TRACE_EVT_ARGS_CUT        (1u << 14)
-/* open events: args holds the path of the file the open reached (trace_opened_file),
- * at TRACE_FILE_OFF behind a directory (TRACE_EVT_DIR), at 0 without one. */
+/* open events: trace_opened_file saw the file the open reached. When its path is another
+ * than filename, the record goes on with it (struct trace_held). */
 #define TRACE_EVT_FILE            (1u << 15)
-#define TRACE_FILE_OFF 768 /* args slots 12-15 */
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy
  * with full coverage matches it. */

@@ -25,14 +25,13 @@ func ringRecord(eventType, severity, procFlags, aux uint32, filename string) []b
 // openRecord is the record of an open that reached file: by path, below the directory /dir
 // when there is one.
 func openRecord(path, dir, file string) []byte {
-	marks, off := traceEvtFile, traceArgsOff
+	marks := traceEvtFile
 	if dir != "" {
-		marks, off = marks|traceEvtDir, off+traceFileOff
+		marks |= traceEvtDir
 	}
 	b := ringRecord(TraceOpen, SevInfo, marks, 0, path)
 	copy(b[traceArgsOff:], dir)
-	copy(b[off:], file)
-	return b
+	return append(append(b, file...), 0)
 }
 
 // A stored policy of any action keeps to what it matched when it was written: a call
@@ -189,11 +188,14 @@ func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
 // The log entry of a policy names the path the program used and the file behind it, the
 // one of a Simulate policy too, and a file under its own path once.
 func TestLogNamesTheFileOfAnOpen(t *testing.T) {
+	name63 := strings.Repeat("d", 63)
+	deep := "/etc/ssl/" + strings.Repeat(name63+"/", 4) + "x"
 	for _, tc := range []struct{ path, dir, name, file, reached string }{
 		{"/usr/lib/ssl/certs/x", "", "/usr/lib/ssl/certs/x", "/etc/ssl/certs/x", " [reached /etc/ssl/certs/x]"},
 		{"link", "work", "/work/link", "/etc/ssl/certs/x", " [reached /etc/ssl/certs/x]"},
 		{"/etc/ssl/certs/x", "", "/etc/ssl/certs/x", "", ""},
 		{"/etc//ssl/certs/x", "", "/etc/ssl/certs/x", "/etc/ssl/certs/x", ""},
+		{"x", strings.Repeat(name63+"\x00", 4) + "ssl" + strings.Repeat("\x00", 61) + "etc", deep, deep[:255], ""}, // the kernel keeps 255 bytes
 	} {
 		for _, action := range []string{"simulate", "alert", "kill"} {
 			tm := &TraceManager{policyEngine: NewPolicyEngine()}

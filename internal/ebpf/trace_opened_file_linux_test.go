@@ -3,8 +3,10 @@
 package ebpf
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -112,6 +114,95 @@ func TestKernelOpenedFile(t *testing.T) {
 	}
 	if !slices.Equal(got, []string{seen}) {
 		t.Errorf("no place to wait (%d taken): %q, want %q", len(taken), got, seen)
+	}
+}
+
+// From any working directory a policy with full coverage matches the file behind a relative
+// path, and one with standard coverage matches what it matches alone. The kernel records a
+// directory of 16 names of up to 63 bytes; a mount point takes the place of one.
+func TestKernelOpenedFileFromAnyDirectory(t *testing.T) {
+	tm, dir := openedFileLab(t, TraceManagerConfig{})
+	watched := filepath.Join(dir, "watched")
+	var dirs []string
+	add := func(dir string) {
+		if err := errors.Join(os.MkdirAll(dir, 0o755), os.Symlink(watched, filepath.Join(dir, "link"))); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "own"), "", 0o644)
+		dirs = append(dirs, dir)
+	}
+	mounted := filepath.Join(dir, "mounted", "d", "d", "d")
+	for _, chain := range []string{"plain", "mounted"} {
+		at := filepath.Join(dir, chain)
+		for depth := range 41 {
+			if depth > 0 {
+				at = filepath.Join(at, "d")
+			}
+			if at == mounted {
+				if err := errors.Join(os.Mkdir(at, 0o755), unix.Mount("tmpfs", at, "tmpfs", 0, "")); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = unix.Unmount(mounted, unix.MNT_DETACH) })
+			}
+			add(at)
+			for _, length := range []int{62, 63, 64, 255} {
+				add(filepath.Join(at, strings.Repeat("n", length)))
+			}
+			add(filepath.Join(at, strings.Repeat("n", 64), "d"))
+		}
+	}
+
+	cmd := openedFileCommand(testBinary(t), dir, "directories")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = errors.Join(stdin.Close(), cmd.Wait()) })
+	pid, last := uint32(cmd.Process.Pid), int64(0)
+	full := EnforcementPolicy{ID: 7, Name: "watched", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: watched + "/", EnforcementCoverage: "full"}
+	entries := func(i int, more ...EnforcementPolicy) (got []string) {
+		t.Helper()
+		own := EnforcementPolicy{ID: 1, Name: "own", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: dirs[i] + "/own"}
+		if err := tm.ReplacePolicies(append(more, own)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(stdin, dirs[i]+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		end := int64(0)
+		for deadline := time.Now().Add(10 * time.Second); end == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the last open of the helper left no event", dirs[i])
+			}
+			for _, e := range tm.FilterRecentEvents("file", 0, 20) {
+				if e.PID == pid && e.TimestampNs > last && e.Filename == filepath.Join(dir, "end") {
+					end = e.TimestampNs
+				}
+			}
+		}
+		for _, e := range tm.GetEnforcementLog(100) {
+			if e.Event.PID == pid && e.Event.TimestampNs > last {
+				got = append(got, fmt.Sprintf("%s: %s, %s", e.PolicyName, e.Event.Filename, e.Event.Description))
+			}
+		}
+		last = end
+		slices.Sort(got)
+		return got
+	}
+	want := func(i int) string { return "own: " + dirs[i] + "/own, Opened own (read)" }
+	for i := range dirs {
+		if got := entries(i); !slices.Equal(got, []string{want(i)}) {
+			t.Errorf("%s: %q, want %q", dirs[i], got, want(i))
+		}
+	}
+	for i := range dirs {
+		reached := "watched: " + dirs[i] + "/link/f, Opened link/f (read) [reached " + watched + "/f]"
+		if got := entries(i, full); !slices.Equal(got, []string{want(i), reached}) {
+			t.Errorf("beside full coverage, %s: %q, want %q and %q", dirs[i], got, want(i), reached)
+		}
 	}
 }
 
@@ -306,6 +397,11 @@ func TestOpenedFileHelper(t *testing.T) {
 		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
 	case "late":
 		err = lateOpen(t, dir)
+	case "directories":
+		for lines := bufio.NewScanner(os.Stdin); err == nil && lines.Scan(); {
+			err = errors.Join(unix.Chdir(lines.Text()), open("link/f"), open("own"))
+			_ = open(filepath.Join(dir, "end"))
+		}
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", how, err)

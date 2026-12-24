@@ -37,8 +37,13 @@ struct {
  * the value of trace_scratch and of trace_late_pending. */
 struct trace_held {
     struct wafio_event evt;
-    __u64 path; /* of filename */
-    __u64 args; /* of args */
+    union {
+        struct {
+            __u64 path; /* of filename */
+            __u64 args; /* of args */
+        };
+        char file[TRACE_FILENAME_LEN]; /* of an open: TRACE_EVT_FILE */
+    };
 };
 
 /* Event preparation must not depend on userspace export capacity. Entry 1 belongs to
@@ -528,7 +533,7 @@ struct {
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key,   __u64);
-    __type(value, struct wafio_event);
+    __type(value, struct trace_held);
     __uint(max_entries, TRACE_OPEN_PENDING_MAX);
 } trace_open_pending SEC(".maps");
 
@@ -1073,18 +1078,20 @@ static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 }
 
 /* Export on the ring trace_route chose; trace_stats[0] counts shared-ring
- * output failures. */
+ * output failures. Every event is the start of a struct trace_held. */
 static __always_inline void trace_export(struct wafio_event *evt, int priority)
 {
     __u32 zero = 0;
+    __u64 size = (evt->proc_flags & TRACE_EVT_FILE) && ((struct trace_held *)evt)->file[0]
+                     ? sizeof(struct trace_held) : sizeof(*evt);
     if (priority) {
-        if (!bpf_ringbuf_output(&trace_priority_events, evt, sizeof(*evt), 0)) {
+        if (!bpf_ringbuf_output(&trace_priority_events, evt, size, 0)) {
             trace_prio_stat(TRACE_PRIO_ROUTED);
             return;
         }
         trace_prio_stat(TRACE_PRIO_FULL);
     }
-    if (bpf_ringbuf_output(&trace_events, evt, sizeof(*evt), 0)) {
+    if (bpf_ringbuf_output(&trace_events, evt, size, 0)) {
         __u64 *lost = bpf_map_lookup_elem(&trace_stats, &zero);
         if (lost)
             __sync_fetch_and_add(lost, 1);
@@ -1647,14 +1654,11 @@ static __always_inline void trace_open_take_file(struct wafio_event *pend, struc
 {
     if (pend->proc_flags & TRACE_EVT_FILE)
         return;
-    char *to = pend->args;
-    if (pend->proc_flags & TRACE_EVT_DIR)
-        to = pend->args + TRACE_FILE_OFF;
-    if (trace_same_path(pend->filename, evt->filename)) {
-        pend->proc_flags |= TRACE_EVT_FILE;
-    } else if (!*to) { /* shortcut: a relative path from below 12 directories keeps those only */
-        bpf_probe_read_kernel_str(to, TRACE_FILENAME_LEN, evt->filename);
-        pend->proc_flags |= TRACE_EVT_FILE;
+    pend->proc_flags |= TRACE_EVT_FILE;
+    char *file = ((struct trace_held *)pend)->file;
+    file[0] = 0;
+    if (!trace_same_path(pend->filename, evt->filename)) {
+        bpf_probe_read_kernel_str(file, TRACE_FILENAME_LEN, evt->filename);
         evt->flags = pend->flags;
         evt->proc_flags = 0;
         if (trace_open_scan_candidate(1) &&

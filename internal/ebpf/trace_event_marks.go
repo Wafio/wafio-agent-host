@@ -18,8 +18,8 @@ import (
 //     its arguments before that slot. With an empty Filename (fchmod, fchown) it is
 //     the path of the file itself.
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
-//   - traceEvtFile (TRACE_EVT_FILE): Args holds the path of the file an open reached,
-//     from traceFileOff on behind a directory; empty when it is the path in Filename.
+//   - traceEvtFile (TRACE_EVT_FILE): the kernel named the file an open reached. A path
+//     other than the one in Filename follows the event (openedFile).
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
@@ -35,7 +35,6 @@ const (
 	traceTailOff   = 640
 	traceDirName   = 64
 	traceDirRename = 8
-	traceFileOff   = 768
 )
 
 // TRACE_CALL_* values the agent treats in a way of their own.
@@ -72,8 +71,6 @@ func (r *RawTraceEvent) recordedDir() string {
 	slots := r.Args[:]
 	if r.EventType == TraceRename || isExecEventType(r.EventType) {
 		slots = slots[traceDirRename*traceDirName:]
-	} else if r.ProcFlags&traceEvtFile != 0 {
-		slots = slots[:traceFileOff]
 	}
 	var names []string
 	for slot := range slices.Chunk(slots, traceDirName) {
@@ -86,15 +83,12 @@ func (r *RawTraceEvent) recordedDir() string {
 }
 
 // openedFile is the path of the file an open reached, "" when it is not known or the
-// one in Filename. args are those of the record, flags its marks.
-func openedFile(flags uint32, args []byte) string {
-	switch {
-	case flags&traceEvtFile == 0:
+// one in Filename. It is what a ring record has behind the event.
+func openedFile(sample []byte) string {
+	if len(sample) <= TraceEventSizeWithIdentity {
 		return ""
-	case flags&traceEvtDir != 0:
-		args = args[traceFileOff:]
 	}
-	return cString(args[:traceArgsOff-traceFilenameOff])
+	return cString(sample[TraceEventSizeWithIdentity:])
 }
 
 // longPath is a path that did not fit Filename. Up to twice that length it is
@@ -242,8 +236,7 @@ func eventMarks(sample []byte) recordMarks {
 	if len(sample) < TraceEventSizeWithIdentity {
 		return recordMarks{}
 	}
-	flags := binary.LittleEndian.Uint32(sample[TraceEventSize:])
-	return recordMarks{flags: flags, file: openedFile(flags, sample[traceArgsOff:])}
+	return recordMarks{flags: binary.LittleEndian.Uint32(sample[TraceEventSize:]), file: openedFile(sample)}
 }
 
 // policyView is the event of a ring record as stored policies and kill chains see
