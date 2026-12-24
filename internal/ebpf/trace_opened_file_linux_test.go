@@ -302,7 +302,8 @@ func TestOpenedFileHelper(t *testing.T) {
 			_, err = unix.OpenByHandleAt(mount, handle, unix.O_RDONLY)
 		}
 	case "uring", "worker":
-		err = uringOpen(path, how == "worker")
+		const openat = 18
+		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
 	case "late":
 		err = lateOpen(t, dir)
 	}
@@ -316,10 +317,10 @@ func TestOpenedFileHelper(t *testing.T) {
 	_ = open(filepath.Join(dir, "end")) // not there: the event is what counts
 }
 
-// uringOpen opens path read-only through io_uring, in this thread or in a worker of the
-// kernel.
-func uringOpen(path *byte, worker bool) error {
-	const openat, async, getEvents, sqes = 18, 1 << 4, 1, 0x10000000
+// uringCall runs an operation of io_uring on a descriptor, in this thread or in a worker
+// of the kernel.
+func uringCall(op byte, worker bool, fd int, addr unsafe.Pointer, off uint64) error {
+	const async, getEvents, sqes = 1 << 4, 1, 0x10000000
 	var params [120]byte
 	ring, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, uintptr(unsafe.Pointer(&params)), 0)
 	if errno != 0 {
@@ -336,13 +337,14 @@ func uringOpen(path *byte, worker bool) error {
 	if err != nil {
 		return err
 	}
-	entry[0] = openat
+	defer func() { _ = errors.Join(unix.Munmap(queue), unix.Munmap(entry), unix.Close(int(ring))) }()
+	entry[0] = op
 	if worker {
 		entry[1] = async
 	}
-	cwd := unix.AT_FDCWD
-	binary.LittleEndian.PutUint32(entry[4:], uint32(cwd))
-	binary.LittleEndian.PutUint64(entry[16:], uint64(uintptr(unsafe.Pointer(path))))
+	binary.LittleEndian.PutUint32(entry[4:], uint32(fd))
+	binary.LittleEndian.PutUint64(entry[8:], off)
+	binary.LittleEndian.PutUint64(entry[16:], uint64(uintptr(addr)))
 	binary.LittleEndian.PutUint32(queue[u32(params[:], sqTail):], 1)
 	if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, ring, 1, 1, getEvents, 0, 0); errno != 0 {
 		return errno

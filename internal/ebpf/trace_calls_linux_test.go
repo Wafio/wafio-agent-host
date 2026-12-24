@@ -227,6 +227,13 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
 		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
 		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
+		{name: "connect is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect through io_uring", do: func() {
+			_ = uringCall(16, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
+		{name: "connect in a worker of io_uring", do: func() {
+			_ = uringCall(16, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {
 			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
@@ -412,14 +419,14 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 		code             func(at uint32) []byte
 		number           uint32
 	}{
-		{"32-bit", "ia32_sys_call", around(int80(brk, 0)), brk},
+		{"32-bit", "ia32_sys_call", around(int80(brk)), brk},
 		{"32-bit finit_module", "ia32_sys_call", around(int80(350, none)), 350},
 		{"32-bit openat2", "ia32_sys_call", around(int80(437, none)), 437},
 		{"32-bit setuid16", "ia32_sys_call", around(int80(23, none)), 23},
 		{"32-bit from the 32-bit code segment", "ia32_sys_call", func(at uint32) []byte {
 			// mov [rip+end],rsp; push 0x23; push at+16; retfq
 			code := binary.LittleEndian.AppendUint32([]byte{0x48, 0x89, 0x25, 57, 0, 0, 0, 0x6a, 0x23, 0x68}, at+16)
-			code = append(append(code, 0x48, 0xcb), int80(brk, 0)...)
+			code = append(append(code, 0x48, 0xcb), int80(brk)...)
 			// jmp 0x33:next; next: mov rsp,[rip+end]; ret
 			next := uint32(len(code)) + 7
 			code = append(binary.LittleEndian.AppendUint32(append(code, 0xea), at+next), 0x33, 0)
@@ -453,11 +460,42 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 		})
 	}
 
+	t.Run("32-bit connect", func(t *testing.T) {
+		// An address where nothing listens, behind the code.
+		for family, addr := range map[int][]byte{
+			unix.AF_INET:  {unix.AF_INET, 0, 0, 9, 127, 0, 0, 1, 15: 0},
+			unix.AF_INET6: {unix.AF_INET6, 0, 0, 9, 23: 1, 27: 0},
+		} {
+			fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(fd) }()
+			const at = 256
+			run := machineCode(t, func(page uint32) []byte {
+				code := make([]byte, at)
+				copy(code, aroundInt80(int80(362, uint32(fd), page+at, uint32(len(addr)))))
+				return append(code, addr...)
+			})
+			var got []string
+			drainEvents(events)
+			run()
+			for _, e := range processEvents(events, os.Getpid()) {
+				if e.EventType == TraceConnect {
+					got = append(got, e.ToTraceEvent(0).Description)
+				}
+			}
+			if len(got) != 1 || !strings.HasSuffix(got[0], ":9 [seen when the kernel connected]") {
+				t.Errorf("family %d: %q", family, got)
+			}
+		}
+	})
+
 	t.Run("32-bit program", func(t *testing.T) {
 		if !functions["ia32_sys_call"] {
 			t.Skip("this kernel has no ia32_sys_call")
 		}
-		code := append(int80(brk, 0), int80(1, 0)...) // brk, exit
+		code := append(int80(brk), int80(1)...) // brk, exit
 		const at, headers = 0x08048000, 52 + 32
 		size := uint32(headers + len(code))
 		var file bytes.Buffer
@@ -494,12 +532,14 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	})
 }
 
-// int80 is the code of a 32-bit system call with one argument, the others 0.
-func int80(number, first uint32) []byte {
-	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
-	code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
-	code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
-	return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
+// int80 is the code of a 32-bit system call, the arguments that are not given 0.
+func int80(number uint32, args ...uint32) []byte {
+	args = append(args, make([]uint32, 5-len(args))...)
+	var code []byte
+	for i, mov := range []byte{0xbb, 0xb9, 0xba, 0xbe, 0xbf} { // mov ebx, ecx, edx, esi and edi
+		code = binary.LittleEndian.AppendUint32(append(code, mov), args[i])
+	}
+	return append(binary.LittleEndian.AppendUint32(append(code, 0xb8), number), 0xcd, 0x80) // mov eax; int 0x80
 }
 
 // aroundInt80 is a function around such code: push rbx; code; pop rbx; ret.

@@ -3119,6 +3119,7 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
  * sockets and open connections. Kprobes on the UDP, raw, ping and TCP functions
  * cost those nothing, and see every message of a sendmmsg and what io_uring and
  * 32-bit programs send, with the address the kernel uses. */
+#define TRACE_NR_CONNECT  42
 #define TRACE_NR_ACCEPT   43
 #define TRACE_NR_SENDTO   44
 #define TRACE_NR_SENDMSG  46
@@ -3221,16 +3222,17 @@ int trace_ipv6_sendmsg(struct pt_regs *ctx)
     return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 10);
 }
 
-/* tcp_v4_connect and tcp_v6_connect(sk, address, length): connect() comes here too,
- * a request in the socket tells a send with MSG_FASTOPEN. */
-static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
+/* tcp_v4_connect and tcp_v6_connect(sk, address, length): a send with MSG_FASTOPEN,
+ * told by a request in the socket, and any connection that connect() did not ask for,
+ * which trace_sys_enter_connect has: of a 32-bit program, through io_uring, for a mount. */
+static __always_inline int trace_tcp_connect(struct pt_regs *ctx, __u16 family)
 {
     struct tcp_sock *tp = (struct tcp_sock *)ctx->di;
-    if (!BPF_CORE_READ(tp, fastopen_req))
-        return 0;
+    int fastopen = BPF_CORE_READ(tp, fastopen_req) != 0;
     struct trace_sockaddr_in6 to;
     struct trace_running call;
-    if (!trace_own_addr(&to, (const void *)ctx->si, family) || !trace_running_call(&call) ||
+    if (!trace_running_call(&call) || (call.nr == TRACE_NR_CONNECT && !fastopen) ||
+        !trace_own_addr(&to, (const void *)ctx->si, family) ||
         !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
         return 0;
 
@@ -3238,7 +3240,7 @@ static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
     if (!evt) return 0;
 
     evt->detail = call.fd;
-    trace_mark_call(evt, TRACE_CALL_FASTOPEN);
+    trace_mark_call(evt, fastopen ? TRACE_CALL_FASTOPEN : TRACE_CALL_CONNECTED);
     trace_set_addr(evt, &to);
     return trace_connect_submit(evt);
 }
@@ -3246,13 +3248,13 @@ static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
 SEC("kprobe/tcp_v4_connect")
 int trace_ipv4_fastopen(struct pt_regs *ctx)
 {
-    return trace_fastopen(ctx, 2);
+    return trace_tcp_connect(ctx, 2);
 }
 
 SEC("kprobe/tcp_v6_connect")
 int trace_ipv6_fastopen(struct pt_regs *ctx)
 {
-    return trace_fastopen(ctx, 10);
+    return trace_tcp_connect(ctx, 10);
 }
 
 /* The accept of a TCP listener; trace_sys_enter_accept4 has the other call. */

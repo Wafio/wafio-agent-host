@@ -361,6 +361,7 @@ struct wafio_event {
 #define TRACE_CALL_FASTOPEN     21  /* connect event of a send with MSG_FASTOPEN */
 #define TRACE_CALL_ABI32        22  /* prctl event: first 32-bit or x32 call, flags = its number */
 #define TRACE_CALL_OPENED       23  /* open event of trace_opened_file; filename = the file it reached */
+#define TRACE_CALL_CONNECTED    24  /* connect event of a TCP connection without connect() */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {
