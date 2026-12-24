@@ -14,6 +14,8 @@ struct Fake {
     calls: Arc<Mutex<Vec<Call>>>,
     /// An attach of `inet_csk_accept` waits for a message here.
     gate: Option<Receiver<()>>,
+    /// And its release here.
+    release_gate: Option<Receiver<()>>,
     refuse: Option<(&'static str, bool)>,
     stays: Option<&'static str>,
 }
@@ -37,6 +39,9 @@ impl Kernel for Fake {
 
     fn release(&mut self, probe: &TraceProbe) {
         self.calls.lock().unwrap().push(Call::Release(probe.name));
+        if let Some(gate) = &self.release_gate {
+            gate.recv().unwrap();
+        }
     }
 
     fn stays(&self, probe: &TraceProbe) -> bool {
@@ -171,6 +176,29 @@ fn a_probe_attached_after_the_stop_is_taken_off_and_no_wish_counts_any_more() {
         Some(&Call::Release("inet_csk_accept"))
     );
     assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_probe_wanted_again_while_it_comes_off_is_attached_again() {
+    let (open, gate) = mpsc::channel();
+    let (demand, calls) = start(Fake {
+        release_gate: Some(gate),
+        ..Fake::default()
+    });
+    demand.follow(ACCEPTS);
+    demand.follow(ProbeNeeds::default());
+
+    demand.follow(ACCEPTS);
+
+    assert_eq!(demand.report().missing["inet_csk_accept"], STILL_ATTACHING);
+    open.send(()).unwrap();
+    demand.follow(ACCEPTS);
+    assert_eq!(demand.report().attached, ["inet_csk_accept"]);
+    let attach = || Call::Attach("inet_csk_accept");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [attach(), Call::Release("inet_csk_accept"), attach()]
+    );
 }
 
 #[test]
