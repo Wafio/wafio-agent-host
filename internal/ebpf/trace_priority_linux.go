@@ -55,6 +55,9 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	if err := tm.acceptProbe.need(routes.Accept); err != nil {
 		tm.log.Printf("accept() probe not attached: %v", err)
 	}
+	if err := tm.openFileProbe.need(routes.OpenFiles); err != nil {
+		tm.log.Printf("probe for the file of an open not attached: %v (policies with full coverage match the path in the call)", err)
+	}
 	// The push queue keeps what the kernel never sheds, and
 	// the kernel's own exemption is written whether or not the priority ring
 	// is read: neither touches the ring's maps or its attach flag.

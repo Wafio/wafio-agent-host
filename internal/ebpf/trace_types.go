@@ -113,6 +113,7 @@ type RawTraceEvent struct {
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
+	File            string   // openedFile
 }
 
 // ParseRawTraceEvent decodes a raw wafio_event from the ringbuf.
@@ -150,6 +151,7 @@ func ParseRawTraceEvent(data []byte) (*RawTraceEvent, error) {
 	if len(data) >= TraceEventSizeWithIdentity {
 		e.ProcFlags = binary.LittleEndian.Uint32(data[1432:1436])
 		e.Aux = binary.LittleEndian.Uint32(data[1436:1440])
+		e.File = openedFile(data)
 	}
 	return e, nil
 }
@@ -328,6 +330,10 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	// severity before the event reaches policy matching, rule evaluation and
 	// persistence.
 	normalizeEventPaths(r, &te)
+	cut := len(r.File) == len(r.Filename)-1 // the kernel keeps the start of a longer one
+	if r.File != "" && r.File != te.Filename && !(cut && strings.HasPrefix(te.Filename, r.File)) {
+		te.Description += " [reached " + r.File + "]"
+	}
 
 	return te
 }
@@ -710,6 +716,11 @@ type TraceStatus struct {
 	// 7/8 full (any type); deliberate, unlike kernel_events_dropped. 0 with
 	// an object without trace_shed_stats.
 	KernelEventsShed uint64 `json:"kernel_events_shed"`
+	// KernelRunsSkipped: runs of the trace programs that the kernel left out
+	// since they were loaded, because a thread on that CPU waited inside an
+	// update of a BPF map, of any program. The event of such a run is lost.
+	// Linux counts them from 6.7 on.
+	KernelRunsSkipped uint64 `json:"kernel_runs_skipped"`
 	// Forwarding filter, set by the host agent's telemetry
 	// stream. ForwardFilter: "off" (no filter on the current stream: every
 	// event is sent), "active", "revision_mismatch" (built for other ingest

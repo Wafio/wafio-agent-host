@@ -225,7 +225,10 @@ also checks its interpreter, an `execve` policy also covers `execveat`, a
 destination, an `openat` policy also covers `truncate()` and `mknod()`, an
 `unlink` policy also covers `rmdir()`, a `rename` policy also checks the new
 name, so a file cannot be moved over a path it names, and `chmod` and `chown`
-policies also cover `fchmod()` and `fchown()`. A protected process is
+policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
+also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
+name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
+A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
@@ -248,7 +251,7 @@ once, without a reboot. The setting itself is `--lsm-deny` or
 
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
-- Creation, truncation, unlink, rename, chmod and chown match the path from the
+- Creation, truncation, unlink, rename, link, chmod and chown match the path from the
   root of the process's mount namespace: a chroot does not shorten it, unlike
   exec and open.
 - A raw or packet socket sends without `connect()` or an addressed send, so a
@@ -260,8 +263,9 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
   policies that deny in the kernel), `lsm_denied` (operations they denied),
   `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
-  `lsm_unsure` (operations with a condition the kernel could not check, such as a
-  very long path: not denied for it, and the kill path decides on their event).
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a path
+  through more than 32 directories, or one of more than 255 bytes that a policy with
+  standard coverage names: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
@@ -275,6 +279,10 @@ not know, is `standard`. With `full` it matches the same action done another way
 well:
 
 - the calls in the second column of that table;
+- an open by the path of the file it reached. `/usr/lib/ssl/certs/x` is a link to
+  `/etc/ssl/certs/x` on Debian, so a policy on `/etc/ssl/` matches it, and the log entry
+  (alert, Simulate and Kill) names both: the path the program used, then
+  `[reached /etc/ssl/certs/x]`;
 - both names of a rename or a link, and the name of a symlink;
 - a path of 256 to 510 bytes to its end;
 - a path below `/proc/self/root`, read without that prefix;
@@ -284,8 +292,8 @@ well:
 A Kill policy kills for these, and for what `standard` matches as before. For what
 follows it only records an alert, and the log entry says so:
 
-- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
-  32-bit system call: ordinary programs make them;
+- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and the
+  first 32-bit system call of a program: ordinary programs make them;
 - `tkill`, which names a thread that can be the caller's own;
 - a path whose directory is not known: a relative path of a process that has exited,
   or a path below `/proc/self/cwd` or `/proc/self/fd`;
@@ -296,11 +304,24 @@ follows it only records an alert, and the log entry says so:
   only its file name is known, so `./payload` run from any directory can match a
   policy that names `/usr/bin/payload`;
 - the text of a symlink;
-- a path or address the kernel could not read from the process.
+- a path or address the kernel could not read from the process;
+- a file the kernel opened for a program that did not ask for it: for the reader of a
+  fanotify event, or for the core dump of a dying process;
+- a file whose path is not known: one opened by a handle after its directory left the
+  memory, or one more than 1,023 bytes or about 60 directories deep. Every policy that
+  names a file for an open records these.
+
+An open is certain however its path was written when the kernel named the file. It does
+not when the open failed or used `O_PATH`. The event keeps the first 255 bytes of that
+path, which starts at the root of the mount namespace, also in a chroot. The same file has
+another path behind a hard link, a bind mount or a second mount of its file system, and a
+policy that names the first path does not match it there. The kernel names files only while
+a policy with full coverage can match an open, which then costs about 1 microsecond more.
 
 A relative exec path stays as the process wrote it in the event, which also carries
-the directory. Correlation chains and what BPF-LSM denies are the same for both
-coverages.
+the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
+and operations on paths of more than 255 bytes for a policy with full coverage only (see
+[Kill with BPF-LSM](#kill-with-bpf-lsm)).
 
 ### Correlation chains that kill
 
@@ -595,9 +616,11 @@ for example `setuid(0) requested [setresuid]`:
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
 | `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
-| `connect` | a send with `MSG_FASTOPEN` | always |
+| `connect` | a send with `MSG_FASTOPEN`; a TCP connection of a 32-bit program, through io_uring or made for a mount (`mount.cifs`) | always |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
+| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; the event has only the path of the file, or none when that is not known |
+| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
@@ -611,11 +634,26 @@ first column. The events of the second column are recorded, go to the detection 
 and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial
 works on the operation itself, whichever call asks for it (see "Kill with BPF-LSM").
 
+The trace does not record:
+
+- the calls of a 32-bit program that the table does not name, `chmod`, `chown`, `setuid`
+  and `link` among them, and the file calls of an x32 program;
+- the calls of 32-bit programs in the last two rows on a kernel that has no function for
+  them to probe, such as Debian 11's 5.10;
+- an unlink, a rename or a link through io_uring.
+
+BPF-LSM denies the file operations among them all the same. A host whose programs need
+neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6 and later) and
+32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
+
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
 for a rename and for a program), else the agent asks `/proc` when it reads the event.
-Symbolic links in a path stay as they are. The event says how sure its values are:
+Symbolic links in a path stay as they are; an open can name the file behind them as well
+(see "Coverage of a policy"). An exec, unlink, rename, chmod or chown is matched by the
+path as the call names it; BPF-LSM checks the file itself. The process name is the one
+the thread has at that moment, which a program can set. The event says how sure its values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy
@@ -661,6 +699,11 @@ drops the oldest event of the most droppable class first: noise, then watched,
 then significant. Within significant, HIGH and alerted events go after the
 others, and kills and kill outcomes last. The trace status
 counts the drops by class (`queue_dropped_*`).
+
+The kernel runs no probe on a CPU where a thread, of any program, waits inside an update
+of a BPF map, and the events of that moment are lost. This takes a host that updates BPF
+maps all the time and a kernel with full preemption (`preempt=full`). The trace status
+counts the runs left out (`kernel_runs_skipped`), from Linux 6.7 on.
 
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.

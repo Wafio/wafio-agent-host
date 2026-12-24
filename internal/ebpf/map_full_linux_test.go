@@ -961,7 +961,7 @@ func TestKernelMapFullTCLoads(t *testing.T) {
 				sized = ComputeMapSizes(1, cpus) // the sizes the objects declare
 			}
 			est := (sized.EstimatedBytes() - uint64(sized.Entries[traceMapEvents]) -
-				uint64(sized.Entries[traceMapOpenPending])*1512) >> 20
+				uint64(sized.Entries[traceMapOpenPending])*1768) >> 20
 			total, inSized := mapMemlockMiB(t, m, sized)
 			t.Logf("loaded the firewall objects: the kernel charges %d MiB to their maps, %d MiB of it to the sized ones (estimated %d MiB)", total, inSized, est)
 			if m.egressBlocklistMap.Flags()&bpfFNoPrealloc == 0 {

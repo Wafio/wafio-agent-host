@@ -166,27 +166,32 @@ func TestUpdateKeepsTheCoverage(t *testing.T) {
 	}
 }
 
-// The accept probe is needed by an enabled policy with full coverage that matches INFO
-// events of that type, and by no other.
-func TestAcceptNeeded(t *testing.T) {
+// A probe on demand is needed by an enabled policy with full coverage that matches its
+// events, and by no other.
+func TestFullPolicyMatches(t *testing.T) {
 	accept := TraceEventTypes[TraceAccept].Name
 	for name, tc := range map[string]struct {
-		policy EnforcementPolicy
-		full   bool
-		want   bool
+		policy       EnforcementPolicy
+		full         bool
+		accept, open bool
 	}{
-		"by type":         {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat", strings.ToUpper(accept)}}, true, true},
-		"every type":      {EnforcementPolicy{Enabled: true}, true, true},
-		"another type":    {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat"}}, true, false},
-		"higher severity": {EnforcementPolicy{Enabled: true, MinSeverity: "low"}, true, false},
-		"disabled":        {EnforcementPolicy{}, true, false},
-		"as stored":       {EnforcementPolicy{Enabled: true}, false, false},
+		"by type":           {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat", strings.ToUpper(accept)}}, true, true, true},
+		"every type":        {EnforcementPolicy{Enabled: true}, true, true, true},
+		"another type":      {EnforcementPolicy{Enabled: true, EventTypes: []string{"openat"}}, true, false, true},
+		"severity low":      {EnforcementPolicy{Enabled: true, MinSeverity: "low"}, true, false, true},
+		"severity critical": {EnforcementPolicy{Enabled: true, MinSeverity: "critical"}, true, false, false},
+		"disabled":          {EnforcementPolicy{}, true, false, false},
+		"as stored":         {EnforcementPolicy{Enabled: true}, false, false, false},
 	} {
 		if tc.full {
 			tc.policy.EnforcementCoverage = "full"
 		}
-		if got := acceptNeeded(map[uint32]*EnforcementPolicy{1: &tc.policy}); got != tc.want {
-			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		policies := map[uint32]*EnforcementPolicy{1: &tc.policy}
+		if got := fullPolicyMatches(policies, TraceAccept, SevInfo); got != tc.accept {
+			t.Errorf("%s, accept: %t, want %t", name, got, tc.accept)
+		}
+		if got := fullPolicyMatches(policies, TraceOpen, SevHigh); got != tc.open {
+			t.Errorf("%s, open: %t, want %t", name, got, tc.open)
 		}
 	}
 }

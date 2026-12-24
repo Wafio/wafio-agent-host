@@ -39,7 +39,7 @@ const (
 var lsmPrograms = []string{
 	"wafio_lsm_exec", "wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate",
 	"wafio_lsm_connect", "wafio_lsm_send", "wafio_lsm_module_file", "wafio_lsm_module_data", "wafio_lsm_bpf",
-	"wafio_lsm_unlink", "wafio_lsm_rmdir", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown", "wafio_lsm_socket",
+	"wafio_lsm_unlink", "wafio_lsm_rmdir", "wafio_lsm_rename", "wafio_lsm_link", "wafio_lsm_symlink", "wafio_lsm_chmod", "wafio_lsm_chown", "wafio_lsm_socket",
 }
 
 // lsmMaps is the loaded LSM object.
@@ -87,6 +87,7 @@ var lsmProgramHook = map[string]int{
 	"wafio_lsm_truncate": lsmHookOpen, "wafio_lsm_connect": lsmHookConnect, "wafio_lsm_send": lsmHookSend,
 	"wafio_lsm_module_file": lsmHookModuleFile, "wafio_lsm_module_data": lsmHookModuleData, "wafio_lsm_bpf": lsmHookBPF,
 	"wafio_lsm_unlink": lsmHookUnlink, "wafio_lsm_rmdir": lsmHookUnlink, "wafio_lsm_rename": lsmHookRename,
+	"wafio_lsm_link": lsmHookRename, "wafio_lsm_symlink": lsmHookRename,
 	"wafio_lsm_chmod": lsmHookChmod, "wafio_lsm_chown": lsmHookChown, "wafio_lsm_socket": lsmHookSocket,
 }
 

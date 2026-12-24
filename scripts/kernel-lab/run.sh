@@ -23,18 +23,18 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents)$'}
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad)$'}
 scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AcceptedConnections|ControlPlaneFor(Agents|Containers))$'}
 image=wafio-kernel-lab:3
-mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4'
+mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4 overlay'
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
 
 # fetch <name>: the newest generic kernel image of a release, from its own
 # archive, with the modules the scenarios need (veth, TC before 6.6, address
 # translation, bridge, bond, macvlan), can_raw for a second raw_sendmsg beside the kernel's,
-# loop and ext4 for a file system with inode generations, and order.txt, which names
-# them dependencies first.
+# loop and ext4 for a file system with inode generations, overlay, and order.txt, which
+# names them dependencies first.
 fetch() {
   local name=$1 base
   case $name in

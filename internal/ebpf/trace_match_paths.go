@@ -10,16 +10,18 @@ import (
 )
 
 // What a policy with full coverage matches besides. A Kill policy kills on a call
-// that is certain and on another name of the same file: a rename destination, a
-// path through the process's own /proc root, a relative exec path below the directory
-// the kernel recorded. It records an alert for the calls in alertOnlyCalls and for
-// what is not certain: a path whose directory is not known or that steps back with
-// "..", the text of a symlink, a relative exec path without a recorded directory,
-// and a path or address the kernel could not read.
+// that is certain and on another name of the same file: the file an open reached, a
+// rename destination, a path through the process's own /proc root, a relative exec path
+// below the directory the kernel recorded. It records an alert for the calls in
+// alertOnlyCalls and for what is not certain: a path whose directory is not known or that
+// steps back with "..", the text of a symlink, a relative exec path without a recorded
+// directory, a path or address the kernel could not read, and a file it has no path of.
 
 // alertOnlyCalls are the calls that no Kill policy kills for: ordinary programs make
-// them (JVM, PHP, inetd), and tkill names a thread that can be the caller's own.
-var alertOnlyCalls = []uint32{traceCallDup2, traceCallMmap, traceCallTkill, traceCallABI32}
+// them (JVM, PHP, inetd), tkill names a thread that can be the caller's own, and a file
+// that the kernel opened by itself is no act of the program: a fanotify event brings one
+// to its reader, often a virus scanner.
+var alertOnlyCalls = []uint32{traceCallDup2, traceCallMmap, traceCallTkill, traceCallABI32, traceCallUnasked}
 
 // fullCoverage reports whether p chose full coverage; any other value is standard.
 func fullCoverage(p *EnforcementPolicy) bool {
@@ -28,17 +30,21 @@ func fullCoverage(p *EnforcementPolicy) bool {
 
 // fullReading is one event as the policies with full coverage read it.
 type fullReading struct {
-	evt     *TraceEvent
-	tried   bool     // evt is also what every policy sees, so p did not match it
-	certain bool     // a match on evt may kill
-	names   []string // other names of the same file, as certain
-	ran     string   // the joined path of a relative exec, "" when not known
+	evt      *TraceEvent
+	tried    bool     // evt is also what every policy sees, so p did not match it
+	certain  bool     // a match on evt may kill
+	names    []string // other names of the same file, as certain
+	ran      string   // the joined path of a relative exec, "" when not known
+	nameless bool     // the path of the file is not known
 }
 
-func readFully(evt, standard *TraceEvent, marks uint32) *fullReading {
-	call := marks >> traceEvtCallShift
-	exec, recorded := isExecEventType(evt.EventType), marks&traceEvtDir != 0
-	f := &fullReading{evt: evt, tried: evt == standard}
+func readFully(evt, standard *TraceEvent, marks recordMarks) *fullReading {
+	call := marks.flags >> traceEvtCallShift
+	exec, recorded := isExecEventType(evt.EventType), marks.flags&traceEvtDir != 0
+	f := &fullReading{evt: evt, tried: evt == standard, nameless: marks.flags&traceEvtNameless != 0}
+	if evt.EventType == TraceOpen && marks.file != "" {
+		f.names = append(f.names, marks.file)
+	}
 	if exec && recorded {
 		f.ran = filepath.Join(evt.Cwd, evt.Filename)
 	} else if exec {
@@ -52,7 +58,7 @@ func readFully(evt, standard *TraceEvent, marks uint32) *fullReading {
 	switch {
 	case call == traceCallSymlink:
 		names[0], names[1] = "", evt.Args
-	case evt.EventType == TraceRename && marks&traceEvtArgsCut == 0:
+	case evt.EventType == TraceRename && marks.flags&traceEvtArgsCut == 0:
 		names[1] = evt.Args
 	case exec && recorded:
 		names[1] = f.ran
@@ -80,7 +86,7 @@ func (pe *PolicyEngine) matchFull(p *EnforcementPolicy, f *fullReading) (matched
 	if asItIs && f.certain || slices.ContainsFunc(f.names, func(name string) bool { return pe.matchNamed(p, *f.evt, name) }) {
 		return true, true
 	}
-	return asItIs || pe.matchUncertain(p, *f.evt, f.ran), false
+	return asItIs || pe.matchOtherPath(p, *f.evt, f.ran) || pe.matchUnread(p, *f.evt, f.nameless), false
 }
 
 // matchNamed matches p against evt with name in the place of its path.
@@ -109,12 +115,6 @@ func climbs(evt *TraceEvent) bool {
 		written, _, _ = strings.Cut(written, " "+evt.Args)
 	}
 	return strings.Contains(written, "/../")
-}
-
-// matchUncertain reports whether p may match evt in one of the ways that are not
-// certain. ran is the joined path of a relative exec.
-func (pe *PolicyEngine) matchUncertain(p *EnforcementPolicy, evt TraceEvent, ran string) bool {
-	return pe.matchOtherPath(p, evt, ran) || pe.matchUnread(p, evt)
 }
 
 // ranPath is a relative exec path joined to the directory of the event, where
@@ -181,14 +181,14 @@ func (pe *PolicyEngine) matchOtherPath(p *EnforcementPolicy, evt TraceEvent, ran
 }
 
 // matchUnread reports whether p may match an event whose path or address the
-// kernel could not read: every other condition holds. A file or exec event that
-// has its path lacks something else and is matched as it is, and an unread open
-// is marked for its flags, not its path.
-func (pe *PolicyEngine) matchUnread(p *EnforcementPolicy, evt TraceEvent) bool {
-	if !evt.ArgsUnreadable || evt.EventType == TraceOpen {
+// kernel could not read, or an open of a nameless file: every other condition holds. A
+// file or exec event that has its path lacks something else and is matched as it is, and
+// an unread open is marked for its flags, not its path.
+func (pe *PolicyEngine) matchUnread(p *EnforcementPolicy, evt TraceEvent, nameless bool) bool {
+	if !nameless && (!evt.ArgsUnreadable || evt.EventType == TraceOpen) {
 		return false
 	}
-	if evt.Filename != "" && (isExecEventType(evt.EventType) || isFileEventType(evt.EventType)) {
+	if !nameless && evt.Filename != "" && (isExecEventType(evt.EventType) || isFileEventType(evt.EventType)) {
 		return false
 	}
 	q := *p

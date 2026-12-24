@@ -32,7 +32,7 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 		case m[1] == "kprobe.multi":
 			tp = "instead"
 		case m[1] == "fentry":
-			tp = "instead of kprobe/" + tp
+			tp = "fentry/" + tp
 		}
 		inSource[m[3]] = tp
 	}
@@ -65,7 +65,7 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 		}
 		seen[p.funcName] = true
 		if p.instead != "" {
-			if got := inSource[p.instead]; got != "instead" && got != "instead of "+want {
+			if got := inSource[p.instead]; got != "instead" && got != "fentry/"+p.name {
 				t.Errorf("probe %s: program %s is SEC %q", p.name, p.instead, inSource[p.instead])
 			}
 			seen[p.instead] = true

@@ -103,6 +103,11 @@ func TestKernelTraceCalls(t *testing.T) {
 		unix.Bind(local, &unix.SockaddrUnix{Name: "@" + dir}), unix.Listen(local, 1)); err != nil {
 		t.Fatal(err)
 	}
+	bound, err = unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	there := &unix.SockaddrInet4{Port: bound.(*unix.SockaddrInet4).Port, Addr: to.Addr}
 	// The second message of a sendmmsg names an address, the first does not.
 	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
 	iov := unix.Iovec{Base: &payload[0], Len: 1}
@@ -225,8 +230,31 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "sendmsg on a raw socket", do: func() { _ = unix.Sendmsg(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, nil, to, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendto", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto},
 		{name: "sendto is not a sendmsg too", do: func() { _ = unix.Sendto(udp, []byte{1}, 0, to) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto over IPv6 is not a sendmsg too", do: func() { _ = unix.Sendto(udp6, []byte{1}, 0, to6) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto to an IPv4 address on an IPv6 socket is not a sendmsg too", do: func() { _ = unix.Sendto(udp6, []byte{1}, 0, mapped) }, typ: TraceSendto, call: 17, none: true},
+		{name: "sendto on a raw socket is not a sendmsg too", do: func() { _ = unix.Sendto(raw, []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}, 0, to) }, typ: TraceSendto, call: 17, none: true},
 		{name: "connect", do: func() { _ = unix.Connect(tcp, to) }, typ: TraceConnect},
 		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
+		{name: "connect is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect over IPv6 is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), to6) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect of an IPv6 socket to an IPv4 address is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), mapped) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect through io_uring", do: func() {
+			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
+		{name: "connect in a worker of io_uring", do: func() {
+			_ = uringCall(uringConnect, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+		}, typ: TraceConnect, call: 24},
+		{name: "connect through io_uring at the end of a connect", do: func() {
+			// The poll of the listening socket is over, and its successor starts, when the
+			// connection of this thread arrives there.
+			_, wait, err := uringSubmit(uringRequest{op: uringPollAdd, flags: uringLink, fd: listener, poll: unix.POLLIN},
+				uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM, 0), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), there)
+			_ = wait()
+		}, typ: TraceConnect, call: 24},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {
 			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
@@ -390,6 +418,7 @@ func TestKernelTraceTerminalOwner(t *testing.T) {
 // for a 64-bit program, in either code segment, LOW for a 32-bit one.
 func TestKernelTraceForeignCalls(t *testing.T) {
 	coll, events := attachedTrace(t)
+	setTraceCtl(t, coll, traceOpenCtl{Late: 1})
 	table, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		t.Fatal(err)
@@ -405,29 +434,21 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 			t.Errorf("%s has no 32-bit function", call)
 		}
 	}
-	// xor ecx,ecx; xor edx,edx; xor esi,esi; mov ebx,first; mov eax,number; int 0x80
-	int80 := func(number, first uint32) []byte {
-		code := []byte{0x31, 0xc9, 0x31, 0xd2, 0x31, 0xf6, 0xbb}
-		code = append(binary.LittleEndian.AppendUint32(code, first), 0xb8)
-		return append(binary.LittleEndian.AppendUint32(code, number), 0xcd, 0x80)
-	}
-	around := func(code []byte) func(uint32) []byte { // push rbx; code; pop rbx; ret
-		return func(uint32) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
-	}
+	around := func(code []byte) func(uint32) []byte { return func(uint32) []byte { return aroundInt80(code) } }
 	const brk, none = 45, ^uint32(0)
 	for _, tc := range []struct {
 		name, dispatcher string
 		code             func(at uint32) []byte
 		number           uint32
 	}{
-		{"32-bit", "ia32_sys_call", around(int80(brk, 0)), brk},
+		{"32-bit", "ia32_sys_call", around(int80(brk)), brk},
 		{"32-bit finit_module", "ia32_sys_call", around(int80(350, none)), 350},
 		{"32-bit openat2", "ia32_sys_call", around(int80(437, none)), 437},
 		{"32-bit setuid16", "ia32_sys_call", around(int80(23, none)), 23},
 		{"32-bit from the 32-bit code segment", "ia32_sys_call", func(at uint32) []byte {
 			// mov [rip+end],rsp; push 0x23; push at+16; retfq
 			code := binary.LittleEndian.AppendUint32([]byte{0x48, 0x89, 0x25, 57, 0, 0, 0, 0x6a, 0x23, 0x68}, at+16)
-			code = append(append(code, 0x48, 0xcb), int80(brk, 0)...)
+			code = append(append(code, 0x48, 0xcb), int80(brk)...)
 			// jmp 0x33:next; next: mov rsp,[rip+end]; ret
 			next := uint32(len(code)) + 7
 			code = append(binary.LittleEndian.AppendUint32(append(code, 0xea), at+next), 0x33, 0)
@@ -441,14 +462,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 				t.Skipf("this kernel has no %s", tc.dispatcher)
 			}
 			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
-			code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pc := uintptr(unsafe.Pointer(&code[0]))
-			copy(code, tc.code(uint32(pc)))
-			fn := &pc
-			run := *(*func())(unsafe.Pointer(&fn))
+			run := machineCode(t, tc.code)
 			drainEvents(events)
 			run()
 			run()
@@ -468,11 +482,115 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 		})
 	}
 
+	t.Run("32-bit connect", func(t *testing.T) {
+		// An address where nothing listens, behind the code.
+		for family, addr := range map[int][]byte{
+			unix.AF_INET:  {unix.AF_INET, 0, 0, 9, 127, 0, 0, 1, 15: 0},
+			unix.AF_INET6: {unix.AF_INET6, 0, 0, 9, 23: 1, 27: 0},
+		} {
+			fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(fd) }()
+			const at = 256
+			run := machineCode(t, func(page uint32) []byte {
+				code := make([]byte, at)
+				copy(code, aroundInt80(int80(362, uint32(fd), page+at, uint32(len(addr)))))
+				return append(code, addr...)
+			})
+			var got []string
+			drainEvents(events)
+			run()
+			for _, e := range processEvents(events, os.Getpid()) {
+				if e.EventType == TraceConnect {
+					got = append(got, e.ToTraceEvent(0).Description)
+				}
+			}
+			if len(got) != 1 || !strings.HasSuffix(got[0], ":9 [seen when the kernel connected]") {
+				t.Errorf("family %d: %q", family, got)
+			}
+		}
+	})
+
+	t.Run("32-bit calls on files", func(t *testing.T) {
+		if !functions["ia32_sys_call"] {
+			t.Skip("this kernel has no ia32_sys_call")
+		}
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		below := filepath.Join(dir, "below")
+		if err := os.Mkdir(below, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirfd, err := unix.Open(below, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = unix.Close(dirfd) }()
+		const at = ^uint32(99) // AT_FDCWD
+		fd := uint32(dirfd)
+		type memory struct {
+			text func(string) uint32    // the address of a string
+			list func(...uint32) uint32 // of an array of 32-bit pointers
+		}
+		argv := func(m memory) uint32 { return m.list(m.text("x"), m.text("one"), m.text("two")) }
+		for _, tc := range []struct {
+			tracedCall
+			number uint32
+			args   func(m memory) []uint32
+		}{
+			{tracedCall{name: "execve", typ: TraceExecve, sev: SevLow, path: "/no-such-file", args: "one two"}, 11,
+				func(m memory) []uint32 { return []uint32{m.text("/no-such-file"), argv(m)} }},
+			{tracedCall{name: "execveat", typ: TraceExecveat, sev: SevLow, path: "/no-such-file", args: "one two"}, 358,
+				func(m memory) []uint32 { return []uint32{at, m.text("/no-such-file"), argv(m), 0, 0} }},
+			{tracedCall{name: "unlink", typ: TraceUnlink, sev: SevLow, path: dir + "/no-such-file"}, 10,
+				func(m memory) []uint32 { return []uint32{m.text("no-such-file")} }},
+			{tracedCall{name: "unlinkat", typ: TraceUnlink, sev: SevLow, path: below + "/no-such-file"}, 301,
+				func(m memory) []uint32 { return []uint32{fd, m.text("no-such-file"), 0} }},
+			{tracedCall{name: "rename", typ: TraceRename, sev: SevLow, path: dir + "/old", args: "/new"}, 38,
+				func(m memory) []uint32 { return []uint32{m.text("old"), m.text("/new")} }},
+			{tracedCall{name: "renameat", typ: TraceRename, sev: SevLow, path: "/old", args: below + "/new"}, 302,
+				func(m memory) []uint32 { return []uint32{at, m.text("/old"), fd, m.text("new")} }},
+			{tracedCall{name: "renameat2", typ: TraceRename, sev: SevLow, path: "/old", args: "/new"}, 353,
+				func(m memory) []uint32 { return []uint32{at, m.text("/old"), at, m.text("/new"), 0} }},
+			{tracedCall{name: "path not in memory", typ: TraceUnlink, sev: SevLow}, 10,
+				func(memory) []uint32 { return []uint32{4096} }},
+			{tracedCall{name: "brk is no such call", typ: TraceUnlink, none: true}, brk,
+				func(memory) []uint32 { return []uint32{0} }},
+		} {
+			tc.call = 25
+			tc.do = machineCode(t, func(page uint32) []byte {
+				code := make([]byte, 256)
+				m := memory{func(s string) uint32 {
+					code = append(append(code, s...), 0)
+					return page + uint32(len(code)-len(s)-1)
+				}, func(addrs ...uint32) uint32 {
+					first := page + uint32(len(code))
+					for _, a := range append(addrs, 0) {
+						code = binary.LittleEndian.AppendUint32(code, a)
+					}
+					return first
+				}}
+				call := int80(tc.number, tc.args(m)...)
+				// bts rbx,40; bts rcx,40: the kernel takes the lower half of a register.
+				copy(code, aroundInt80(slices.Insert(call, len(call)-2, 0x48, 0x0f, 0xba, 0xeb, 40, 0x48, 0x0f, 0xba, 0xe9, 40)))
+				return code
+			})
+			if msg := matchCall(events, tc.tracedCall); msg != "" {
+				t.Errorf("%s: %s", tc.name, msg)
+			}
+		}
+	})
+
 	t.Run("32-bit program", func(t *testing.T) {
 		if !functions["ia32_sys_call"] {
 			t.Skip("this kernel has no ia32_sys_call")
 		}
-		code := append(int80(brk, 0), int80(1, 0)...) // brk, exit
+		code := append(int80(brk), int80(1)...) // brk, exit
 		const at, headers = 0x08048000, 52 + 32
 		size := uint32(headers + len(code))
 		var file bytes.Buffer
@@ -507,6 +625,33 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 			t.Fatalf("a 32-bit program left %d events: %+v", len(got), got)
 		}
 	})
+}
+
+// int80 is the code of a 32-bit system call, the arguments that are not given 0.
+func int80(number uint32, args ...uint32) []byte {
+	args = append(args, make([]uint32, 5-len(args))...)
+	var code []byte
+	for i, mov := range []byte{0xbb, 0xb9, 0xba, 0xbe, 0xbf} { // mov ebx, ecx, edx, esi and edi
+		code = binary.LittleEndian.AppendUint32(append(code, mov), args[i])
+	}
+	return append(binary.LittleEndian.AppendUint32(append(code, 0xb8), number), 0xcd, 0x80) // mov eax; int 0x80
+}
+
+// aroundInt80 is a function around such code: push rbx; code; pop rbx; ret.
+func aroundInt80(code []byte) []byte { return slices.Concat([]byte{0x53}, code, []byte{0x5b, 0xc3}) }
+
+// machineCode is a function of the code that write gives for its address, on a page below
+// 4 GiB.
+func machineCode(t *testing.T, write func(at uint32) []byte) func() {
+	t.Helper()
+	code, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_32BIT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := uintptr(unsafe.Pointer(&code[0]))
+	copy(code, write(uint32(pc)))
+	fn := &pc
+	return *(*func())(unsafe.Pointer(&fn))
 }
 
 // Root of a user namespace below the host's is an ordinary user of the host: what it
@@ -671,6 +816,105 @@ func TestKernelAttachFunction(t *testing.T) {
 	}
 	if err := l.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+// A call that a seccomp filter answers with the error of an unknown one did not run. What
+// io_uring does in the thread at that moment leaves an event of its own, which does not
+// name the descriptor of that call.
+func TestKernelAnsweredCalls(t *testing.T) {
+	coll, events := attachedTrace(t)
+	// Each answered connect leaves a result: more than the ring holds.
+	if err := coll.Maps["trace_config_map"].Put(uint32(0), [8]uint32{1, ^uint32(1 << (TraceConnExit - 1))}); err != nil {
+		t.Fatal(err)
+	}
+	socket := func(family, kind int) int {
+		fd, err := unix.Socket(family, kind|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fd
+	}
+	listen := func(fd int, at unix.Sockaddr) {
+		if err := errors.Join(unix.Bind(fd, at), unix.Listen(fd, 128)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, local, udp := socket(unix.AF_INET, unix.SOCK_STREAM), socket(unix.AF_UNIX, unix.SOCK_STREAM), socket(unix.AF_INET, unix.SOCK_DGRAM)
+	listen(listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	listen(local, &unix.SockaddrUnix{Name: "@" + t.TempDir()})
+	bound, err := unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := bound.(*unix.SockaddrInet4)
+	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
+	iov := unix.Iovec{Base: &payload[0], Len: 1}
+	message := unix.Msghdr{Iov: &iov, Iovlen: 1, Name: (*byte)(unsafe.Pointer(&sa)), Namelen: unix.SizeofSockaddrInet4}
+	connect := func() uringRequest {
+		return uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4}
+	}
+	accept := func() uringRequest {
+		_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) // a connection to accept
+		return uringRequest{op: uringAccept, fd: listener}
+	}
+	send := func() uringRequest {
+		return uringRequest{op: uringSendmsg, fd: udp, addr: unsafe.Pointer(&message), size: 1}
+	}
+	const rounds = 10
+	for _, tc := range []struct {
+		name      string
+		call      uint32
+		before    func() // in the same thread, before the filter
+		request   func() uringRequest
+		typ, mark uint32
+	}{
+		{"connect", unix.SYS_CONNECT, func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to); _ = unix.Connect(local, to) }, connect, TraceConnect, 24},
+		{"accept", unix.SYS_ACCEPT, func() {}, accept, TraceAccept, 18},
+		{"accept4", unix.SYS_ACCEPT4, func() { _, _, _ = unix.Accept4(listener, 0); _, _, _ = unix.Accept4(local, 0) }, accept, TraceAccept, 18},
+		{"sendto", unix.SYS_SENDTO, func() {
+			_ = unix.Sendto(udp, payload[:], 0, to)
+			_ = unix.Sendto(-1, payload[:], 0, &unix.SockaddrInet4{Port: to.Port, Addr: [4]byte{127, 0, 0, 2}})
+		}, send, TraceSendto, 17},
+		{"sendmsg", unix.SYS_SENDMSG, func() {}, send, TraceSendto, 17},
+		{"sendmmsg", unix.SYS_SENDMMSG, func() {}, send, TraceSendto, 17},
+	} {
+		time.Sleep(time.Second) // a process has 32 sends recorded in one
+		drainEvents(events)
+		done := make(chan error)
+		go func() {
+			runtime.LockOSThread() // for good: the thread ends with its filter
+			tc.before()
+			err := answerCall(tc.call, unix.SECCOMP_RET_ERRNO|uint32(unix.ENOSYS))
+			for i := 0; i < rounds && err == nil; i++ {
+				timeout := unix.Timespec{Nsec: 1e6}
+				var wait func() error
+				_, wait, err = uringSubmit(uringRequest{op: uringTimeout, flags: uringHardLink, fd: -1, addr: unsafe.Pointer(&timeout), size: 1}, tc.request())
+				if err != nil {
+					break
+				}
+				for end := time.Now().Add(3 * time.Millisecond); time.Now().Before(end); {
+					_, _, _ = unix.RawSyscall6(uintptr(tc.call), uintptr(local), 0, 0, 0, 0, 0)
+				}
+				_ = wait()
+			}
+			done <- err
+		}()
+		if err := <-done; err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		seen, named := 0, 0
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == tc.typ && e.call() == tc.mark {
+				seen++
+				if e.Detail != ^uint32(0) {
+					named++
+				}
+			}
+		}
+		if seen != rounds || named != 0 {
+			t.Errorf("%s: %d events of %d requests, %d with a descriptor", tc.name, seen, rounds, named)
+		}
 	}
 }
 

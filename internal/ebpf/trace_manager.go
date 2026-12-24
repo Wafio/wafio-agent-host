@@ -108,6 +108,8 @@ type TraceManager struct {
 	// failures).
 	probesAbsent int
 	acceptProbe  demandProbe
+	// openFileProbe is trace_opened_file, attached the same way.
+	openFileProbe demandProbe
 
 	reader *ringbuf.Reader
 
@@ -425,7 +427,11 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 
 		if probe.onDemand {
 			tm.probesAbsent++
-			tm.acceptProbe.ready(probe, coll.Programs)
+			if probe.name == "security_file_open" {
+				tm.openFileProbe.ready(probe, coll.Programs, coll.Maps[traceMapOpenCtl])
+			} else {
+				tm.acceptProbe.ready(probe, coll.Programs, nil)
+			}
 			continue
 		}
 
@@ -587,6 +593,7 @@ func (tm *TraceManager) closeLinks() {
 	tm.links = nil
 	tm.linkNames = nil
 	tm.acceptProbe.stop()
+	tm.openFileProbe.stop()
 }
 
 func (tm *TraceManager) IsRunning() bool {
@@ -960,7 +967,15 @@ func (tm *TraceManager) Status() TraceStatus {
 	for name, reason := range tm.probeFailures {
 		s.MissingProbes[name] = reason
 	}
+	if tm.coll != nil {
+		for _, prog := range tm.coll.Programs {
+			if stats, err := prog.Stats(); err == nil {
+				s.KernelRunsSkipped += stats.RecursionMisses
+			}
+		}
+	}
 	tm.acceptProbe.report(&s)
+	tm.openFileProbe.report(&s)
 	if tm.statsMap != nil {
 		var vals []uint64
 		if err := tm.statsMap.Lookup(uint32(0), &vals); err == nil {

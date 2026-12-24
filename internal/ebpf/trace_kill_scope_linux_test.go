@@ -22,6 +22,18 @@ func ringRecord(eventType, severity, procFlags, aux uint32, filename string) []b
 	return b
 }
 
+// openRecord is the record of an open that reached file: by path, below the directory /dir
+// when there is one.
+func openRecord(path, dir, file string) []byte {
+	marks := traceEvtFile
+	if dir != "" {
+		marks |= traceEvtDir
+	}
+	b := ringRecord(TraceOpen, SevInfo, marks, 0, path)
+	copy(b[traceArgsOff:], dir)
+	return append(append(b, file...), 0)
+}
+
 // A stored policy of any action keeps to what it matched when it was written: a call
 // its event type did not stand for leaves no trace in it, and a path that reads
 // differently now matches as it read then. One with full coverage matches them all.
@@ -52,6 +64,8 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 		{"path read at exit", "unlink", "/etc/", ringRecord(TraceUnlink, SevLow, late, 0, "/etc/x"), false},
 		{"any path read at exit", "unlink", "", ringRecord(TraceUnlink, SevLow, late, 0, "/etc/x"), true},
 		{"open whose path was read at exit", "openat", "/etc/", ringRecord(TraceOpen, SevLow, late, 0, "/etc/x"), true},
+		{"file behind a link", "openat", "/etc/", openRecord("/tmp/link", "", "/etc/x"), false},
+		{"link in a watched directory", "openat", "/etc/", openRecord("/etc/link", "", "/srv/x"), true},
 	} {
 		for i, action := range []string{"alert", "simulate", "kill", "alert", "simulate", "kill"} {
 			full := i >= 3
@@ -114,14 +128,27 @@ func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
 	exec := func(dir, name string) []byte {
 		return with(with(ringRecord(TraceExecve, SevInfo, traceEvtDir, 0, name), 0, "-v"), traceDirRename*traceDirName, dir)
 	}
+	seen := ringRecord(TraceOpen, SevInfo, 23<<traceEvtCallShift, 0, "/etc/ssl/certs/x")
 	for _, tc := range []struct {
 		name, event, file string
 		record            []byte
 		want              uint32
 	}{
+		{"file behind a link", "openat", "/etc/ssl/", openRecord("/usr/lib/ssl/certs/x", "", "/etc/ssl/certs/x"), ActionKill},
+		{"file behind a relative link", "openat", "/etc/ssl/", openRecord("link", "work", "/etc/ssl/certs/x"), ActionKill},
+		{"file behind a path with ..", "openat", "/etc/ssl/", openRecord("/tmp/d/../x", "", "/etc/ssl/certs/x"), ActionKill},
+		{"file behind a path that was not read", "openat", "/etc/ssl/", openRecord("", "", "/etc/ssl/certs/x"), ActionKill},
+		{"another file behind a link", "openat", "/etc/ssl/", openRecord("/tmp/link", "", "/srv/x"), ActionMonitor},
+		{"open seen by its file alone", "openat", "/etc/ssl/", seen, ActionKill},
+		{"file without a path", "openat", "/etc/ssl/", ringRecord(TraceOpen, SevInfo, 23<<traceEvtCallShift|traceEvtNameless, 0, ""), ActionAlert},
+		{"file without a path behind a descriptor", "openat", "/etc/ssl/", ringRecord(TraceOpen, SevInfo, traceEvtFile|traceEvtNameless, 0, "/proc/self/fd/9"), ActionAlert},
+		{"file without a path for any open", "openat", "", ringRecord(TraceOpen, SevInfo, 23<<traceEvtCallShift|traceEvtNameless, 0, ""), ActionKill},
+		{"open that no call asked for", "openat", "/etc/ssl/", ringRecord(TraceOpen, SevInfo, traceCallUnasked<<traceEvtCallShift, 0, "/etc/ssl/certs/x"), ActionAlert},
 		{"setresuid", "setuid", "", call(TraceSetuid, 2), ActionKill},
 		{"pkey_mprotect", "mprotect", "", call(TraceMprotect, 7), ActionKill},
 		{"tgkill", "kill", "", call(TraceKill, 13), ActionKill},
+		{"connection without connect()", "connect", "", call(TraceConnect, 24), ActionKill},
+		{"32-bit unlink", "unlink", "/etc/", ringRecord(TraceUnlink, SevLow, 25<<traceEvtCallShift, 0, "/etc/x"), ActionKill},
 		{"mmap", "mprotect", "", call(TraceMprotect, traceCallMmap), ActionAlert},
 		{"dup2", "dup3", "", call(TraceDup, traceCallDup2), ActionAlert},
 		{"tkill", "kill", "", call(TraceKill, traceCallTkill), ActionAlert},
@@ -157,6 +184,40 @@ func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
 			}
 			if evt.EventName == "execve" && (evt.Args != "-v" || evt.Cwd != "/evil") {
 				t.Errorf("%s: args %q cwd %q", tc.name, evt.Args, evt.Cwd)
+			}
+		}
+	}
+}
+
+// The log entry of a policy names the path the program used and the file behind it, the
+// one of a Simulate policy too, and a file under its own path once.
+func TestLogNamesTheFileOfAnOpen(t *testing.T) {
+	name63 := strings.Repeat("d", 63)
+	deep := "/etc/ssl/" + strings.Repeat(name63+"/", 4) + "x"
+	for _, tc := range []struct{ path, dir, name, file, reached string }{
+		{"/usr/lib/ssl/certs/x", "", "/usr/lib/ssl/certs/x", "/etc/ssl/certs/x", " [reached /etc/ssl/certs/x]"},
+		{"link", "work", "/work/link", "/etc/ssl/certs/x", " [reached /etc/ssl/certs/x]"},
+		{"/etc/ssl/certs/x", "", "/etc/ssl/certs/x", "", ""},
+		{"/etc//ssl/certs/x", "", "/etc/ssl/certs/x", "/etc/ssl/certs/x", ""},
+		{"x", strings.Repeat(name63+"\x00", 4) + "ssl" + strings.Repeat("\x00", 61) + "etc", deep, deep[:255], ""}, // the kernel keeps 255 bytes
+	} {
+		for _, action := range []string{"simulate", "alert", "kill"} {
+			tm := &TraceManager{policyEngine: NewPolicyEngine()}
+			addPolicy(t, tm.policyEngine, EnforcementPolicy{Name: "p", Enabled: true, Action: action, KillAcknowledged: true,
+				EventTypes: []string{"openat"}, MatchFilename: "/etc/ssl/", EnforcementCoverage: "full"})
+			record := openRecord(tc.path, tc.dir, tc.file)
+			evt, err := decodeTraceRecord(record, 0, "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got recordedEffects
+			tm.applyStored(record, &evt, got.effects())
+			log := tm.policyEngine.GetEnforcementLog(1)
+			if len(log) != 1 || log[0].Action != action {
+				t.Fatalf("%s, %s: log %+v", tc.path, action, log)
+			}
+			if e := log[0].Event; e.Filename != tc.name || e.Description != "Opened "+tc.path+" (read)"+tc.reached {
+				t.Errorf("%s, %s: file %q, description %q", tc.path, action, e.Filename, e.Description)
 			}
 		}
 	}
