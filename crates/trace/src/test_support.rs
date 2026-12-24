@@ -59,6 +59,7 @@ pub(crate) fn parts() -> (Parts, Background) {
                 attached: vec!["sys_enter_openat".into()],
                 ..TraceAttachReport::default()
             },
+            demand: None,
             sizes: MapSizes {
                 scale: 1.0,
                 source: ScaleSource::Auto,

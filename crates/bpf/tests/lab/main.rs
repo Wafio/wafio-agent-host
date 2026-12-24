@@ -537,7 +537,7 @@ fn trace_and_lsm_report_an_exec_and_leave_nothing(lab: &Lab) {
 
     read_an_exec(ring);
     demand_probes_follow_the_wish(lab, &trace, &mut maps);
-    println!("LAB-INFO skipped runs: {}", trace.skipped_runs());
+    println!("LAB-INFO skipped runs: {}", TraceProgram::skipped_runs());
 
     drop(lsm);
     drop(links);

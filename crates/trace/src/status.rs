@@ -49,7 +49,15 @@ pub struct TraceStatus {
     pub lsm_denied_killed: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lsm_policy_ids: Vec<u32>,
+    /// The enabled Kill policies the kernel tables can hold, also while blocking is off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lsm_candidate_ids: Vec<u32>,
+    /// The host set blocking off, so the control plane cannot turn it on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lsm_host_off: bool,
     pub lsm_denied_armed: u64,
+    /// Operations a Kill policy may have named, not denied because a condition could not be checked.
+    pub lsm_unsure: u64,
     pub correlation_rules: usize,
     pub correlation_kills: u64,
     pub correlation_arms: u64,
@@ -65,6 +73,8 @@ pub struct TraceStatus {
     pub priority_events_lost: u64,
     /// Held back on purpose, unlike `kernel_events_dropped`.
     pub kernel_events_shed: u64,
+    /// Runs of the trace programs that the kernel left out; their events are lost.
+    pub kernel_runs_skipped: u64,
     /// For the control plane; the local API leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward_filter: Option<FilterState>,

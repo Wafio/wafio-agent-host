@@ -31,6 +31,12 @@ pub struct EnforceStatus {
     pub lsm: LsmState,
     /// The kill policies that deny on this host.
     pub lsm_policies: Vec<u32>,
+    /// The enabled Kill policies the kernel tables can hold, also while blocking is off.
+    pub lsm_candidates: Vec<u32>,
+    /// The host set blocking off.
+    pub lsm_host_off: bool,
+    /// Not denied because a condition could not be checked.
+    pub lsm_unsure: u64,
     pub lsm_denied: u64,
     /// Denied because a kill was already on its way to the process.
     pub lsm_denied_killed: u64,

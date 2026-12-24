@@ -351,6 +351,10 @@ impl Enforcer {
             kernel_enforces: self.inner.kernel_enforces,
             lsm: self.inner.settings.lsm,
             lsm_policies,
+            // Both come with the setting of the control plane.
+            lsm_candidates: Vec::new(),
+            lsm_host_off: false,
+            lsm_unsure: denials.unsure,
             lsm_denied: denials.policy,
             lsm_denied_killed: denials.killed,
             lsm_denied_armed: denials.armed,

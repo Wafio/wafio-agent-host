@@ -230,7 +230,7 @@ impl TraceProgram {
     }
 
     /// Runs of the trace programs that the kernel left out since they were loaded. The events of those runs are lost.
-    pub fn skipped_runs(&self) -> u64 {
+    pub fn skipped_runs() -> u64 {
         fdinfo::skipped_runs()
     }
 

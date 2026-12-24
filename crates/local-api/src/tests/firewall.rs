@@ -270,6 +270,7 @@ fn trace_runtime() -> (TraceRuntime, wafio_host_protect::Background) {
         agent_pid,
         load: Default::default(),
         attach: TraceAttachReport::default(),
+        demand: None,
         sizes: map_sizes(),
     };
     let containers = Containers::start(SocketList::default()).0;

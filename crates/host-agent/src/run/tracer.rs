@@ -101,6 +101,7 @@ pub(super) fn start(plan: TracingPlan) -> anyhow::Result<Started<Tracing>> {
         agent_pid,
         load,
         attach,
+        demand: Some(program.demand_probes()),
         sizes: plan.sizes,
     };
     let (runtime, readers) = TraceRuntime::start(

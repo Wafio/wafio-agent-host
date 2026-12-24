@@ -54,6 +54,7 @@ pub(crate) fn tracing() -> (Tracing, Background) {
         agent_pid,
         load: Default::default(),
         attach: TraceAttachReport::default(),
+        demand: None,
         sizes: sizes(),
     };
     let containers = Containers::start(SocketList::default()).0;

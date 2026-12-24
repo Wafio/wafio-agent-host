@@ -4,7 +4,7 @@ mod arms;
 mod compile;
 mod sync;
 
-use wafio_host_bpf::abi::{LSM_STAT_ARMED, LSM_STAT_PENDING, LSM_STAT_POLICY};
+use wafio_host_bpf::abi::{LSM_STAT_ARMED, LSM_STAT_PENDING, LSM_STAT_POLICY, LSM_STAT_UNSURE};
 use wafio_host_bpf::{LsmMaps, MapError};
 use wafio_host_model::trace::EnforcementPolicy;
 
@@ -14,12 +14,14 @@ pub(crate) use arms::{Holder, Wish};
 pub(crate) use compile::{NETWORK_HOOKS, hook_of};
 use compile::{Room, Tables, compile};
 
-/// Operations the object denied: by a policy, for a kill on its way, by the arm of a chain.
+/// Operations the object denied: by a policy, for a kill on its way, by the arm of a chain. `unsure` were not denied,
+/// because a condition could not be checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Denials {
     pub policy: u64,
     pub killed: u64,
     pub armed: u64,
+    pub unsure: u64,
 }
 
 /// The maps of the LSM object and what the agent wrote to them.
@@ -120,6 +122,7 @@ impl Lsm {
             policy: sum(LSM_STAT_POLICY),
             killed: sum(LSM_STAT_PENDING),
             armed: sum(LSM_STAT_ARMED),
+            unsure: sum(LSM_STAT_UNSURE),
         }
     }
 }

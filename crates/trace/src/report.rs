@@ -6,7 +6,9 @@ use std::{
     time::SystemTime,
 };
 
-use wafio_host_bpf::{RuntimeMaps, abi};
+use wafio_host_bpf::{
+    DemandReport, RuntimeMaps, TraceAttachReport, TraceDemand, TraceProgram, abi,
+};
 use wafio_host_model::{
     Timestamp,
     trace::{Category, TraceEvent, event_kind},
@@ -51,8 +53,25 @@ fn open_counts(maps: &RuntimeMaps) -> (u64, u64) {
     )
 }
 
+/// The names of the probes that run, and of those that should with the reason they do not: those of the start and
+/// those on demand.
+fn probes(
+    attach: &TraceAttachReport,
+    demand: DemandReport,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    let (mut names, mut missing) = (attach.attached.clone(), attach.missing.clone());
+    names.extend(demand.attached);
+    missing.extend(demand.missing);
+    (names, missing)
+}
+
 pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
     let attach = &pipeline.settings.attach;
+    let demand = pipeline.settings.demand.as_ref();
+    let demand = demand.map(TraceDemand::report).unwrap_or_default();
+    // A probe that nothing asks for is not expected.
+    let expected_probes = attach.expected + demand.attached.len() + demand.missing.len();
+    let (probe_names, missing_probes) = probes(attach, demand);
     let enforce = pipeline.enforcer.status();
     let forward = pipeline.forward.state();
     let now = Timestamp::from(SystemTime::now());
@@ -75,8 +94,8 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         enforcement_dropped: enforce.log_dropped,
         termination_mode: enforce.termination_mode,
         userspace_kill_supported: enforce.can_kill,
-        expected_probes: attach.expected,
-        missing_probes: attach.missing.clone(),
+        expected_probes,
+        missing_probes,
         kernel_events_dropped: ring.dropped,
         queue_dropped: queue_lost.total(),
         queue_depth: queued,
@@ -92,8 +111,8 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         recent_lost_significant: recent.significant,
         last_loss_at: last_loss.map_or_else(String::new, to_seconds),
         running,
-        probes: attach.attached.len(),
-        probe_names: attach.attached.clone(),
+        probes: probe_names.len(),
+        probe_names,
         events_total: pipeline.decoded.load(Ordering::Relaxed),
         events_dropped: pipeline.undecodable.load(Ordering::Relaxed),
         uptime_ms: if running { uptime_ms(pipeline) } else { 0 },
@@ -105,7 +124,10 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         lsm_denied: enforce.lsm_denied,
         lsm_denied_killed: enforce.lsm_denied_killed,
         lsm_policy_ids: enforce.lsm_policies,
+        lsm_candidate_ids: enforce.lsm_candidates,
+        lsm_host_off: enforce.lsm_host_off,
         lsm_denied_armed: enforce.lsm_denied_armed,
+        lsm_unsure: enforce.lsm_unsure,
         correlation_rules: pipeline.chains.len(),
         correlation_kills: enforce.chain_kills,
         correlation_arms: enforce.chain_arms,
@@ -120,6 +142,7 @@ pub(crate) fn status(pipeline: &Pipeline) -> TraceStatus {
         priority_events_full: ring.priority_full,
         priority_events_lost: ring.priority_lost,
         kernel_events_shed: shed.fold(0, u64::saturating_add),
+        kernel_runs_skipped: TraceProgram::skipped_runs(),
         forward_filter: Some(forward.state),
         forward_filter_digest: forward.digest,
         forward_filtered_suppressed: forward.suppressed,
@@ -184,4 +207,28 @@ fn tally(events: &[Arc<TraceEvent>]) -> Tally {
         }
     }
     (by_severity, by_category)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_on_demand_join_the_status() {
+        let attach = TraceAttachReport {
+            attached: vec!["sys_enter_openat".into()],
+            missing: BTreeMap::from([("sys_enter_open".into(), "refused".into())]),
+            ..TraceAttachReport::default()
+        };
+        let demand = DemandReport {
+            attached: vec!["security_file_open".into()],
+            missing: BTreeMap::from([("security_socket_accept".into(), "still".into())]),
+        };
+        let (names, missing) = probes(&attach, demand);
+        assert_eq!(names, ["sys_enter_openat", "security_file_open"]);
+        assert_eq!(
+            missing.into_keys().collect::<Vec<_>>(),
+            ["security_socket_accept", "sys_enter_open"]
+        );
+    }
 }
