@@ -11,9 +11,12 @@ import (
 
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
-	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
-	// the operation where the kernel runs BPF-LSM. Off: Kill only kills.
+	// LSMDeny: the host's own setting for Kill blocking, in force while the control plane
+	// sent no choice. Blocking loads wafio_lsm.o (next to ObjectPath), so Kill policies
+	// deny the operation where the kernel runs BPF-LSM. Off: Kill only kills.
 	LSMDeny bool
+	// LSMHostOff: the host set blocking off, so the control plane cannot turn it on.
+	LSMHostOff bool
 
 	// Protected processes are never killed by enforcement. Names are added to
 	// DefaultProtectedProcessNames and match the executable basename in a
@@ -28,6 +31,16 @@ type TraceManagerConfig struct {
 	// ComputeMapSizes). The zero value leaves them at the sizes the object
 	// declares.
 	MapSizes MapSizes
+}
+
+// KillBlockingWanted reports whether Kill policies are to deny on this host: by the
+// choice of the control plane, or by the host's own setting while nobody chose (nil). A
+// host set to off takes no "on".
+func (c TraceManagerConfig) KillBlockingWanted(choice *bool) bool {
+	if choice == nil {
+		return c.LSMDeny
+	}
+	return *choice && !c.LSMHostOff
 }
 
 // ProtectedConfig returns the protected-process part of the configuration.
@@ -113,6 +126,7 @@ type RawTraceEvent struct {
 	PolicyID        uint32   // which policy matched (0 = none)
 	ProcFlags       uint32   // TRACE_PROC_* identity flags | TRACE_EVT_* event bits (0 for older objects)
 	Aux             uint32   // event-specific (rename: new dirfd with traceEvtDirfds); 0 for older objects
+	File            string   // openedFile
 }
 
 // ParseRawTraceEvent decodes a raw wafio_event from the ringbuf.
@@ -150,6 +164,7 @@ func ParseRawTraceEvent(data []byte) (*RawTraceEvent, error) {
 	if len(data) >= TraceEventSizeWithIdentity {
 		e.ProcFlags = binary.LittleEndian.Uint32(data[1432:1436])
 		e.Aux = binary.LittleEndian.Uint32(data[1436:1440])
+		e.File = openedFile(data)
 	}
 	return e, nil
 }
@@ -328,6 +343,10 @@ func (r *RawTraceEvent) ToTraceEvent(bootOffset time.Duration) TraceEvent {
 	// severity before the event reaches policy matching, rule evaluation and
 	// persistence.
 	normalizeEventPaths(r, &te)
+	cut := len(r.File) == len(r.Filename)-1 // the kernel keeps the start of a longer one
+	if r.File != "" && r.File != te.Filename && !(cut && strings.HasPrefix(te.Filename, r.File)) {
+		te.Description += " [reached " + r.File + "]"
+	}
 
 	return te
 }
@@ -674,6 +693,12 @@ type TraceStatus struct {
 	LSMDeniedKilled uint64 `json:"lsm_denied_killed"`
 	// LSMPolicyIDs: the Kill policies that deny on this host (the rest kill only).
 	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
+	// LSMCandidateIDs: the enabled Kill policies the kernel tables can hold, also while
+	// blocking is off. A kernel can still lack a program for some of their operations.
+	LSMCandidateIDs []uint32 `json:"lsm_candidate_ids,omitempty"`
+	// LSMHostOff: the host set blocking off (WAFIO_LSM_DENY=0), so it cannot be turned
+	// on from the control plane.
+	LSMHostOff bool `json:"lsm_host_off,omitempty"`
 	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
 	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
 	// LSMUnsure: operations a Kill policy may have named, not denied because a
@@ -710,6 +735,12 @@ type TraceStatus struct {
 	// 7/8 full (any type); deliberate, unlike kernel_events_dropped. 0 with
 	// an object without trace_shed_stats.
 	KernelEventsShed uint64 `json:"kernel_events_shed"`
+	// KernelRunsSkipped: runs of the trace programs that the kernel left out
+	// since they were loaded, because a thread on that CPU waited inside an
+	// update of a BPF map, of any program, or inside trace_raw_sendmsg. The
+	// event of such a run is lost. Linux counts them from 6.7 on, those of
+	// trace_raw_sendmsg from 5.12 on.
+	KernelRunsSkipped uint64 `json:"kernel_runs_skipped"`
 	// Forwarding filter, set by the host agent's telemetry
 	// stream. ForwardFilter: "off" (no filter on the current stream: every
 	// event is sent), "active", "revision_mismatch" (built for other ingest

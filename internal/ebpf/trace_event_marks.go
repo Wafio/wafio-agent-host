@@ -18,15 +18,27 @@ import (
 //     its arguments before that slot. With an empty Filename (fchmod, fchown) it is
 //     the path of the file itself.
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
+//   - traceEvtFile (TRACE_EVT_FILE): the kernel named the file an open reached. A path
+//     other than the one in Filename follows the event (openedFile).
+//   - traceEvtNameless (TRACE_EVT_NAMELESS): the path of that file is not known. A handle
+//     opened it, or the path is longer than the kernel records.
+//   - traceEvtNoHostRight (TRACE_EVT_NO_HOST_RIGHT): the call was made in a user
+//     namespace and gives no right on the host (reportNoHostRight).
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
 	traceEvtPathCut   uint32 = 1 << 12
 	traceEvtDir       uint32 = 1 << 13
 	traceEvtArgsCut   uint32 = 1 << 14
+	traceEvtFile      uint32 = 1 << 15
+	traceEvtNameless  uint32 = 1 << 16
 	traceEvtCallShift        = 24
 
-	traceFilenameOff = 96 // struct wafio_event.filename
+	traceEvtNoHostRight uint32 = 1 << 17
+
+	traceAddrOff     = 64  // struct wafio_event.addr
+	traceFilenameOff = 96  // struct wafio_event.filename
+	traceArgsOff     = 352 // struct wafio_event.args
 
 	traceTailOff   = 640
 	traceDirName   = 64
@@ -44,6 +56,7 @@ const (
 	traceCallSymlink uint32 = 20
 	traceCallPidfd   uint32 = 16
 	traceCallABI32   uint32 = 22
+	traceCallUnasked uint32 = 26
 )
 
 // traceCallNames names the TRACE_CALL_* values.
@@ -52,7 +65,9 @@ var traceCallNames = map[uint32]string{
 	7: "pkey_mprotect", 8: "move_mount", 9: "chown", 10: "lchown", traceCallFchown: "fchown", traceCallFchmod: "fchmod",
 	13: "tgkill", traceCallTkill: "tkill, a thread ID", 15: "rt_sigqueueinfo", traceCallPidfd: "pidfd_send_signal",
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
-	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call",
+	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call", 23: "seen when the kernel opened the file",
+	24: "seen when the kernel connected", 25: "32-bit call", traceCallUnasked: "opened by the kernel, no call named the file",
+	27: "io_uring",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }
@@ -75,6 +90,15 @@ func (r *RawTraceEvent) recordedDir() string {
 	}
 	slices.Reverse(names)
 	return "/" + strings.Join(names, "/")
+}
+
+// openedFile is the path of the file an open reached, "" when it is not known or the
+// one in Filename. It is what a ring record has behind the event.
+func openedFile(sample []byte) string {
+	if len(sample) <= TraceEventSizeWithIdentity {
+		return ""
+	}
+	return cString(sample[TraceEventSizeWithIdentity:])
 }
 
 // longPath is a path that did not fit Filename. Up to twice that length it is
@@ -209,14 +233,41 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 	if r.ProcFlags&traceEvtArgsCut != 0 {
 		te.Description += " [new path cut]"
 	}
+	if r.ProcFlags&traceEvtNameless != 0 {
+		te.Description += " [the path of the file is not known]"
+	}
 }
 
-// eventMarks is proc_flags of a ring record, 0 in one of an older object.
-func eventMarks(sample []byte) uint32 {
+// recordMarks is what a ring record says of its event that a TraceEvent does not.
+type recordMarks struct {
+	flags    uint32 // proc_flags
+	file     string // openedFile
+	returned uint64 // kernel time an open returned, 0 when the record has none
+}
+
+// at is the kernel time a Kill policy or chain judges the event by. An open
+// that waited, as on a FIFO, succeeded when it returned.
+func (m recordMarks) at(evt *TraceEvent) uint64 { return max(evt.MonotonicNs, m.returned) }
+
+// eventMarks reads the marks of a ring record; one of an older object has none.
+func eventMarks(sample []byte) recordMarks {
 	if len(sample) < TraceEventSizeWithIdentity {
-		return 0
+		return recordMarks{}
 	}
-	return binary.LittleEndian.Uint32(sample[TraceEventSize:])
+	m := recordMarks{flags: binary.LittleEndian.Uint32(sample[TraceEventSize:]), file: openedFile(sample)}
+	if m.flags&traceEvtOpenResult != 0 {
+		m.returned = binary.LittleEndian.Uint64(sample[traceAddrOff:])
+	}
+	return m
+}
+
+// reportNoHostRight makes the event of a call that gives no right on the host LOW.
+// The record has the severity that the call has on the host, so that policies and kill
+// chains judge it first; an event that one of them acted on keeps it.
+func reportNoHostRight(evt *TraceEvent, marks recordMarks) {
+	if marks.flags&traceEvtNoHostRight != 0 && evt.Action == ActionMonitor {
+		evt.Severity, evt.SeverityName = SevLow, severityName(SevLow)
+	}
 }
 
 // policyView is the event of a ring record as stored policies and kill chains see
@@ -224,7 +275,7 @@ func eventMarks(sample []byte) uint32 {
 // written: not a call its event type did not stand for then, and a path as it read
 // then. A policy with full coverage gets the event itself (PolicyEngine.evaluate).
 func policyView(sample []byte, evt *TraceEvent) *TraceEvent {
-	flags := eventMarks(sample)
+	flags := eventMarks(sample).flags
 	if flags>>traceEvtCallShift != 0 {
 		return nil
 	}

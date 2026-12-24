@@ -74,6 +74,22 @@ func TestCompileLSMTables(t *testing.T) {
 	}
 }
 
+// The coverage is a flag of the slot and adds no condition to check.
+func TestCompileLSMTablesCoverage(t *testing.T) {
+	uid := uint32(1000)
+	tbl := compileLSMTables(map[uint32]*EnforcementPolicy{
+		1: lsmKill(1, EnforcementPolicy{EventTypes: []string{"rename"}, MatchFilename: "/etc/", EnforcementCoverage: "full"}),
+		2: lsmKill(2, EnforcementPolicy{EventTypes: []string{"rename"}, MatchFilename: "/etc/", MatchUID: &uid, EnforcementCoverage: "full"}),
+		3: lsmKill(3, EnforcementPolicy{EventTypes: []string{"rename"}, MatchFilename: "/etc/", EnforcementCoverage: "standard"}),
+	})
+	if got := [3]uint32{tbl.Slots[0].Flags, tbl.Slots[1].Flags, tbl.Slots[2].Flags}; got != [3]uint32{lsmFull, lsmFull | lsmNeedUID, 0} {
+		t.Errorf("flags = %v", got)
+	}
+	if tbl.Ctl.NeedExtra != 1<<1 || tbl.Ctl.HookMask[lsmHookRename] != 7 {
+		t.Errorf("need extra %b, rename %b", tbl.Ctl.NeedExtra, tbl.Ctl.HookMask[lsmHookRename])
+	}
+}
+
 func TestCompileLSMTablesRefuses(t *testing.T) {
 	for name, p := range map[string]EnforcementPolicy{
 		"ipv6 destination":     {MatchDestIP: "2001:db8::1"},

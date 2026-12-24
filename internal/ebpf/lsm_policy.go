@@ -33,6 +33,7 @@ const (
 	lsmNeedUID  = 1 << 0
 	lsmNeedIP   = 1 << 1
 	lsmNeedPort = 1 << 2
+	lsmFull     = 1 << 3
 )
 
 // lsmCtl is struct lsm_ctl.
@@ -121,8 +122,8 @@ type lsmTables struct {
 // also checks its interpreter, a sendto policy also covers sendmsg with a
 // destination, an openat policy also covers truncate() and mknod() and the
 // creation by O_CREAT, an unlink policy also covers rmdir(), a rename policy
-// also checks the new name, chmod and chown policies also cover fchmod() and
-// fchown().
+// also checks the new name and, with full coverage, the names of link() and
+// symlink(), chmod and chown policies also cover fchmod() and fchown().
 func compileLSMTables(policies map[uint32]*EnforcementPolicy) lsmTables {
 	t := lsmTables{Names: map[[lsmNameLen]byte]uint64{}, Paths: map[string]uint64{}}
 	ids := make([]uint32, 0, len(policies))
@@ -269,6 +270,9 @@ func lsmCompilePolicy(t *lsmTables, slot int, p *EnforcementPolicy) bool {
 	}
 	if s.Flags != 0 {
 		t.Ctl.NeedExtra |= bit
+	}
+	if fullCoverage(p) {
+		t.Slots[slot].Flags |= lsmFull
 	}
 	return true
 }

@@ -99,7 +99,7 @@ func TestBPFObjectMapSizes(t *testing.T) {
 			t.Errorf("%s declares %d entries in %s, the sizing ceiling is %d", m.name, ms.MaxEntries, obj, m.ceiling)
 		}
 		want := cebpf.Hash
-		if m.lru {
+		if m.perCPU > 0 {
 			want = cebpf.LRUHash
 		}
 		if ms.Type != want {

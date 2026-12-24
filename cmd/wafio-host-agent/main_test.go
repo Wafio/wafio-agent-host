@@ -195,9 +195,19 @@ func TestRunFillsEmptySettingsFromTheEnvironment(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("settings after the fallbacks\n got %q\nwant %q", got, want)
 	}
+	if cfg.LocalAPITokenGroupByFlag {
+		t.Error("a token group from the environment counts as a flag")
+	}
+	cfg = agent.HostConfig{LocalAPITokenGroup: "flag-group"}
+	_ = run(rootCmd, nil)
+	if !cfg.LocalAPITokenGroupByFlag || cfg.LocalAPITokenGroup != "flag-group" {
+		t.Errorf("group flag: %q, by flag %t", cfg.LocalAPITokenGroup, cfg.LocalAPITokenGroupByFlag)
+	}
 }
 
-func TestRunDefaultsTheTokenFile(t *testing.T) {
+// Without a flag or a variable the token file stays unset, so that RunHost
+// picks the default.
+func TestRunLeavesTheTokenFileUnset(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("run stops on the OS check first")
 	}
@@ -207,8 +217,8 @@ func TestRunDefaultsTheTokenFile(t *testing.T) {
 	t.Setenv(agentcore.EnvLocalAPITokenFile, "")
 	cfg = agent.HostConfig{}
 	_ = run(rootCmd, nil)
-	if cfg.LocalAPITokenFile != agentcore.DefaultLocalAPITokenFile {
-		t.Fatalf("token file %q, want the default %q", cfg.LocalAPITokenFile, agentcore.DefaultLocalAPITokenFile)
+	if cfg.LocalAPITokenFile != "" {
+		t.Fatalf("token file %q, want none", cfg.LocalAPITokenFile)
 	}
 }
 

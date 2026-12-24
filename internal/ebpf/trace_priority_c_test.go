@@ -21,8 +21,8 @@ typedef int32_t __s32; typedef int64_t __s64;
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_ctl") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
-struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; };
-` + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
+struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; __u8 addr[16]; };
+` + bpfSourceStruct(t, "wafio_trace.c", "trace_held") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
 
 /* Maps: identity tokens dispatched by address. */
 static int trace_config_map, trace_priority_rules, trace_stats, trace_priority_stats, trace_priority_ctl, trace_priority_names, trace_shed_stats, trace_keep_names;
@@ -42,7 +42,7 @@ static __u64 keep[16]; static __u8 keepval[16]; static int nkeep;
  * programs run as is current_tid. */
 #define PENDING_CAP 3
 #define BPF_ANY 0
-static struct { int used; __u64 key; struct wafio_event ev; } pending[PENDING_CAP];
+static struct { int used; __u64 key; struct trace_held held; } pending[PENDING_CAP];
 static __u64 current_tid = 100;
 static __u64 bpf_get_current_pid_tgid(void) { return current_tid; }
 static int pending_count(void) { int n = 0; for (int i = 0; i < PENDING_CAP; i++) n += pending[i].used; return n; }
@@ -52,7 +52,7 @@ static void *bpf_map_lookup_elem(void *map, const void *key) {
     return NULL;
   }
   if (map == &trace_open_pending) {
-    for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) return &pending[i].ev;
+    for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) return &pending[i].held;
     return NULL;
   }
   if (map == &trace_open_ctl) return *(const __u32 *)key == 0 ? (void *)&open_ctl0 : NULL;
@@ -86,11 +86,11 @@ static long bpf_map_update_elem(void *map, const void *key, const void *value, _
   if (map != &trace_open_pending) return -22;
   int free = -1;
   for (int i = 0; i < PENDING_CAP; i++) {
-    if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].ev = *(const struct wafio_event *)value; return 0; }
+    if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].held.evt = *(const struct wafio_event *)value; return 0; }
     if (!pending[i].used && free < 0) free = i;
   }
   if (free < 0) return -7; /* E2BIG: full */
-  pending[free].used = 1; pending[free].key = *(const __u64 *)key; pending[free].ev = *(const struct wafio_event *)value;
+  pending[free].used = 1; pending[free].key = *(const __u64 *)key; pending[free].held.evt = *(const struct wafio_event *)value;
   return 0;
 }
 static long bpf_map_delete_elem(void *map, const void *key) {
@@ -98,14 +98,15 @@ static long bpf_map_delete_elem(void *map, const void *key) {
   for (int i = 0; i < PENDING_CAP; i++) if (pending[i].used && pending[i].key == *(const __u64 *)key) { pending[i].used = 0; return 0; }
   return -2;
 }
-struct ring { int cap, n; __u32 sev[256]; __s64 ret[256]; __u32 flags[256]; __u32 aux[256]; __u32 act[256]; char name[256][64]; };
-static struct ring trace_events = { 3, 0, {0}, {0}, {0}, {0} }, trace_priority_events = { 2, 0, {0}, {0}, {0}, {0} };
+struct ring { int cap, n; __u32 sev[256]; __s64 ret[256]; __u32 flags[256]; __u32 aux[256]; __u32 act[256]; char name[256][64]; char file[256][64]; };
+static struct ring trace_events = { .cap = 3 }, trace_priority_events = { .cap = 2 };
 static long bpf_ringbuf_output(void *ringp, void *data, __u64 size, __u64 flags) {
-  struct ring *r = ringp; const struct wafio_event *e = data; (void)size; (void)flags;
+  struct ring *r = ringp; const struct wafio_event *e = data; (void)flags;
   if (r->n >= r->cap) return -28; /* full */
   if (r->n < 256) {
     r->sev[r->n] = e->severity; r->ret[r->n] = e->ret_val; r->flags[r->n] = e->proc_flags; r->aux[r->n] = e->aux; r->act[r->n] = e->action;
     strncpy(r->name[r->n], e->filename, 63); r->name[r->n][63] = 0;
+    strncpy(r->file[r->n], size > sizeof *e ? ((const struct trace_held *)data)->file : "", 63); r->file[r->n][63] = 0;
   }
   r->n++;
   return 0;
@@ -118,6 +119,7 @@ static long bpf_probe_read_user_str(char *dst, unsigned long n, const char *src)
   strncpy(dst, src, n - 1); dst[n - 1] = 0;
   return (long)strlen(dst) + 1;
 }
+static long bpf_probe_read_kernel_str(char *dst, unsigned long n, const char *src) { return snprintf(dst, n, "%s", src) + 1; }
 static void bump_stat(__u32 type) { (void)type; }
 /* The kernel Kill rule: an event at or above kernel_kill_min is killed. */
 static void enforce_check(struct wafio_event *e) { enforce_calls++; if (kernel_kill_min && e->severity >= kernel_kill_min) e->action = TRACE_ACTION_KILL; }
@@ -132,7 +134,7 @@ static __u64 bpf_ringbuf_query(void *ringp, __u64 flags) {
 static int dir_calls, tail_calls;
 static int trace_record_dir(__u32 dirfd, __u32 first) { (void)dirfd; (void)first; dir_calls++; return 0; }
 static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
-/* The kernel scans the scratch event; here that is the caller's. */
+/* The kernel scans an entry of trace_scratch; here that is the caller's event. */
 #define trace_open_scan_candidate() trace_open_name_candidate(evt)
 #define trace_open_scan_keep() trace_open_keep(evt)
 static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
@@ -165,7 +167,9 @@ static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_enter") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_late_path") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_exit") +
-		bpfSourceHelper(t, "wafio_trace.c", "trace_open_flush") + `
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_flush") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_same_path") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_open_take_file") + `
 static int failures;
 #define EXPECT(cond, msg) do { if (!(cond)) { printf("%s\n", msg); failures++; } } while (0)
 static void emit(__u32 type, __u32 sev, __u32 action) { struct wafio_event e = { type, sev, action, 0, "" }; submit_event(&e); }
@@ -307,6 +311,13 @@ int main(void) {
   EXPECT(trace_priority_events.n == 0, "an absolute open took the ring for a relative name");
   emit_open("gshadow", SEV_INFO);
   EXPECT(trace_priority_events.n == 1, "a relative open of a raised name lost behind the flood");
+  /* A name raised for writes only leaves a read alone. */
+  reset(); names[nnames] = name_hash("sudoers"); nameval[nnames++] = TRACE_NAME_WRITE; ctl0.open_names = 2;
+  emit_open("/etc/./sudoers", SEV_INFO);
+  EXPECT(trace_priority_events.n == 0, "a read took the ring for a name of writes");
+  emit_open_flags("/etc/./sudoers", SEV_INFO, 1);
+  emit_open_flags("sudoers", SEV_INFO, 01000);
+  EXPECT(trace_priority_events.n == 2, "a write of a raised name lost behind the flood");
   /* No names listed: the scan is skipped. */
   reset(); ctl0.open_names = 0;
   emit_open("/etc/./shadow", SEV_INFO);
@@ -594,13 +605,13 @@ int main(void) {
   EXPECT(trace_priority_events.n == 1, "covered call not routed");
   rules[13].enabled = TRACE_PRIO_RULE_FULL;
   __u32 kills = 0;
-  for (__u32 call = 1; call <= TRACE_CALL_ABI32; call++) {
+  for (__u32 call = 1; call <= TRACE_CALL_UNASKED; call++) {
     reset();
     e.proc_flags = call << TRACE_EVT_CALL_SHIFT;
     submit_event(&e);
     kills |= (__u32)(trace_priority_events.n == 1) << call;
   }
-  EXPECT(kills == (0x7ffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32)), "calls of full coverage not routed");
+  EXPECT(kills == (0x7fffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32 | 1u << TRACE_CALL_UNASKED)), "calls of full coverage not routed");
 
   static char path[400];
   memset(path, 'a', 399); path[0] = '/';

@@ -233,6 +233,14 @@ func (m *Manager) otherProtocolsSupportedLocked() bool {
 		m.tcColl != nil && m.tcColl.Maps[mapOtherProto] != nil
 }
 
+// ControlPlaneEgressSupported reports whether the loaded TC object can limit the
+// control plane to the agents.
+func (m *Manager) ControlPlaneEgressSupported() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.agentUIDsMap != nil
+}
+
 // SetAllowlistScopedSkipped records how many port-scoped allowlist entries
 // the last applied desired state carried that this object cannot enforce
 // (Status.AllowlistScopedSkipped).

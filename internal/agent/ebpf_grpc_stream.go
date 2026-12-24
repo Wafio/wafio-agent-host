@@ -635,7 +635,8 @@ func dispatchHostBundle(bundle *agentv1.BundleUpdate, demand *telemetryDemand, f
 		return nil
 	}
 	// Host/eBPF agents receive BundleUpdate for two kinds of payloads:
-	//   - {"trace_policies": [...]}:      enforcement policy sync
+	//   - {"trace_policies": [...]}:      enforcement policy sync, with
+	//     "kill_blocking" beside it once somebody chose
 	//   - {"ebpf_state": {...}}:          desired eBPF state push
 	err := apply(bundle)
 	ack := &agentv1.CommandAck{CommandId: bundle.GetCommandId(), Ok: err == nil}
@@ -679,8 +680,9 @@ func reportedSSHPorts() []uint16 {
 // reports in host_info.firewall_features: "geo_allow" when its XDP object
 // and GeoIP dataset can enforce geo allow mode, "allowlist_ports" when its
 // XDP object matches allowlist port scopes, "other_protocols" when both objects
-// apply the mode for protocols without ports (the loaded object decides, not the
-// agent version).
+// apply the mode for protocols without ports, "control_plane_egress" when its TC
+// object can limit the control plane to the agents (the loaded object decides, not
+// the agent version).
 func firewallFeatures() []string {
 	ebpfGRPCMu.Lock()
 	mgr := ebpfGRPCEBPFMgr
@@ -698,6 +700,9 @@ func firewallFeatures() []string {
 	}
 	if mgr.OtherProtocolsSupported() {
 		out = append(out, hostpolicy.PortPolicyFeatureOtherProtocols)
+	}
+	if mgr.ControlPlaneEgressSupported() {
+		out = append(out, hostpolicy.PortPolicyFeatureControlPlaneEgress)
 	}
 	return out
 }

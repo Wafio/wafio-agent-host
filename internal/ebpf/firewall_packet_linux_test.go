@@ -49,6 +49,11 @@ func sizedObjectCollection(t *testing.T, object string, sizes MapSizes) *cebpf.C
 		}
 	}
 	applyMapSizes(spec.Maps, sizes)
+	if hasConntrackIn(spec) && !oneFlowTable {
+		if err := useConntrackIn(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
 	coll, err := cebpf.NewCollection(spec)
 	if err != nil {
 		t.Fatalf("%+v", err)

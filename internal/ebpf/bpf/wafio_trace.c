@@ -37,16 +37,25 @@ struct {
  * the value of trace_scratch and of trace_late_pending. */
 struct trace_held {
     struct wafio_event evt;
-    __u64 path; /* of filename */
-    __u64 args; /* of args */
+    union {
+        struct {
+            __u64 path; /* of filename */
+            __u64 args; /* of args */
+        };
+        char file[TRACE_FILENAME_LEN]; /* of an open: TRACE_EVT_FILE */
+    };
 };
 
-/* Event preparation must not depend on userspace export capacity. */
+/* Event preparation must not depend on userspace export capacity. Another task can take
+ * the CPU from an fentry or fexit program, so each has an entry of its own. */
+#define TRACE_SCRATCH_RAW_SEND       1 /* trace_raw_sendmsg */
+#define TRACE_SCRATCH_REFUSED_SEND   2 /* trace_refused_send */
+#define TRACE_SCRATCH_REFUSED_CREATE 3 /* trace_refused_create */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __type(key, __u32);
     __type(value, struct trace_held);
-    __uint(max_entries, 1);
+    __uint(max_entries, 4);
 } trace_scratch SEC(".maps");
 
 /* Trace configuration (single-entry array, key=0) */
@@ -527,7 +536,7 @@ struct {
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key,   __u64);
-    __type(value, struct wafio_event);
+    __type(value, struct trace_held);
     __uint(max_entries, TRACE_OPEN_PENDING_MAX);
 } trace_open_pending SEC(".maps");
 
@@ -583,6 +592,26 @@ struct {
     __type(value, struct trace_rate);
     __uint(max_entries, 1024);
 } trace_send_rates SEC(".maps");
+
+/* The connect, the accept4 or the sendto with an address that a thread is in, from its
+ * entry probe to the function of the protocol. The probe there leaves out this one call,
+ * which has its event, and records all else that arrives, as from io_uring. Threads whose
+ * IDs share a slot at that moment cost one more event: a mark counts only in the call it
+ * names, as they can leave one of the other's call. A sendto or an accept4 that ends before
+ * that function leaves its mark to the next one of the thread. TRACE_NR_CONNECTS is the mark
+ * of a connect that trace_socket_connect recorded, for trace_tcp_connect. */
+struct trace_called {
+    __u64 thread;
+    __u64 nr;
+    __u64 to[3];
+};
+#define TRACE_CALLED_SLOTS 4096
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key,   __u32);
+    __type(value, struct trace_called);
+    __uint(max_entries, TRACE_CALLED_SLOTS);
+} trace_called SEC(".maps");
 
 /* tgid -> start time and exec count of a process already reported for a 32-bit or x32 call. */
 struct {
@@ -662,17 +691,11 @@ static __always_inline int should_trace(__u32 event_type, __u32 severity)
     return 1;
 }
 
-/* Reserve a trace_event from the ringbuf, zero it, and fill process context. */
-static __always_inline struct wafio_event *
-new_event(__u32 event_type, __u32 severity)
+#define TRACE_PF_IO_WORKER 0x10
+
+/* Clear an event and fill its process context. */
+static __always_inline void init_event(struct wafio_event *evt, __u32 event_type, __u32 severity)
 {
-    struct wafio_event *evt;
-
-    __u32 key = 0;
-    evt = bpf_map_lookup_elem(&trace_scratch, &key);
-    if (!evt)
-        return 0;
-
     /* Zero ONLY the fields not unconditionally written below. A whole-struct
      * memset (1432B) inside this __always_inline helper makes clang emit an
      * unsupported memset() library call in high-register-pressure callers;
@@ -720,6 +743,9 @@ new_event(__u32 event_type, __u32 severity)
     struct task_struct *task = (void *)bpf_get_current_task();
     struct task_struct *leader = BPF_CORE_READ(task, group_leader);
     evt->process_start_ns = BPF_CORE_READ(leader, start_boottime);
+    /* The kernel names a worker of io_uring iou-wrk-<id>. The work is the program's. */
+    if (BPF_CORE_READ(task, flags) & TRACE_PF_IO_WORKER)
+        BPF_CORE_READ_STR_INTO(&evt->comm, leader, comm);
 
     /* Identity decided in-kernel at event time, so neither a renamed
      * comm nor an exec before userspace reads the event can forge it. */
@@ -734,7 +760,16 @@ new_event(__u32 event_type, __u32 severity)
     BPF_CORE_READ_STR_INTO(&evt->parent_comm, parent, comm);
     struct task_struct *gp = BPF_CORE_READ(parent, real_parent);
     BPF_CORE_READ_STR_INTO(&evt->grandparent_comm, gp, comm);
+}
 
+/* The scratch event of this CPU, initialised. */
+static __always_inline struct wafio_event *
+new_event(__u32 event_type, __u32 severity)
+{
+    __u32 key = 0;
+    struct wafio_event *evt = bpf_map_lookup_elem(&trace_scratch, &key);
+    if (evt)
+        init_event(evt, event_type, severity);
     return evt;
 }
 
@@ -808,12 +843,14 @@ static __always_inline struct trace_priority_ctl *trace_prio_ctl(void)
     return bpf_map_lookup_elem(&trace_priority_ctl, &zero);
 }
 
-/* The calls that no Kill policy kills for: ordinary programs make them, and tkill
- * names a thread that can be the caller's own (alertOnlyCalls in the agent). */
+/* The calls that no Kill policy kills for: ordinary programs make them, tkill names a
+ * thread that can be the caller's own, and a file that the kernel opened by itself is no
+ * act of the program (alertOnlyCalls in the agent). */
 static __always_inline int trace_call_alert_only(__u32 call)
 {
     return call == TRACE_CALL_DUP2 || call == TRACE_CALL_MMAP ||
-           call == TRACE_CALL_TKILL || call == TRACE_CALL_ABI32;
+           call == TRACE_CALL_TKILL || call == TRACE_CALL_ABI32 ||
+           call == TRACE_CALL_UNASKED;
 }
 
 /* An event is a kill candidate when the kernel already killed for it
@@ -881,7 +918,8 @@ static __always_inline int trace_open_name_candidate(const struct wafio_event *e
     }
     __u8 *listed = nonempty ? bpf_map_lookup_elem(&trace_priority_names, &h) : 0;
     /* An absolute open that stays off this ring keeps its result. */
-    return listed && !(*listed == TRACE_NAME_RELATIVE && evt->filename[0] == '/');
+    return listed && !(*listed == TRACE_NAME_RELATIVE && evt->filename[0] == '/') &&
+           (modifies || *listed != TRACE_NAME_WRITE);
 }
 
 /* Shed exemption of an openat, asked only when the event would be shed (so a
@@ -1045,9 +1083,8 @@ static __always_inline int trace_config_drops(struct wafio_event *evt)
  * full (trace_export) or its user has used its share of it; any other event may
  * be shed when the shared ring is nearly full (trace_shed_wanted), unless
  * trace_open_keep keeps it, or its user has used its share. open_name:
- * the event is an open in the scratch buffer (only trace_open_submit and
- * trace_open_late_path pass 1): check the final-component route and the openat
- * shed exemptions. */
+ * the event is an open, its path in the scratch buffer: check the final-component route
+ * and the openat shed exemptions. */
 static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 {
     if (trace_config_drops(evt))
@@ -1073,18 +1110,20 @@ static __always_inline int trace_route(struct wafio_event *evt, int open_name)
 }
 
 /* Export on the ring trace_route chose; trace_stats[0] counts shared-ring
- * output failures. */
+ * output failures. Every event is the start of a struct trace_held. */
 static __always_inline void trace_export(struct wafio_event *evt, int priority)
 {
     __u32 zero = 0;
+    __u64 size = (evt->proc_flags & TRACE_EVT_FILE) && ((struct trace_held *)evt)->file[0]
+                     ? sizeof(struct trace_held) : sizeof(*evt);
     if (priority) {
-        if (!bpf_ringbuf_output(&trace_priority_events, evt, sizeof(*evt), 0)) {
+        if (!bpf_ringbuf_output(&trace_priority_events, evt, size, 0)) {
             trace_prio_stat(TRACE_PRIO_ROUTED);
             return;
         }
         trace_prio_stat(TRACE_PRIO_FULL);
     }
-    if (bpf_ringbuf_output(&trace_events, evt, sizeof(*evt), 0)) {
+    if (bpf_ringbuf_output(&trace_events, evt, size, 0)) {
         __u64 *lost = bpf_map_lookup_elem(&trace_stats, &zero);
         if (lost)
             __sync_fetch_and_add(lost, 1);
@@ -1143,11 +1182,11 @@ static __always_inline int trace_fd_is_inet(__u32 fd)
  * A NULL pointer ends the list. What follows it is other memory of the
  * process, its environment on a fresh stack, and must not be reported. An exec
  * with an empty list has that NULL in argv[0]. A pointer or string that cannot
- * be read marks the event TRACE_EVT_ARGS_UNREADABLE. */
+ * be read marks the event TRACE_EVT_ARGS_UNREADABLE. width: the bytes of a pointer. */
 #define READ_ARG_SLOT(N)                                                       \
 	do {                                                                   \
 		arg = NULL;                                                    \
-		if (bpf_probe_read_user(&arg, sizeof(arg), &argv[N]))          \
+		if (bpf_probe_read_user(&arg, width, argv + (N) * width))      \
 			goto unreadable;                                       \
 		if (!arg)                                                      \
 			return;                                                \
@@ -1158,11 +1197,11 @@ static __always_inline int trace_fd_is_inet(__u32 fd)
 	} while (0)
 
 static __always_inline void
-read_argv_into(struct wafio_event *evt, const char * const *argv)
+read_argv_into(struct wafio_event *evt, const char *argv, __u32 width)
 {
 	const char *arg = NULL;
 
-	if (bpf_probe_read_user(&arg, sizeof(arg), &argv[0]))
+	if (bpf_probe_read_user(&arg, width, argv))
 		goto unreadable;
 	if (!arg)
 		return;
@@ -1205,6 +1244,11 @@ __noinline int trace_path_tail(__u64 path)
     return 0;
 }
 
+static __always_inline struct mount *trace_mount(const struct vfsmount *mnt)
+{
+    return (struct mount *)((char *)mnt - bpf_core_field_offset(struct mount, mnt));
+}
+
 /* The path of a directory fd (TRACE_AT_FDCWD: the working directory) or of any
  * open file, name by name from the leaf up, into the args slots of the scratch
  * event from first on. Marks the event TRACE_EVT_DIR when it all fits; if not,
@@ -1226,7 +1270,7 @@ __noinline int trace_record_dir(__u32 dirfd, __u32 first)
     struct dentry *d = at.dentry;
     if (!d || !at.mnt || (BPF_CORE_READ(d, d_parent) != d && !BPF_CORE_READ(d, d_hash.pprev)))
         return 0;
-    struct mount *mnt = (struct mount *)((char *)at.mnt - bpf_core_field_offset(struct mount, mnt));
+    struct mount *mnt = trace_mount(at.mnt);
 #pragma clang loop unroll(full)
     for (__u32 i = 0; i < TRACE_DIR_SLOTS; i++) {
         if (i < first)
@@ -1306,8 +1350,8 @@ static __always_inline void trace_read_args(struct wafio_event *evt, const char 
 /* Hold an event whose path was unreadable at entry for the exit probe of its
  * call. 0: the agent did not arm it or the map is full, and the event leaves now,
  * marked.
- * shortcut: an x32 call through a kprobe twin has no exit probe, its event leaves
- * when the thread exits; tell the twins' x32 calls apart if that matters. */
+ * shortcut: a 32-bit exec that fails and an x32 call through a kprobe twin have no exit
+ * probe, their event leaves when the thread exits; tell them apart if that matters. */
 static __always_inline int trace_late_hold(struct wafio_event *evt, const void *path, const void *args)
 {
     __u32 zero = 0;
@@ -1335,7 +1379,7 @@ static __always_inline int trace_late_exit(__u32 type)
                                     (const char *)held->path) >= TRACE_FILENAME_LEN)
             held->evt.proc_flags |= TRACE_EVT_PATH_CUT;
         if (held->args && (type == TRACE_EVENT_EXECVE || type == TRACE_EVENT_EXECVEAT))
-            read_argv_into(&held->evt, (const char * const *)held->args);
+            read_argv_into(&held->evt, (const char *)held->args, 8);
         else if (held->args)
             bpf_probe_read_user_str(held->evt.args, sizeof(held->evt.args), (const char *)held->args);
     }
@@ -1383,8 +1427,9 @@ static __always_inline void trace_mark_call(struct wafio_event *evt, __u32 call)
  * TRACE_EVT_OPEN_RESULT. It leaves at entry, or without a result, when
  *  - the agent did not arm it (trace_open_ctl.defer);
  *  - something may act on it before the open returns: a kill candidate (a
- *    userspace Kill must reach a slow open) or a kernel Kill (the process dies
- *    as the syscall ends);
+ *    userspace Kill must reach a slow open; it waits when a policy asks for the
+ *    file it reaches, TRACE_OPEN_FILE) or a kernel Kill (the process dies as the
+ *    syscall ends);
  *  - its exit probe will not run (kind 0: an x32 task through a kprobe twin);
  *  - the map is full: TRACE_OPEN_NO_FULL;
  *  - the kernel restarts the open, or a signal handler turns the restart into
@@ -1425,7 +1470,7 @@ static __always_inline void trace_open_release(__u32 counter)
     int path_held = pend->ret_val != 0;
     pend->ret_val = 0; /* a path still waiting leaves without it, not as a result */
     if (!path_held || !trace_config_drops(pend))
-        trace_open_leave(pend, counter, 0);
+        trace_open_leave(pend, counter, pend->aux & TRACE_OPEN_PRIORITY);
     bpf_map_delete_elem(&trace_open_pending, &key);
 }
 
@@ -1443,7 +1488,7 @@ static __always_inline int trace_open_hold(struct wafio_event *evt, __u32 kind)
 {
     __u32 zero = 0;
     struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
-    if (!ctl || !ctl->defer)
+    if (!ctl || !ctl->defer || ((kind & TRACE_OPEN_PRIORITY) && !(ctl->defer & TRACE_OPEN_FILE)))
         return 0;
     __u64 key = bpf_get_current_pid_tgid();
     evt->aux = kind;
@@ -1460,8 +1505,8 @@ static __always_inline void trace_open_submit(struct wafio_event *evt, __u32 kin
     int route = trace_route(evt, 1);
     if (route == TRACE_ROUTE_DROP)
         return;
-    if (kind && route == TRACE_ROUTE_SHARED && evt->action != TRACE_ACTION_KILL) {
-        int held = trace_open_hold(evt, kind);
+    if (kind && evt->action != TRACE_ACTION_KILL) {
+        int held = trace_open_hold(evt, route == TRACE_ROUTE_PRIORITY ? kind | TRACE_OPEN_PRIORITY : kind);
         if (held > 0)
             return;
         if (held < 0)
@@ -1584,7 +1629,7 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
     struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
     if (!pend)
         return 0;
-    if (pend->aux != kind) {
+    if ((pend->aux & ~TRACE_OPEN_PRIORITY) != kind) {
         /* Not the open this exit belongs to: the older one lost its exit. */
         trace_open_release(TRACE_OPEN_NO_NEXT);
         return 0;
@@ -1595,17 +1640,20 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
         trace_open_release(TRACE_OPEN_NO_RESTART);
         return 0;
     }
-    int priority = 0;
+    int priority = pend->aux & TRACE_OPEN_PRIORITY;
     pend->ret_val = restart ? 0 : ret;
-    if (!restart)
+    if (!restart) {
         pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
+        __u64 returned = bpf_ktime_get_ns(); /* an open uses no address */
+        __builtin_memcpy(pend->addr, &returned, sizeof(returned));
+    }
     if (later) {
         int route = trace_open_late_path(pend, later);
-        if (route == TRACE_ROUTE_DROP) {
+        if (route == TRACE_ROUTE_DROP && !priority) {
             bpf_map_delete_elem(&trace_open_pending, &key);
             return 0;
         }
-        priority = route == TRACE_ROUTE_PRIORITY;
+        priority |= route == TRACE_ROUTE_PRIORITY;
     }
     trace_open_leave(pend, restart ? TRACE_OPEN_NO_RESTART : TRACE_OPEN_RESULT, priority);
     bpf_map_delete_elem(&trace_open_pending, &key);
@@ -1616,6 +1664,305 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
 static __always_inline void trace_open_flush(void)
 {
     trace_open_release(TRACE_OPEN_NO_EXIT);
+}
+
+#define TRACE_NR_CONNECT  42
+#define TRACE_NR_ACCEPT   43
+#define TRACE_NR_SENDTO   44
+#define TRACE_NR_SENDMSG  46
+#define TRACE_NR_ACCEPT4  288
+#define TRACE_NR_SENDMMSG 307
+#define TRACE_X32_SYSCALL_BIT 0x40000000
+#define TRACE_NO_CALL     ((__u64)-1)
+#define TRACE_NR_CONNECTS ((__u64)-2) /* in trace_called only: trace_socket_connect */
+#define TRACE_NO_FD       ((__u32)-1)
+#define TRACE_ENOSYS      38
+
+/* The system call this thread of a program is in: its number, and its first argument when
+ * that is the socket. The saved ax is -ENOSYS until the call has its result; what io_uring
+ * runs after that, before the return to the program, is not part of the call. A kernel
+ * thread has no program: its saved registers are not those of one. */
+struct trace_running {
+    __u64 nr;
+    __u32 fd;
+};
+
+static __always_inline int trace_running_call(struct trace_running *c)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct pt_regs *regs;
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
+        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
+        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
+                                  bpf_core_type_size(struct pt_regs));
+    if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
+        return 0;
+    c->nr = BPF_CORE_READ(regs, ax) == (unsigned long)-TRACE_ENOSYS ? BPF_CORE_READ(regs, orig_ax)
+                                                                    : TRACE_NO_CALL;
+    c->fd = TRACE_NO_FD;
+    if (c->nr == TRACE_NR_CONNECT || c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_ACCEPT4 ||
+        c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG || c->nr == TRACE_NR_SENDMMSG)
+        c->fd = (__u32)BPF_CORE_READ(regs, di);
+    return 1;
+}
+
+/* ── The file an open reached ───────────────────────────────────────────────
+ * Behind a symbolic link it has another path than the call. A policy with full
+ * coverage is matched on both; the agent attaches this program for the first one
+ * (traceProbe.onDemand) and sets TRACE_OPEN_FILE while there is one. The function runs in
+ * the thread that opens, before the open of the file system, which may wait. */
+#define TRACE_FMODE_EXEC      0x20       /* in f_flags: an exec opens the file */
+#define TRACE_FMODE_NOACCOUNT 0x20000000 /* overlayfs opens the file behind its own */
+#define TRACE_O_NONBLOCK      0x800
+#define TRACE_PF_KTHREAD      0x00200000
+#define TRACE_PF_SIGNALED     0x00000400
+#define TRACE_PATH_NAMES      64 /* names and mounts of a path */
+
+/* Whether a call of the program named the file it opens here, by path or by handle: the
+ * thread walks a path, and not one that the kernel opens below the first. The kernel also
+ * opens files for a program that asked for something else: a fanotify event brings one to
+ * its reader, a dying process writes its core.
+ * io_uring opens in any call that runs its work, not in io_uring_enter alone: in
+ * io_uring_register and exec, which wait for its requests, in an ioctl that runs a virtual
+ * machine and where a tracer stops a call. There it does not block, which no kernel code
+ * that opens a path of its own asks for. */
+static __always_inline int trace_open_asked(__u32 flags)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct nameidata *walk = BPF_CORE_READ(task, nameidata);
+    struct trace_running call;
+    if (!walk || BPF_CORE_READ(walk, saved) ||
+        (BPF_CORE_READ(task, flags) & TRACE_PF_SIGNALED) || !trace_running_call(&call))
+        return 0;
+    if ((flags & TRACE_O_NONBLOCK) || call.nr == TRACE_NO_CALL /* a worker, or after a call */)
+        return 1;
+    switch ((__u32)call.nr & ~TRACE_X32_SYSCALL_BIT) {
+    /* open, creat, openat, openat2, open_by_handle_at, acct, swapon, swapoff */
+    case 2: case 85: case 257: case 437: case 304: case 163: case 167: case 168:
+    /* the same of a 32-bit program, where another number */
+    case 5: case 8: case 295: case 342: case 51: case 87: case 115:
+        return 1;
+    }
+    return 0;
+}
+
+/* Whether two filename fields hold the same path, eight bytes at a time. */
+static __always_inline int trace_same_path(const char *a, const char *b)
+{
+#pragma clang loop unroll(disable)
+    for (__u32 i = 0; i < TRACE_FILENAME_LEN / 8; i++) {
+        __u64 x = ((const __u64 *)a)[i], differ = x ^ ((const __u64 *)b)[i];
+        __u64 end = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL; /* a zero byte */
+        if (!end && !differ)
+            continue;
+        /* The bytes up to the first zero one must be the same. */
+        return end && !(differ & (end ^ (end - 1)));
+    }
+    return 0;
+}
+
+/* The waiting open of this thread takes the path of its file from the scratch event
+ * and leaves when it is a kill candidate: the open itself may not return. The first
+ * file is the one of the call: a file system may open others below it. */
+static __always_inline void
+trace_open_take_file(struct wafio_event *pend, struct wafio_event *evt, __u32 nameless)
+{
+    if (pend->proc_flags & TRACE_EVT_FILE)
+        return;
+    pend->proc_flags |= TRACE_EVT_FILE | nameless;
+    char *file = ((struct trace_held *)pend)->file;
+    file[0] = 0;
+    if (!trace_same_path(pend->filename, evt->filename)) {
+        bpf_probe_read_kernel_str(file, TRACE_FILENAME_LEN, evt->filename);
+        evt->flags = pend->flags;
+        evt->proc_flags = 0;
+        if (trace_open_scan_candidate() &&
+            (!trace_ring_crowded(&trace_priority_events) || !trace_share_used(pend)))
+            pend->aux |= TRACE_OPEN_PRIORITY;
+    }
+    if (!(pend->aux & TRACE_OPEN_PRIORITY) || pend->ret_val /* trace_open_hold_path */)
+        return;
+    __u64 key = bpf_get_current_pid_tgid();
+    pend->aux = 0;
+    trace_export(pend, 1);
+    bpf_map_delete_elem(&trace_open_pending, &key);
+}
+
+/* A mount outside every namespace (MNT_NS_INTERNAL, an ERR_PTR): of pipes, sockets and
+ * memfds, and of the layers of an overlay. */
+static __always_inline int trace_mount_internal(struct mount *mnt)
+{
+    return (__u64)BPF_CORE_READ(mnt, mnt_ns) >= (__u64)-4095;
+}
+
+/* The start of a struct dentry from d_parent on, with the bytes of a short name. */
+struct trace_dentry {
+    struct dentry *up;
+    struct qstr name;
+    char rest[48];
+};
+
+/* The path of a file from the root of its mounts, by its dentry and struct mount, into args
+ * of that event of trace_scratch, where it ends at the last byte. A chroot does not shorten
+ * it. Returns where it starts, 0 when the kernel has no path of the file or args does not
+ * hold it, or -1 for a pipe or a memfd. */
+__noinline int trace_file_path(__u64 dentry, __u64 mount, __u32 scratch)
+{
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &scratch);
+    if (!held)
+        return -1;
+    struct mount *mnt = (struct mount *)mount;
+    struct dentry *d = (struct dentry *)dentry, *root = BPF_CORE_READ(mnt, mnt.mnt_root);
+    struct trace_dentry *at = (struct trace_dentry *)held->file;
+    __u32 off = sizeof(held->evt.args) - 1, up_at = bpf_core_field_offset(struct dentry, d_parent);
+    held->evt.args[off] = 0;
+#pragma clang loop unroll(full)
+    for (int i = 0; i < TRACE_PATH_NAMES; i++) {
+        if (d == root) {
+            struct mount *parent = BPF_CORE_READ(mnt, mnt_parent);
+            if (parent == mnt) {
+                if (off == sizeof(held->evt.args) - 1)
+                    held->evt.args[--off] = '/';
+                return off;
+            }
+            d = BPF_CORE_READ(mnt, mnt_mountpoint);
+            mnt = parent;
+            root = BPF_CORE_READ(mnt, mnt.mnt_root);
+            continue;
+        }
+        /* One read for a level, not three: every open pays for them. */
+        bpf_probe_read_kernel(at, sizeof(*at), (char *)d + up_at);
+        if (bpf_core_field_offset(struct dentry, d_name) != up_at + sizeof(at->up))
+            BPF_CORE_READ_INTO(&at->name, d, d_name);
+        if (at->up == d)
+            return trace_mount_internal(mnt) ? -1 : 0;
+        __u32 len = at->name.len & 255;
+        __u64 name = (__u64)at->name.name - ((__u64)d + up_at); /* where in *at, if there */
+        if (off <= len)
+            return 0;
+        if (name + len <= sizeof(*at)) {
+            /* Whole words up to the end of the name. What they write before its start, in
+             * args or in filename, the rest of the path replaces. */
+            char *end = held->evt.filename + sizeof(held->evt.filename) + (off & (sizeof(held->evt.args) - 1));
+#pragma clang loop unroll(full)
+            for (int word = 8; word <= sizeof(at->rest); word += 8)
+                *(__u64 *)(end - word) = *(__u64 *)(held->file + ((name + len - word) & 127));
+            off = (off - len - 1) & (sizeof(held->evt.args) - 1);
+        } else {
+            off = (off - len - 1) & (sizeof(held->evt.args) - 1);
+            /* The name ends before the path so far; only the verifier needs file behind it. */
+            bpf_probe_read_kernel(&held->evt.args[off] + 1, len, at->name.name);
+        }
+        held->evt.args[off] = '/';
+        d = at->up;
+    }
+    return 0;
+}
+
+/* The path that trace_file_path left in args, into filename. Returns
+ * TRACE_EVT_NAMELESS when there is none. */
+static __always_inline __u32 trace_name_file(struct wafio_event *evt, int start)
+{
+    evt->filename[0] = 0;
+    if (start <= 0)
+        return TRACE_EVT_NAMELESS;
+    __u32 size = sizeof(evt->args) - start;
+    /* Of a path that does not fit filename the start is enough for a directory. */
+    if (size > sizeof(evt->filename))
+        size = sizeof(evt->filename);
+    bpf_probe_read_kernel(evt->filename, size, &evt->args[start & (sizeof(evt->args) - 1)]);
+    evt->filename[sizeof(evt->filename) - 1] = 0;
+    return 0;
+}
+
+/* Makes the event of an open of its own, with the path in filename. 0: it is not exported. */
+static __always_inline int trace_open_own(struct wafio_event *evt, __u32 flags, __u32 nameless, __u32 call)
+{
+    evt->event_type = TRACE_EVENT_OPEN;
+    evt->severity = SEV_INFO;
+    evt->action = TRACE_ACTION_MONITOR;
+    evt->flags = flags;
+    trace_open_severity(evt);
+    /* Before the context is read: with a raised minimum severity most opens end here. */
+    if (trace_config_drops(evt))
+        return 0;
+    init_event(evt, TRACE_EVENT_OPEN, evt->severity);
+    evt->filename[0] = nameless ? 0 : '/'; /* init_event empties the path, in this byte */
+    evt->proc_flags |= nameless;
+    evt->flags = flags;
+    evt->detail = TRACE_AT_FDCWD;
+    trace_mark_call(evt, call);
+    bump_stat(TRACE_EVENT_OPEN);
+    return 1;
+}
+
+/* An open that no event waits for leaves one of its own, named after its file: that of
+ * a 32-bit program, through io_uring, by a file handle, or while trace_open_pending is
+ * full. A kernel thread opens for others. */
+SEC("kprobe/security_file_open")
+int trace_opened_file(struct pt_regs *ctx)
+{
+    struct file *file = (struct file *)ctx->di;
+    __u32 zero = 0;
+    struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
+    if (!ctl || !(ctl->defer & TRACE_OPEN_FILE))
+        return 0;
+    __u32 flags = BPF_CORE_READ(file, f_flags);
+    if ((flags & TRACE_FMODE_EXEC) || (BPF_CORE_READ(file, f_mode) & TRACE_FMODE_NOACCOUNT))
+        return 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (!held)
+        return 0;
+    struct wafio_event *evt = &held->evt;
+    __u64 key = bpf_get_current_pid_tgid();
+    struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
+    struct path at = {};
+    BPF_CORE_READ_INTO(&at, file, f_path);
+    struct mount *mnt = trace_mount(at.mnt);
+    if (!pend) {
+        struct task_struct *task = (void *)bpf_get_current_task();
+        if ((BPF_CORE_READ(task, flags) & TRACE_PF_KTHREAD) ||
+            trace_mount_internal(mnt) ||
+            !should_trace(TRACE_EVENT_OPEN, SEV_INFO))
+            return 0;
+    }
+    int start = trace_file_path((__u64)at.dentry, (__u64)mnt, zero);
+    if (start < 0)
+        return 0;
+    __u32 nameless = trace_name_file(evt, start);
+    if (pend)
+        trace_open_take_file(pend, evt, nameless);
+    else if (trace_open_own(evt, flags, nameless, trace_open_asked(flags) ? TRACE_CALL_OPENED : TRACE_CALL_UNASKED))
+        submit_event_routed(evt, 1);
+    return 0;
+}
+
+/* security_path_mknod(directory, name, mode, device): such an open that may not create its
+ * file gets to security_file_open only when the file is there: the kernel asks here before it
+ * looks for a name that it has not cached. Then both leave an event. */
+SEC("fexit/security_path_mknod")
+int trace_refused_create(__u64 *ctx)
+{
+    __u32 zero = 0, scratch = TRACE_SCRATCH_REFUSED_CREATE;
+    __u64 name, key = bpf_get_current_pid_tgid();
+    struct trace_open_ctl *ctl = bpf_map_lookup_elem(&trace_open_ctl, &zero);
+    if (!(int)ctx[4] || !ctl || !(ctl->defer & TRACE_OPEN_FILE) || bpf_map_lookup_elem(&trace_open_pending, &key) || !trace_open_asked(0) ||
+        !should_trace(TRACE_EVENT_OPEN, SEV_INFO))
+        return 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &scratch);
+    if (!held)
+        return 0;
+    struct wafio_event *evt = &held->evt;
+    struct mount *mnt = trace_mount(BPF_CORE_READ((const struct path *)ctx[0], mnt));
+    bpf_probe_read_kernel(&name, sizeof(name), &ctx[1]); /* a number: trace_file_path takes no pointer */
+    __u32 nameless = trace_name_file(evt, trace_file_path(name, (__u64)mnt, scratch));
+    /* The flags of the open are not known here: O_WRONLY | O_CREAT. */
+    if (trace_open_own(evt, 0101, nameless, TRACE_CALL_OPENED)) {
+        trace_to_scratch(evt); /* trace_route scans the path there */
+        submit_event_routed(evt, 1);
+    }
+    return 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1670,7 +2017,6 @@ static __always_inline int trace_ksyscall_args(struct pt_regs *ctx, __u64 *a)
 /* An x32 task enters the same __x64_sys_<name> wrapper, but the syscall
  * tracepoints skip x32: an open entered here never gets its exit probe, so it
  * must not wait for one (kind 0). */
-#define TRACE_X32_SYSCALL_BIT 0x40000000
 static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32 kind)
 {
     struct pt_regs *regs = (struct pt_regs *)ctx->di;
@@ -1687,7 +2033,7 @@ static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* ── execve(): command execution ─────────────────────────────────────────── */
-static __always_inline int sys_enter_execve_args(const __u64 *a)
+static __always_inline int sys_enter_execve_args(const __u64 *a, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_EXECVE, SEV_INFO))
         return 0;
@@ -1700,9 +2046,10 @@ static __always_inline int sys_enter_execve_args(const __u64 *a)
 
     /* Read argv[1..TRACE_MAX_ARGS-1] into evt->args as NUL-separated strings
      * (see read_argv_into for the extraction and verifier-safety notes). */
-    const char * const *argv = (const char * const *)a[1];
+    const char *argv = (const char *)a[1];
+    trace_mark_call(evt, call);
     if (argv)
-        read_argv_into(evt, argv);
+        read_argv_into(evt, argv, call == TRACE_CALL_IA32 ? 4 : 8);
     trace_read_exec_path(evt, TRACE_AT_FDCWD, fn);
 
     /* Bump severity for suspicious executables */
@@ -1717,7 +2064,7 @@ SEC("tracepoint/syscalls/sys_enter_execve")
 int trace_sys_enter_execve(struct syscall_enter_ctx *ctx)
 {
     TRACE_TP_ARGS(a, ctx);
-    return sys_enter_execve_args(a);
+    return sys_enter_execve_args(a, 0);
 }
 
 #if TRACE_KSYSCALL
@@ -1725,12 +2072,12 @@ SEC("kprobe/sys_execve")
 int trace_ksys_execve(struct pt_regs *ctx)
 {
     TRACE_KSYSCALL_ARGS(a, ctx);
-    return sys_enter_execve_args(a);
+    return sys_enter_execve_args(a, 0);
 }
 #endif
 
 /* ── execveat(): command execution (alternate) ───────────────────────────── */
-static __always_inline int sys_enter_execveat_args(const __u64 *a)
+static __always_inline int sys_enter_execveat_args(const __u64 *a, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_EXECVEAT, SEV_INFO))
         return 0;
@@ -1744,9 +2091,10 @@ static __always_inline int sys_enter_execveat_args(const __u64 *a)
     const char *fn = (const char *)a[1];
 
     /* Capture argv[1..] the same way as execve (see read_argv_into). */
-    const char * const *argv = (const char * const *)a[2];
+    const char *argv = (const char *)a[2];
+    trace_mark_call(evt, call);
     if (argv)
-        read_argv_into(evt, argv);
+        read_argv_into(evt, argv, call == TRACE_CALL_IA32 ? 4 : 8);
     trace_read_exec_path(evt, evt->detail, fn);
 
     bump_stat(TRACE_EVENT_EXECVEAT);
@@ -1757,7 +2105,7 @@ SEC("tracepoint/syscalls/sys_enter_execveat")
 int trace_sys_enter_execveat(struct syscall_enter_ctx *ctx)
 {
     TRACE_TP_ARGS(a, ctx);
-    return sys_enter_execveat_args(a);
+    return sys_enter_execveat_args(a, 0);
 }
 
 #if TRACE_KSYSCALL
@@ -1765,7 +2113,7 @@ SEC("kprobe/sys_execveat")
 int trace_ksys_execveat(struct pt_regs *ctx)
 {
     TRACE_KSYSCALL_ARGS(a, ctx);
-    return sys_enter_execveat_args(a);
+    return sys_enter_execveat_args(a, 0);
 }
 #endif
 
@@ -2169,7 +2517,7 @@ int trace_sys_exit_creat(struct syscall_exit_ctx *ctx)
 
 /* ── unlink event: unlinkat() and unlink() ───────────────────────────────── */
 static __always_inline int
-trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
+trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_UNLINK, SEV_LOW))
         return 0;
@@ -2180,10 +2528,15 @@ trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
     evt->detail = dirfd;
     evt->flags  = flags;
 
+    trace_mark_call(evt, call);
     trace_read_path(evt, dirfd, fn);
 
     bump_stat(TRACE_EVENT_UNLINK);
-    return trace_path_submit(evt, fn, 0);
+    if (!call)
+        return trace_path_submit(evt, fn, 0);
+    enforce_check(evt); /* a 32-bit call has no exit probe to wait for */
+    submit_event(evt);
+    return 0;
 }
 
 /* The exit side of the path calls: a path the entry probe could not read
@@ -2263,7 +2616,7 @@ int trace_sys_exit_lchown(void *ctx)
 static __always_inline int sys_enter_unlinkat_args(const __u64 *a)
 {
     /* args[0]=dfd, args[1]=pathname, args[2]=flags */
-    return trace_unlink_path((__u32)a[0], (const char *)a[1], (__u32)a[2]);
+    return trace_unlink_path((__u32)a[0], (const char *)a[1], (__u32)a[2], 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_unlinkat")
@@ -2285,7 +2638,7 @@ int trace_ksys_unlinkat(struct pt_regs *ctx)
 static __always_inline int sys_enter_unlink_args(const __u64 *a)
 {
     /* args[0]=pathname */
-    return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0);
+    return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0, 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_unlink")
@@ -2354,7 +2707,7 @@ trace_rename_paths(__u32 old_dirfd, const char *old_name, __u32 new_dirfd,
     bump_stat(TRACE_EVENT_RENAME);
     if (!call)
         return trace_path_submit(evt, old_name, new_name);
-    enforce_check(evt); /* a link has no exit probe to wait for */
+    enforce_check(evt); /* a link and a 32-bit call have no exit probe to wait for */
     submit_event(evt);
     return 0;
 }
@@ -2517,6 +2870,74 @@ int trace_ksys_symlinkat(struct pt_regs *ctx)
     TRACE_KSYSCALL_ARGS(a, ctx);
     return sys_enter_symlinkat_args(a);
 }
+
+/* ── Unlink, rename and link through io_uring ──────────────────────────────
+ * io_uring always leaves these to a worker, which no system call of the program runs.
+ * The security functions have the directory and the names there, before the security
+ * modules decide. */
+static __always_inline int
+trace_uring_path(__u32 type, __u32 call, const struct path *dir, __u64 name, __u64 to, const char *text)
+{
+    struct trace_running running;
+    __u32 zero = 0;
+    if (!trace_running_call(&running) || running.nr != TRACE_NO_CALL || !should_trace(type, SEV_LOW))
+        return 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (!held)
+        return 0;
+    struct wafio_event *evt = &held->evt;
+    __u64 mnt = (__u64)trace_mount(BPF_CORE_READ(dir, mnt)); /* both names are on it */
+    init_event(evt, type, SEV_LOW);
+    evt->detail = TRACE_AT_FDCWD;
+    evt->aux = TRACE_AT_FDCWD;
+    trace_mark_call(evt, call);
+    if (text)
+        bpf_probe_read_kernel_str(evt->filename, sizeof(evt->filename), text);
+    else
+        evt->proc_flags |= trace_name_file(evt, trace_file_path(name, mnt, zero));
+    if (to) {
+        int start = trace_file_path(to, mnt, zero);
+        __u32 size = start > 0 ? sizeof(evt->args) - start : 0;
+        evt->args[0] = 0;
+        if (size) /* towards the start, so the path may overlap itself */
+            bpf_probe_read_kernel(evt->args, size & (sizeof(evt->args) - 1), &evt->args[start & (sizeof(evt->args) - 1)]);
+        else
+            evt->proc_flags |= TRACE_EVT_ARGS_CUT;
+        evt->filename[sizeof(evt->filename) - 1] = 0; /* trace_file_path may write there */
+    }
+    bump_stat(type);
+    submit_event(evt);
+    return 0;
+}
+
+/* security_path_unlink and security_path_rmdir(directory, name) */
+SEC("kprobe/security_path_unlink")
+int trace_uring_unlink(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_UNLINK, TRACE_CALL_URING, (const struct path *)ctx->di, ctx->si, 0, 0);
+}
+
+/* security_path_rename(directory, name, new directory, new name, flags) */
+SEC("kprobe/security_path_rename")
+int trace_uring_rename(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_URING, (const struct path *)ctx->di, ctx->si, ctx->cx, 0);
+}
+
+/* security_path_link(file, directory of the link, its name) */
+SEC("kprobe/security_path_link")
+int trace_uring_link(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_LINK, (const struct path *)ctx->si, ctx->di, ctx->dx, 0);
+}
+
+/* security_path_symlink(directory, name, text) */
+SEC("kprobe/security_path_symlink")
+int trace_uring_symlink(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_SYMLINK, (const struct path *)ctx->di, 0, ctx->si,
+                            (const char *)ctx->dx);
+}
 #endif
 
 /* Whether the caller is in the user namespace of the host. In any other one root is an
@@ -2527,20 +2948,34 @@ static __always_inline int trace_in_host_ns(void)
     return !BPF_CORE_READ(task, cred, user_ns, level);
 }
 
-/* The id that a host id has in the user namespace of the map, TRACE_ID_KEEP for none:
- * a call names the ids of its caller's namespace, cred and inodes hold the host's.
- * shortcut: none in a map of more than five ranges either (the kernel keeps those
+/* The id that a host id has in the user namespace of the map, TRACE_ID_KEEP for none and
+ * unread for a map that cannot be read: a call names the ids of its caller's namespace,
+ * cred and inodes hold the host's.
+ * shortcut: a map of more than five ranges is not read either (the kernel keeps those
  * in a sorted array), search map->forward if one shows up. */
-static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id)
+static __always_inline __u32 trace_ns_id(const struct uid_gid_map *map, __u32 id, __u32 unread)
 {
     struct uid_gid_extent e[5] = {};
-    if (BPF_CORE_READ(map, nr_extents) > 5 || bpf_core_read(e, sizeof(e), &map->extent))
-        return TRACE_ID_KEEP;
+    __u32 ranges = 0;
+    if (bpf_core_read(&ranges, sizeof(ranges), &map->nr_extents) || ranges > 5 ||
+        bpf_core_read(e, sizeof(e), &map->extent))
+        return unread;
     for (int i = 0; i < 5; i++) {
         if (id - e[i].lower_first < e[i].count)
             return e[i].first + (id - e[i].lower_first);
     }
     return TRACE_ID_KEEP;
+}
+
+/* The id that host root has in the caller's user namespace, for a gid if gid is set, and
+ * TRACE_ID_KEEP for none. 0 in the host's namespace and for a map that cannot be read. */
+static __always_inline __u32 trace_ns_host_root(int gid)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    const struct user_namespace *ns = BPF_CORE_READ(task, cred, user_ns);
+    if (trace_in_host_ns())
+        return 0;
+    return trace_ns_id(gid ? &ns->gid_map : &ns->uid_map, 0, 0);
 }
 
 /* A file of devpts, which holds the pseudo terminals and nothing else. sudo, sshd and
@@ -2673,8 +3108,12 @@ int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
     struct wafio_event *evt = new_event(TRACE_EVENT_CHMOD, SEV_LOW);
     if (!evt) return 0;
 
-    /* A package manager sets the set-ID bits it unpacks this way, as root. */
-    if ((mode & 06000) && trace_in_host_ns() && !trace_is_pts(file))
+    /* A package manager sets the set-ID bits it unpacks this way, as root. In another user
+     * namespace a gained bit counts on a file of host root's, or of its group. */
+    __u32 gained = mode & ~BPF_CORE_READ(file, f_inode, i_mode);
+    if ((mode & 06000) && !trace_is_pts(file) &&
+        (trace_in_host_ns() || ((gained & 04000) && !BPF_CORE_READ(file, f_inode, i_uid.val)) ||
+         ((gained & 02000) && !BPF_CORE_READ(file, f_inode, i_gid.val))))
         evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
     evt->detail = (__u32)ctx->args[0];
     evt->flags  = mode;
@@ -2708,8 +3147,11 @@ trace_chown_path(__u32 dirfd, const char *fn, __u32 uid, __u32 gid, __u32 call)
     /* Changing ownership to root → high. tar and dpkg run as root and do it with
      * lchown for every file they unpack. */
     if (uid == 0 && (!call || (evt->uid != 0 && trace_in_host_ns())) &&
-        !trace_is_pts_path(evt->filename))
+        !trace_is_pts_path(evt->filename)) {
         evt->severity = SEV_HIGH;
+        if (trace_ns_host_root(0) != 0) /* 0 is another user than host root there */
+            evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
+    }
 
     bump_stat(TRACE_EVENT_CHOWN);
     return trace_path_submit(evt, fn, 0);
@@ -2790,7 +3232,7 @@ int trace_sys_enter_fchown(struct syscall_enter_ctx *ctx)
     struct file *file = trace_fd_file(ctx->args[0]);
     struct task_struct *task = (void *)bpf_get_current_task();
     const struct user_namespace *ns = BPF_CORE_READ(task, cred, user_ns);
-    if (!file || trace_ns_id(&ns->uid_map, BPF_CORE_READ(file, f_inode, i_uid.val)) == uid)
+    if (!file || trace_ns_id(&ns->uid_map, BPF_CORE_READ(file, f_inode, i_uid.val), TRACE_ID_KEEP) == uid)
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CHOWN, SEV_LOW);
@@ -2828,7 +3270,7 @@ static __always_inline void trace_set_addr(struct wafio_event *evt, const struct
 
 /* The socket address at sa, into the event. An address that cannot be read marks
  * it TRACE_EVT_ARGS_UNREADABLE and leaves the family 0. */
-static __always_inline void trace_read_addr(struct wafio_event *evt, const void *sa)
+static __always_inline struct trace_sockaddr_in6 trace_read_addr(struct wafio_event *evt, const void *sa)
 {
     struct trace_sockaddr_in6 a = {};
     long bad = bpf_probe_read_user(&a.sin6_family, sizeof(a.sin6_family), sa);
@@ -2840,6 +3282,71 @@ static __always_inline void trace_read_addr(struct wafio_event *evt, const void 
         evt->proc_flags |= TRACE_EVT_ARGS_UNREADABLE;
     else
         trace_set_addr(evt, &a);
+    return a;
+}
+
+/* An address as struct trace_called has it. The kernel sends to an IPv4 address on an IPv6
+ * socket (::ffff:0:0/96) as to the IPv4 one. */
+static __always_inline void trace_addr_words(__u64 *to, const struct trace_sockaddr_in6 *a)
+{
+    const __u32 *w = (const __u32 *)a; /* family and port, IPv4 address, IPv6 address */
+    to[0] = w[0];
+    to[1] = w[1];
+    to[2] = 0;
+    if (a->sin6_family != 10)
+        return;
+    if (!w[2] && !w[3] && w[4] == 0xffff0000) {
+        to[0] = (w[0] & 0xffff0000) | 2;
+        to[1] = w[5];
+    } else {
+        to[1] = w[2] | (__u64)w[3] << 32;
+        to[2] = w[4] | (__u64)w[5] << 32;
+    }
+}
+
+static __always_inline struct trace_called *trace_called_slot(__u64 thread)
+{
+    __u32 slot = (__u32)thread & (TRACE_CALLED_SLOTS - 1);
+    return bpf_map_lookup_elem(&trace_called, &slot);
+}
+
+/* This thread enters a call that has an event. */
+static __always_inline void trace_call_enters(__u64 nr, const struct trace_sockaddr_in6 *a)
+{
+    __u64 thread = bpf_get_current_pid_tgid();
+    struct trace_called *c = trace_called_slot(thread);
+    if (!c)
+        return;
+    c->nr = nr;
+    if (a)
+        trace_addr_words(c->to, a);
+    c->thread = thread;
+}
+
+/* The call nr that this thread is in, if it has an event, else 0. */
+static __always_inline struct trace_called *trace_call_noted(__u64 nr)
+{
+    __u64 thread = bpf_get_current_pid_tgid();
+    struct trace_called *c = trace_called_slot(thread);
+    return c && c->thread == thread && c->nr == nr ? c : 0;
+}
+
+static __always_inline int trace_called_to(const struct trace_called *c, const struct trace_sockaddr_in6 *a)
+{
+    __u64 to[3];
+    trace_addr_words(to, a);
+    return c->to[0] == to[0] && c->to[1] == to[1] && c->to[2] == to[2];
+}
+
+/* Whether this thread is in such a call, with that address when one is given: once for
+ * each call. */
+static __always_inline int trace_call_arrives(__u64 nr, const struct trace_sockaddr_in6 *a)
+{
+    struct trace_called *c = trace_call_noted(nr);
+    if (!c || (a && !trace_called_to(c, a)))
+        return 0;
+    c->thread = 0;
+    return 1;
 }
 
 /* ── connect(): outbound connection ──────────────────────────────────────── */
@@ -2871,7 +3378,8 @@ int trace_sys_enter_connect(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->detail = (__u32)ctx->args[0]; /* fd */
-    trace_read_addr(evt, sa_ptr);
+    struct trace_sockaddr_in6 to = trace_read_addr(evt, sa_ptr);
+    trace_call_enters(TRACE_NR_CONNECT, &to); /* until trace_sys_exit_connect */
     return trace_connect_submit(evt);
 }
 
@@ -2898,6 +3406,7 @@ SEC("tracepoint/syscalls/sys_enter_accept4")
 int trace_sys_enter_accept4(struct syscall_enter_ctx *ctx)
 {
     /* args[0]=fd, args[1]=addr, args[2]=addrlen, args[3]=flags */
+    trace_call_enters(TRACE_NR_ACCEPT4, 0);
     return trace_accept(ctx->args[0], ctx->args[3], 0);
 }
 
@@ -3001,7 +3510,8 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
 
     evt->detail = (__u32)ctx->args[0]; /* fd */
     evt->flags  = (__u32)ctx->args[2]; /* datagram length (capped) */
-    trace_read_addr(evt, sa_ptr);
+    struct trace_sockaddr_in6 to = trace_read_addr(evt, sa_ptr);
+    trace_call_enters(TRACE_NR_SENDTO, &to);
 
     bump_stat(TRACE_EVENT_SENDTO);
     enforce_check(evt);
@@ -3015,41 +3525,10 @@ int trace_sys_enter_sendto(struct syscall_enter_ctx *ctx)
  * sockets and open connections. Kprobes on the UDP, raw, ping and TCP functions
  * cost those nothing, and see every message of a sendmmsg and what io_uring and
  * 32-bit programs send, with the address the kernel uses. */
-#define TRACE_NR_ACCEPT   43
-#define TRACE_NR_SENDTO   44
-#define TRACE_NR_SENDMSG  46
-#define TRACE_NR_ACCEPT4  288
-#define TRACE_NR_SENDMMSG 307
-#define TRACE_NO_FD       ((__u32)-1)
-
-/* The running system call: its number, and its first argument when that is the
- * socket. A kernel thread runs none: its saved registers are not those of a program. */
-struct trace_running {
-    __u64 nr;
-    __u32 fd;
-};
-
-static __always_inline int trace_running_call(struct trace_running *c)
-{
-    struct task_struct *task = (void *)bpf_get_current_task();
-    struct pt_regs *regs;
-    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
-        regs = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
-    else /* before Linux 5.15: the top of the 16 KiB kernel stack */
-        regs = (struct pt_regs *)((char *)BPF_CORE_READ(task, stack) + 16384 -
-                                  bpf_core_type_size(struct pt_regs));
-    if ((BPF_CORE_READ(regs, cs) & 3) != 3) /* the privilege level of user code */
-        return 0;
-    c->nr = BPF_CORE_READ(regs, orig_ax);
-    c->fd = TRACE_NO_FD;
-    if (c->nr == TRACE_NR_ACCEPT || c->nr == TRACE_NR_SENDTO || c->nr == TRACE_NR_SENDMSG ||
-        c->nr == TRACE_NR_SENDMMSG)
-        c->fd = (__u32)BPF_CORE_READ(regs, di);
-    return 1;
-}
 
 /* Whether the address of a protocol function is one it sends to itself: the IPv6
- * functions pass an IPv4 one on to their IPv4 twin, which takes no family as IPv4. */
+ * functions pass an IPv4 one on to their IPv4 twin, which takes no family as IPv4.
+ * family 0: an IPv6 address on its way to either. */
 static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const void *sa, __u16 family)
 {
     bpf_probe_read_kernel(a, sizeof(*a), sa);
@@ -3062,13 +3541,29 @@ static __always_inline int trace_own_addr(struct trace_sockaddr_in6 *a, const vo
         return 1;
     }
     const __u32 *w = (const __u32 *)a->sin6_addr;
-    return a->sin6_family == 10 && (w[0] || w[1] || w[2] != 0xffff0000 /* ::ffff:0:0/96 */);
+    return a->sin6_family == 10 && (!family || w[0] || w[1] || w[2] != 0xffff0000 /* ::ffff:0:0/96 */);
+}
+
+/* The descriptor that the running call names, if that is the socket sk: io_uring has its
+ * socket from elsewhere. The TCP sockets of an MPTCP one are not known by a descriptor. */
+static __always_inline __u32 trace_call_fd(const struct trace_running *c, const struct sock *sk)
+{
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct fdtable *table = BPF_CORE_READ(task, files, fdt);
+    struct file *file = 0;
+    if (c->fd == TRACE_NO_FD || c->fd >= BPF_CORE_READ(table, max_fds))
+        return TRACE_NO_FD;
+    bpf_probe_read_kernel(&file, sizeof(file), BPF_CORE_READ(table, fd) + c->fd);
+    struct socket *socket = BPF_CORE_READ(file, private_data);
+    const struct sock *own = BPF_CORE_READ(socket, sk);
+    return own == sk || BPF_CORE_READ(own, sk_protocol) == IPPROTO_MPTCP ? c->fd : TRACE_NO_FD;
 }
 
 /* <protocol>_sendmsg(sk, msg, len). A send on a connected socket names no address
  * and stops at one read. A DNS or QUIC server names one in every reply:
  * TRACE_SENDMSG_PER_SEC of a process are recorded. */
-static __always_inline int trace_proto_send(const struct msghdr *msg, __u32 len, __u16 family)
+static __always_inline int
+trace_proto_send(const struct sock *sk, const struct msghdr *msg, __u32 len, __u16 family, __u32 scratch)
 {
     const void *sa = BPF_CORE_READ(msg, msg_name);
     if (!sa)
@@ -3076,17 +3571,19 @@ static __always_inline int trace_proto_send(const struct msghdr *msg, __u32 len,
     struct trace_sockaddr_in6 to;
     struct trace_running call;
     if (!trace_own_addr(&to, sa, family) || !trace_running_call(&call) ||
-        call.nr == TRACE_NR_SENDTO /* trace_sys_enter_sendto has it */)
+        (call.nr == TRACE_NR_SENDTO && (trace_call_arrives(TRACE_NR_SENDTO, &to) ||
+                                        !should_trace(TRACE_EVENT_SENDTO, SEV_INFO))))
         return 0;
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;
     if (trace_rate_over(&trace_send_rates, &tgid, TRACE_SENDMSG_PER_SEC) ||
         !should_trace(TRACE_EVENT_SENDTO, SEV_INFO))
         return 0;
 
-    struct wafio_event *evt = new_event(TRACE_EVENT_SENDTO, SEV_INFO);
+    struct wafio_event *evt = bpf_map_lookup_elem(&trace_scratch, &scratch);
     if (!evt) return 0;
+    init_event(evt, TRACE_EVENT_SENDTO, SEV_INFO);
 
-    evt->detail = call.fd;
+    evt->detail = trace_call_fd(&call, sk);
     evt->flags  = len;
     trace_mark_call(evt, TRACE_CALL_SENDMSG);
     trace_set_addr(evt, &to);
@@ -3100,41 +3597,76 @@ static __always_inline int trace_proto_send(const struct msghdr *msg, __u32 len,
 SEC("kprobe/udp_sendmsg")
 int trace_ipv4_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 2);
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
 }
 
 /* raw_sendmsg on a kernel that refuses the kprobe because a module has a function of
- * that name too (can_raw). This program names the kernel's own by its type. */
+ * that name too (can_raw). This link takes the kernel's own. */
+SEC("kprobe.multi")
+int trace_raw_sendmsg_multi(struct pt_regs *ctx)
+{
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
+}
+
+/* The same on a kernel without that link: before 5.18, or built without fprobe. With full
+ * preemption the kernel skips it on a CPU where another thread was stopped inside it. */
 SEC("fentry/raw_sendmsg")
 int trace_raw_sendmsg(__u64 *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx[1], (__u32)ctx[2], 2);
+    return trace_proto_send((const struct sock *)ctx[0], (const struct msghdr *)ctx[1], (__u32)ctx[2], 2,
+                            TRACE_SCRATCH_RAW_SEND);
+}
+
+/* security_socket_sendmsg(socket, message, length): a send that a security module refuses
+ * gets to no protocol. Every write to a socket passes here, so the agent attaches this
+ * program when Kill blocking is turned on (sendProbe). */
+SEC("fexit/security_socket_sendmsg")
+int trace_refused_send(__u64 *ctx)
+{
+    const struct msghdr *msg = (const struct msghdr *)ctx[1];
+    __u16 family = 0;
+    if (!(int)ctx[3])
+        return 0;
+    bpf_probe_read_kernel(&family, sizeof(family), BPF_CORE_READ(msg, msg_name));
+    return trace_proto_send(BPF_CORE_READ((struct socket *)ctx[0], sk), msg, (__u32)ctx[2], family == 10 ? 0 : 2,
+                            TRACE_SCRATCH_REFUSED_SEND);
 }
 
 SEC("kprobe/udpv6_sendmsg")
 int trace_ipv6_sendmsg(struct pt_regs *ctx)
 {
-    return trace_proto_send((const struct msghdr *)ctx->si, (__u32)ctx->dx, 10);
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 10, 0);
 }
 
-/* tcp_v4_connect and tcp_v6_connect(sk, address, length): connect() comes here too,
- * a request in the socket tells a send with MSG_FASTOPEN. */
-static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
+/* Whether a program made the socket, or the kernel made it for the MPTCP one of a program. */
+static __always_inline int trace_program_socket(struct tcp_sock *tp)
+{
+    if (bpf_core_field_exists(tp->is_mptcp) && BPF_CORE_READ(tp, is_mptcp))
+        return 1;
+    return !BPF_CORE_READ_BITFIELD_PROBED((struct sock *)tp, sk_kern_sock);
+}
+
+/* tcp_v4_connect and tcp_v6_connect(sk, address, length): a send with MSG_FASTOPEN, told
+ * by a request in the socket, and a connection that has no event yet, as for a mount.
+ * trace_socket_connect marks the ones it recorded. A connection that was refused leaves
+ * its mark behind, which must not hide one that the kernel makes later. */
+static __always_inline int trace_tcp_connect(struct pt_regs *ctx, __u16 family)
 {
     struct tcp_sock *tp = (struct tcp_sock *)ctx->di;
-    if (!BPF_CORE_READ(tp, fastopen_req))
-        return 0;
+    int fastopen = BPF_CORE_READ(tp, fastopen_req) != 0;
     struct trace_sockaddr_in6 to;
     struct trace_running call;
-    if (!trace_own_addr(&to, (const void *)ctx->si, family) || !trace_running_call(&call) ||
+    if (!trace_running_call(&call) || !trace_own_addr(&to, (const void *)ctx->si, family) ||
+        (call.nr == TRACE_NR_CONNECT && trace_call_arrives(TRACE_NR_CONNECT, 0)) ||
+        (!fastopen && trace_program_socket(tp) && trace_call_arrives(TRACE_NR_CONNECTS, 0)) ||
         !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
         return 0;
 
     struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
     if (!evt) return 0;
 
-    evt->detail = call.fd;
-    trace_mark_call(evt, TRACE_CALL_FASTOPEN);
+    evt->detail = trace_call_fd(&call, (const struct sock *)ctx->di);
+    trace_mark_call(evt, fastopen ? TRACE_CALL_FASTOPEN : TRACE_CALL_CONNECTED);
     trace_set_addr(evt, &to);
     return trace_connect_submit(evt);
 }
@@ -3142,13 +3674,57 @@ static __always_inline int trace_fastopen(struct pt_regs *ctx, __u16 family)
 SEC("kprobe/tcp_v4_connect")
 int trace_ipv4_fastopen(struct pt_regs *ctx)
 {
-    return trace_fastopen(ctx, 2);
+    return trace_tcp_connect(ctx, 2);
 }
 
 SEC("kprobe/tcp_v6_connect")
 int trace_ipv6_fastopen(struct pt_regs *ctx)
 {
-    return trace_fastopen(ctx, 10);
+    return trace_tcp_connect(ctx, 10);
+}
+
+/* security_socket_connect(socket, address, length): a connect of a 32-bit program or
+ * through io_uring, and the address that the kernel took when it is not the one that
+ * trace_sys_enter_connect read: the program can change it, or its page was not in memory.
+ * The security modules decide after this, so a connect they refuse has its event too. A
+ * cgroup program, which may send every connection of a host elsewhere, changes the address
+ * later. */
+SEC("kprobe/security_socket_connect")
+int trace_socket_connect(struct pt_regs *ctx)
+{
+    struct trace_sockaddr_in6 to = {};
+    struct trace_running call;
+    __u32 len = (__u32)ctx->dx;
+    bpf_probe_read_kernel(&to.sin6_family, sizeof(to.sin6_family), (const void *)ctx->si);
+    if (to.sin6_family == 2 ? len < sizeof(struct trace_sockaddr_in)
+                            : to.sin6_family != 10 || len < TRACE_SOCKADDR_IN6_MIN)
+        return 0;
+    if (!trace_running_call(&call) || !should_trace(TRACE_EVENT_CONNECT, SEV_INFO))
+        return 0;
+    bpf_probe_read_kernel(&to, TRACE_SOCKADDR_IN6_MIN, (const void *)ctx->si);
+    struct socket *socket = (struct socket *)ctx->di;
+    const struct sock *sk = BPF_CORE_READ(socket, sk);
+    struct trace_called *c = trace_call_noted(TRACE_NR_CONNECT);
+    if (c && call.nr == TRACE_NR_CONNECT) {
+        if (trace_called_to(c, &to))
+            return 0;
+    } else {
+        __u16 protocol = BPF_CORE_READ(sk, sk_protocol);
+        if (protocol == IPPROTO_TCP || protocol == IPPROTO_MPTCP) {
+            /* io_uring comes again for the result of a connection that is under way. */
+            if (BPF_CORE_READ(socket, state) == SS_CONNECTING)
+                return 0;
+            trace_call_enters(TRACE_NR_CONNECTS, 0); /* for trace_tcp_connect */
+        }
+    }
+
+    struct wafio_event *evt = new_event(TRACE_EVENT_CONNECT, SEV_INFO);
+    if (!evt) return 0;
+
+    evt->detail = trace_call_fd(&call, sk);
+    trace_mark_call(evt, TRACE_CALL_CONNECTED);
+    trace_set_addr(evt, &to);
+    return trace_connect_submit(evt);
 }
 
 /* The accept of a TCP listener; trace_sys_enter_accept4 has the other call. */
@@ -3156,9 +3732,12 @@ SEC("kprobe/inet_csk_accept")
 int trace_inet_accept(struct pt_regs *ctx)
 {
     struct trace_running call;
-    if (!trace_running_call(&call) || call.nr == TRACE_NR_ACCEPT4)
+    if (!trace_running_call(&call))
         return 0;
-    return trace_accept(call.fd, 0, TRACE_CALL_ACCEPT);
+    __u32 fd = trace_call_fd(&call, (const struct sock *)ctx->di);
+    if (call.nr == TRACE_NR_ACCEPT4 && fd != TRACE_NO_FD && trace_call_arrives(TRACE_NR_ACCEPT4, 0))
+        return 0;
+    return trace_accept(fd, 0, TRACE_CALL_ACCEPT);
 }
 #endif
 
@@ -3237,6 +3816,7 @@ int trace_sys_exit_execve(struct syscall_exit_ctx *ctx)
 SEC("tracepoint/syscalls/sys_exit_connect")
 int trace_sys_exit_connect(struct syscall_exit_ctx *ctx)
 {
+    trace_call_arrives(TRACE_NR_CONNECT, 0); /* one of another protocol, or refused early */
     if (!should_trace(TRACE_EVENT_CONNECT_EXIT, SEV_INFO))
         return 0;
 
@@ -3279,7 +3859,8 @@ trace_set_ids(__u32 type, const __u32 *old, const __u32 *want, __u32 call)
         trace_in_host_ns())
         sev = type == TRACE_EVENT_SETUID ? SEV_CRITICAL : SEV_HIGH;
     else if (want[0] != TRACE_ID_KEEP &&
-             want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0]))
+             want[0] != trace_ns_id(type == TRACE_EVENT_SETUID ? &ns->uid_map : &ns->gid_map, old[0],
+                                     TRACE_ID_KEEP))
         sev = SEV_LOW;
     else
         return 0;
@@ -3361,6 +3942,8 @@ int trace_sys_enter_setuid(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->detail = target_uid;
+    if (sev == SEV_CRITICAL && trace_ns_host_root(0) != 0)
+        evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
 
     bump_stat(TRACE_EVENT_SETUID);
     enforce_check(evt);
@@ -3386,6 +3969,8 @@ int trace_sys_enter_setgid(struct syscall_enter_ctx *ctx)
     if (!evt) return 0;
 
     evt->detail = target_gid;
+    if (sev == SEV_HIGH && trace_ns_host_root(1) != 0)
+        evt->proc_flags |= TRACE_EVT_NO_HOST_RIGHT;
 
     bump_stat(TRACE_EVENT_SETGID);
     enforce_check(evt);
@@ -3806,10 +4391,49 @@ static __always_inline int trace_abi32(struct pt_regs *ctx)
     return 0;
 }
 
+/* The calls of a 32-bit program that run, delete, rename or link a file, by their i386 number.
+ * The kernel takes the lower half of each register. */
+static __always_inline int trace_ia32(struct pt_regs *ctx)
+{
+    struct pt_regs *regs = (struct pt_regs *)ctx->di;
+    __u64 a[5] = { (__u32)BPF_CORE_READ(regs, bx), (__u32)BPF_CORE_READ(regs, cx),
+                   (__u32)BPF_CORE_READ(regs, dx), (__u32)BPF_CORE_READ(regs, si),
+                   (__u32)BPF_CORE_READ(regs, di) };
+    trace_abi32(ctx);
+    switch ((__u32)BPF_CORE_READ(regs, orig_ax)) {
+    case 11: /* execve */
+        return sys_enter_execve_args(a, TRACE_CALL_IA32);
+    case 358: /* execveat */
+        return sys_enter_execveat_args(a, TRACE_CALL_IA32);
+    case 10: /* unlink */
+        return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0, TRACE_CALL_IA32);
+    case 301: /* unlinkat */
+        return trace_unlink_path(a[0], (const char *)a[1], a[2], TRACE_CALL_IA32);
+    case 38: /* rename */
+        return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0], TRACE_AT_FDCWD,
+                                  (const char *)a[1], 0, TRACE_CALL_IA32);
+    case 302: /* renameat */
+        return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], 0,
+                                  TRACE_CALL_IA32);
+    case 353: /* renameat2 */
+        return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], a[4],
+                                  TRACE_CALL_IA32);
+    case 9: /* link */
+        return sys_enter_link_args(a);
+    case 303: /* linkat */
+        return sys_enter_linkat_args(a);
+    case 83: /* symlink */
+        return sys_enter_symlink_args(a);
+    case 304: /* symlinkat */
+        return sys_enter_symlinkat_args(a);
+    }
+    return 0;
+}
+
 SEC("kprobe/ia32_sys_call")
 int trace_ia32_sys_call(struct pt_regs *ctx)
 {
-    return trace_abi32(ctx);
+    return trace_ia32(ctx);
 }
 
 /* The 32-bit functions of the traced calls (ia32Syscalls), for a kernel that allows no
@@ -3817,7 +4441,7 @@ int trace_ia32_sys_call(struct pt_regs *ctx)
 SEC("kprobe.multi")
 int trace_ia32_sys_functions(struct pt_regs *ctx)
 {
-    return trace_abi32(ctx);
+    return trace_ia32(ctx);
 }
 
 SEC("kprobe/x32_sys_call")

@@ -31,8 +31,8 @@ After=network.target
 [Service]
 Type=simple
 User=root
-# Member of wafio so the local API token can be made group-readable.
-# Root holds no CAP_CHOWN here, so it can only hand the file to a group it is
+# Member of wafio so the jail-push token can be handed to the WAF agent.
+# Root holds no CAP_CHOWN here, so it can only hand a file to a group it is
 # in. Set WAFIO_LOCAL_API_TOKEN_GROUP=wafio in the env file to use it.
 SupplementaryGroups=wafio
 EnvironmentFile=-/etc/wafio/host-agent.env
@@ -68,12 +68,13 @@ ProtectHome=yes
 BindReadOnlyPaths=-/etc/wafio/certs/host/client.crt -/etc/wafio/certs/host/client.key -/etc/wafio/certs/host/ca.crt
 RestrictSUIDSGID=yes
 LockPersonality=yes
-# Local API token, regenerated each start: /run/wafio/host-agent.token (0600).
-# Every call to 127.0.0.1:18089 except /healthz needs
-#   Authorization: Bearer $(sudo cat /run/wafio/host-agent.token)
-# Other wafio units may use /run/wafio. /run/wafio-host-agent is this unit's
-# alone: the last good firewall policy goes there when /var/lib cannot be
-# written.
+# Local API tokens, new at each start. Every call to 127.0.0.1:18089 except
+# /healthz needs
+#   Authorization: Bearer $(sudo cat /run/wafio-host-agent/host-agent.token)
+# /run/wafio/host-agent.token holds the token that only adds jail entries, for
+# the WAF agent. Other wafio units may use /run/wafio. /run/wafio-host-agent is
+# this unit's alone (the agent makes it 0700): the full token, and the last
+# good firewall policy when /var/lib cannot be written.
 RuntimeDirectory=wafio wafio-host-agent
 RuntimeDirectoryMode=0755
 # Keep both across stops.

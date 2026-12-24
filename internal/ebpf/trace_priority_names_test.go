@@ -40,6 +40,8 @@ func TestKillCandidateOpenNames(t *testing.T) {
 		), nameSet()},
 		{"no filename: the files raised to high", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", MatchComm: "cat"}),
 			nameSet("shadow")},
+		{"no filename, full coverage: writes of the files raised for a write too", policySet(EnforcementPolicy{Enabled: true, Action: "kill", MinSeverity: "high", EnforcementCoverage: "full"}),
+			map[string]uint8{"shadow": traceNameAny, "passwd": traceNameWrite, "sudoers": traceNameWrite, "sudoers.d": traceNameWrite}},
 		{"no filename: the files raised to medium", policySet(EnforcementPolicy{Enabled: true, Action: "kill", EventTypes: []string{"openat"}, MinSeverity: "medium"}),
 			map[string]uint8{"shadow": traceNameAny, "gshadow": traceNameRelative, "master.passwd": traceNameRelative}},
 		{"a term beside the raised name routes any path", policySet(

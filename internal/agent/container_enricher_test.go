@@ -125,6 +125,35 @@ func TestDockerEventDecode(t *testing.T) {
 	}
 }
 
+// The last events of a container are read after the runtime dropped it,
+// whether an event or a refresh said so.
+func TestRemovedContainerStillNamesItsLastEvents(t *testing.T) {
+	const cgroupID = 42
+	for name, drop := range map[string]func(*ContainerEnricher){
+		"event":   func(e *ContainerEnricher) { e.evictContainer(testContainerID) },
+		"refresh": func(e *ContainerEnricher) { e.applySnapshot(nil) },
+	} {
+		e := NewContainerEnricher()
+		info := &ContainerInfo{ContainerID: testContainerID, ContainerName: "web", CgroupIDs: []uint64{cgroupID}}
+		e.applySnapshot([]*ContainerInfo{info})
+		drop(e)
+		e.applySnapshot(nil) // the next refresh
+		if got, known := e.EnrichCached(cgroupID); got != info || !known {
+			t.Errorf("%s: just after the removal: %v, known %t", name, got, known)
+		}
+		if e.EnrichByShortID(testContainerID) != nil {
+			t.Errorf("%s: the removed container is still listed", name)
+		}
+		e.mu.Lock()
+		info.removedAt = time.Now().Add(-removedContainerKept)
+		e.mu.Unlock()
+		e.applySnapshot(nil)
+		if got, _ := e.EnrichCached(cgroupID); got != nil {
+			t.Errorf("%s: named after %s", name, removedContainerKept)
+		}
+	}
+}
+
 // The event stream lives longer than the timeout of the runtime requests.
 func TestEventStreamOutlivesTheRequestTimeout(t *testing.T) {
 	events := make(chan string, 1)

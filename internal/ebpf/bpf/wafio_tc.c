@@ -34,6 +34,14 @@ struct {
     __type(value, __u32);
 } wafio_other_proto SEC(".maps");
 
+/* The users of the agents, for CP_EGRESS_AGENTS. Root needs no entry. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 16);
+    __type(key, __u32);
+    __type(value, __u32);
+} wafio_agent_uids SEC(".maps");
+
 /* Global configuration: shared with XDP */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -521,6 +529,18 @@ tc_control_plane(struct ip_key *dst, __be16 dport, __u8 proto) {
     return bpf_map_lookup_elem(&wafio_cp_endpoints, &k) != NULL;
 }
 
+/* tc_cp_opener: the sender may open a connection to the control plane. A
+ * forwarded packet has no socket here, so its process cannot be told. */
+static __always_inline int
+tc_cp_opener(struct __sk_buff *skb) {
+    __u32 key = 0;
+    struct port_policy_config *pcfg = bpf_map_lookup_elem(&wafio_port_policy_config, &key);
+    if (!pcfg || ((pcfg->other_proto >> 16) & 0xff) != CP_EGRESS_AGENTS || !skb->sk)
+        return 1;
+    key = bpf_get_socket_uid(skb);
+    return key == 0 || bpf_map_lookup_elem(&wafio_agent_uids, &key) != NULL;
+}
+
 #define INBOUND_ABSENT  0 /* no entry in either direction */
 #define INBOUND_FRESH   1
 #define INBOUND_STALE   2
@@ -598,7 +618,8 @@ tc_inbound_state(struct ip_key *local, struct ip_key *remote,
     ik.sport = rport;
     ik.dport = lport;
     ik.proto = proto;
-    struct conn_val *iv = bpf_map_lookup_elem(&wafio_conntrack, &ik);
+    struct conn_val *iv = conntrack_in(proto) ? conntrack_in_lookup(&ik)
+                                              : bpf_map_lookup_elem(&wafio_conntrack, &ik);
     if (!iv)
         return INBOUND_ABSENT;
     __u32 handshake = tcp_flags & 0x16; /* SYN, RST, ACK */
@@ -938,12 +959,25 @@ tc_adopt_inbound(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *ck
 /* tc_host_segment: the host sent a TCP segment on an inbound
  * connection XDP tracks. A reset closes it (tcp_state 3), a FIN starts the
  * close (2), a SYN-ACK starts a new connection on the ports of a closed one;
- * any other segment marks CONN_HOST_ACKED, which the XDP per-IP rate limit
- * requires before it spares the connection. Plain read-modify-write, as
- * elsewhere. Out of line, returning nothing the caller reads, so its branches
- * do not multiply the egress program's verifier states. */
+ * the first segment that only an accepted connection sends marks
+ * CONN_HOST_ACKED, which the XDP per-IP rate limit requires before it spares
+ * the connection: data, a FIN, or an ACK past the client's SYN. The answer of a
+ * half-open one to a stray segment is a bare ACK of that SYN. This holds for a
+ * container's server too, whose socket no lookup here finds. Plain
+ * read-modify-write, as elsewhere. Out of line, returning nothing the caller
+ * reads, so its branches do not multiply the egress program's verifier states. */
 static __noinline int
-tc_host_segment(struct conn_val *iv, __u32 tcp_flags) {
+tc_host_segment(struct __sk_buff *skb, struct conn_val *iv, __u32 network_offset, __u32 l4_offset,
+                __u32 tcp_flags) {
+    struct {
+        __be32 ack_seq;
+        __u8 doff, flags;
+        __be16 window;
+    } h;
+    struct {
+        __u8 version, tos;
+        __be16 tot_len;
+    } ip;
     if (tcp_flags & 0x04) {
         iv->tcp_state = 3;
         return 0;
@@ -953,13 +987,32 @@ tc_host_segment(struct conn_val *iv, __u32 tcp_flags) {
             iv->first_seen_ns = bpf_ktime_get_ns();
             iv->tcp_state = 0;
         }
-        iv->flags_seen &= ~CONN_HOST_ACKED;
+        iv->flags_seen &= ~(CONN_HOST_ACKED | CONN_SYN_ACKED);
+    } else {
+        if (tcp_flags & 0x01)
+            iv->tcp_state = 2;
+        if (iv->flags_seen & CONN_HOST_ACKED)
+            return 0;
+    }
+    if (bpf_skb_load_bytes(skb, l4_offset + 8, &h, sizeof(h)))
+        return 0;
+    __u32 acked = (bpf_ntohl(h.ack_seq) << 8) & CONN_SYN_ACKED;
+    if (tcp_flags & 0x02) {
+        iv->flags_seen |= acked;
         return 0;
     }
-    if (tcp_flags & 0x01)
-        iv->tcp_state = 2;
-    if (!(iv->flags_seen & CONN_HOST_ACKED))
-        iv->flags_seen |= CONN_HOST_ACKED;
+    if (!(tcp_flags & 0x01) && acked == (iv->flags_seen & CONN_SYN_ACKED)) {
+        /* A bridged guest's short IPv4 frame can end with padding, which is no
+         * data. A total length of 0 is a packet too long for the field. */
+        if (bpf_skb_load_bytes(skb, network_offset, &ip, sizeof(ip)))
+            return 0;
+        __u32 end = skb->len;
+        if (ip.version >> 4 == 4 && ip.tot_len)
+            end = network_offset + bpf_ntohs(ip.tot_len);
+        if (end <= l4_offset + (h.doff >> 4) * 4)
+            return 0;
+    }
+    iv->flags_seen |= CONN_HOST_ACKED;
     return 0;
 }
 
@@ -1084,7 +1137,8 @@ tc_ingress_cut(struct __sk_buff *skb, __u32 network_offset, __u32 eth_proto) {
 
     __u64 now_ns = bpf_ktime_get_ns();
     ck.proto = proto;
-    struct conn_val *cut = bpf_map_lookup_elem(&wafio_conntrack, &ck);
+    struct conn_val *cut = conntrack_in_shared ? conntrack_in_lookup(&ck)
+                                               : bpf_map_lookup_elem(&wafio_conntrack, &ck);
     if (!cut || !ct_fresh(now_ns, cut->last_seen_ns, L4_CUT_TTL_NS))
         return TC_ACT_OK;
 
@@ -1154,7 +1208,8 @@ tc_egress_other(struct __sk_buff *skb, __u32 l4_offset, __u32 network_offset) {
         __builtin_memcpy(&b->rk.src, &b->ik.dst, sizeof(b->rk.src));
         __builtin_memcpy(&b->rk.dst, &b->ik.src, sizeof(b->rk.dst));
         b->rk.proto = proto;
-        struct conn_val *iv = bpf_map_lookup_elem(&wafio_conntrack, &b->rk);
+        struct conn_val *iv = conntrack_in(proto) ? conntrack_in_lookup(&b->rk)
+                                                  : bpf_map_lookup_elem(&wafio_conntrack, &b->rk);
         answer = iv && !(iv->flags_seen & (CONN_OUTBOUND | CONN_REPLY)) &&
                  ct_fresh(now_ns, iv->last_seen_ns, CONN_TCP_TTL_NS);
     }
@@ -1298,7 +1353,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
         return verdict;
     }
     /* ── 2. Exemptions ────────────────────────────────────────────────── */
-    /* cp_peer: the agent's control plane, never cut by egress policy.
+    /* cp_peer: the agent's control plane, never cut by egress policy but for
+     * the SYN of a process that tc_cp_opener refuses.
      * host_flow: a flow this host opened (CONN_OUTBOUND); egress policy
      * applies to it in full, even when XDP holds an entry for its replies.
      * inbound: the reply side of an inbound connection XDP accepted (SSH
@@ -1307,7 +1363,8 @@ int wafio_tc_egress(struct __sk_buff *skb) {
      * counts only once verified (tc_verify_inbound, one check per entry; a
      * bare reset, tc_bare_rst, passes without it). Specific egress IP/subnet
      * blocks still apply to every exemption except cp_peer. */
-    int cp_peer = tc_control_plane(&ck.dst, dport, headers.proto);
+    int cp_peer = tc_control_plane(&ck.dst, dport, headers.proto) &&
+                  ((tcp_flags & 0x12) != 0x02 || tc_cp_opener(skb));
     int track = (cfg->enable_conntrack || cp_peer) && sport != 0 && dport != 0;
     struct conn_val *cv = NULL;
     int host_flow = 0;
@@ -1332,7 +1389,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
     if (inbound_reply && iv && headers.proto == IPPROTO_TCP && iv->tcp_state == 1)
         iv->last_seen_ns = now_ns;
     if (iv && headers.proto == IPPROTO_TCP)
-        tc_host_segment(iv, tcp_flags);
+        tc_host_segment(skb, iv, headers.network_offset, headers.l4_offset, tcp_flags);
     /* A SYN-ACK needs the tracked inbound SYN like any reply (XDP tracks
      * allowlisted sources even under SYN pressure). DHCP client requests
      * keep the lease, within tc_dhcp_client's bounds. */

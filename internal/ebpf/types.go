@@ -236,8 +236,9 @@ const (
 	ConnOutbound uint32 = 1 << 31 // CONN_OUTBOUND: TC entry of a flow this host opened
 	ConnReply    uint32 = 1 << 30 // CONN_REPLY: XDP entry of the remote side of such a flow
 	ConnVerified uint32 = 1 << 29 // CONN_VERIFIED: XDP entry TC confirmed as an inbound connection
-	// ConnHostAcked: CONN_HOST_ACKED, the host sent a segment without SYN or
-	// RST on the inbound connection (the rate-limit exemption).
+	// ConnHostAcked: CONN_HOST_ACKED, the host sent a segment on the inbound
+	// connection that only an accepted one sends (the rate-limit exemption).
+	// Bits 8 to 27 are CONN_SYN_ACKED.
 	ConnHostAcked uint32 = 1 << 28
 )
 

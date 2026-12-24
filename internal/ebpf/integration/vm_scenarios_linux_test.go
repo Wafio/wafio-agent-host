@@ -821,7 +821,7 @@ func startLabFirewall(t *testing.T, n *labNet, sizes ebpf.MapSizes, tag string) 
 		TCObjectPath:  filepath.Join(dir, "wafio_tc.o"),
 		PinPath:       pin,
 		XDPMode:       ebpf.XDPModeSKB,
-		MetricsPollMs: 250,
+		MetricsPollMs: n.pollMs,
 		MapSizes:      sizes,
 	}, nil)
 	if err := m.Start(ctx); err != nil {

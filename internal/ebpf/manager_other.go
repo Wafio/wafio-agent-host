@@ -55,10 +55,12 @@ func (m *Manager) AddToAllowlistPorts(_ string, _ time.Duration, _ []PortScope) 
 }
 func (m *Manager) AllowlistPortsSupported() bool                 { return false }
 func (m *Manager) OtherProtocolsSupported() bool                 { return false }
+func (m *Manager) ControlPlaneEgressSupported() bool             { return false }
 func (m *Manager) SetAllowlistScopedSkipped(_ int)               {}
 func (m *Manager) RemoveFromAllowlist(_ string) error            { return ErrNotSupported }
 func (m *Manager) ListAllowlist(_ int) ([]AllowlistEntry, error) { return nil, ErrNotSupported }
 func (m *Manager) AddToJail(_ string, _ time.Duration) error     { return ErrNotSupported }
+func (m *Manager) PushToJail(_ string, _ time.Duration) error    { return ErrNotSupported }
 func (m *Manager) BlockCountry(_ string) error                   { return ErrNotSupported }
 func (m *Manager) UnblockCountry(_ string) error                 { return ErrNotSupported }
 func (m *Manager) ListBlockedCountries() ([]string, error)       { return nil, ErrNotSupported }

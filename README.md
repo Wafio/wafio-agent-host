@@ -90,9 +90,20 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
 ```
 
 - Local API: `127.0.0.1:18089` (`--listen`). Every route except `/healthz` needs
-  the per-start token written to `/run/wafio/host-agent.token` (`0600`).
-  `host-agent-jail.token` beside it opens only the IP-jail push, for the group
-  of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of `WAFIO_LOCAL_API_TOKEN_GROUP`).
+  the per-start token written to `/run/wafio-host-agent/host-agent.token` (root
+  only). `/run/wafio/host-agent.token` holds a token that opens only the IP-jail
+  push, for the group of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of
+  `WAFIO_LOCAL_API_TOKEN_GROUP`, which the installers set to `wafio` for the WAF
+  agent). A push with that token never ends a jail earlier. With a token file,
+  `--local-api-token-group` or another group set by hand, the full token is not
+  moved: it stays at that file (default `/run/wafio/host-agent.token`), and the
+  jail token is `host-agent-jail.token` beside it.
+- The IP jail is meant for the client addresses the WAF agent sees. It drops what
+  a jailed address sends, replies to connections this host opened included (not
+  the control plane's). Keep the addresses this host depends on, such as DNS
+  servers and databases, in the IP allowlist: an entry without ports passes before
+  the jail. A family-wide entry (`0.0.0.0/0`, `::/0`) does not protect them, and
+  an entry with ports only protects what is sent to those ports.
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`
@@ -203,8 +214,8 @@ addresses, which uses a reading at most a minute old.
 
 ### Kill with BPF-LSM
 
-Off by default. Turned on for a host, and where the kernel runs BPF-LSM (`bpf`
-in `/sys/kernel/security/lsm`), a
+Off by default. Turned on for a host, from the dashboard or on the server, and
+where the kernel runs BPF-LSM (`bpf` in `/sys/kernel/security/lsm`), a
 Kill policy also fails the operation with `EPERM` before it takes effect: an
 exec, an open (including the creation of an `O_CREAT` open and a truncation),
 an unlink, a rename, a chmod or a chown, a connect or a send to an IPv4
@@ -222,33 +233,80 @@ The denial reaches a little further than the kill, on purpose, to close ways
 around a policy: paths are the ones the kernel resolved, an exec of a script
 also checks its interpreter, an `execve` policy also covers `execveat`, a
 `sendto` policy also covers `sendmsg` with a destination and an `AF_UNSPEC`
-destination, an `openat` policy also covers `truncate()` and `mknod()`, an
-`unlink` policy also covers `rmdir()`, a `rename` policy also checks the new
-name, so a file cannot be moved over a path it names, and `chmod` and `chown`
-policies also cover `fchmod()` and `fchown()`. A protected process is
+destination, an `openat` policy also covers `truncate()` and `mknod()` and
+refuses an exec of a file it names, an `unlink` policy also covers `rmdir()`, a
+`rename` policy also checks the new name, so a file cannot be moved over a path
+it names, and `chmod` and `chown`
+policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
+also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
+name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
+What io_uring or a 32-bit program does is denied for every policy, and killed for one
+with full coverage (see "Coverage of a policy"). A refused call leaves its event like
+one that succeeds, except those that the trace does not record at all (see "What the
+trace records"). A connection by a send with `MSG_FASTOPEN` is a send here: a `sendto`
+policy denies it, and a `connect` policy with full coverage kills for it without denying
+it.
+A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
-Turn it on and off with the agent itself, as root:
+The dashboard turns it on and off while the agent runs (Runtime security, tab
+Agent, "Kill blocking"). Kills go on during the change, and nothing is refused
+before the agent has written the policies into the kernel. Turning it off detaches
+the kernel part with its counters; a kill chain that waits for its last step still
+kills when it completes. A kernel before Linux 5.13, such as Debian 11's 5.10, attaches
+the probe for refused messages only once, so there it stays until the agent restarts, and
+each write to a socket costs about 0.1 microseconds more. The host's own setting decides
+until somebody used the switch, and a host that says off cannot be turned on from there:
+
+| `WAFIO_LSM_DENY` on the host | nobody chose in the dashboard | on in the dashboard | off in the dashboard |
+|---|---|---|---|
+| not set | off | on | off |
+| `1` (`lsm enable`) | on | on | off |
+| `0` (`lsm disable`) | off | off, the host forbids it | off |
+
+The flag `--lsm-deny` counts as `1` and `--lsm-deny=false` as `0`. A flag wins
+over the variable, so `lsm disable` does not stop a unit that passes the flag.
+The agent does not save the dashboard's choice: after a restart the control
+plane sends it again, ahead of the policies.
+
+On the server, as root:
 
 ```sh
 wafio-host-agent lsm status    # kernel LSM list, GRUB setting, WAFIO_LSM_DENY
 wafio-host-agent lsm enable    # adds bpf to the kernel's LSM list at boot when missing, sets WAFIO_LSM_DENY=1
-wafio-host-agent lsm disable   # sets WAFIO_LSM_DENY=0, removes the GRUB setting
+wafio-host-agent lsm disable   # sets WAFIO_LSM_DENY=0, restarts the agent, removes the GRUB setting
 ```
 
 `enable` writes `/etc/default/grub.d/99-wafio-bpf-lsm.cfg` with the list the
 kernel runs now plus `bpf` (`lsm=` replaces the whole list, so AppArmor and the
 others stay) and runs `update-grub`; reboot afterwards. A kernel that already
-runs BPF-LSM needs only an agent restart. Hosts that do not boot through a
-Debian or Ubuntu GRUB configuration get the `lsm=` value to set by hand.
-`disable` followed by `systemctl restart wafio-host-agent` stops the denial at
-once, without a reboot. The setting itself is `--lsm-deny` or
+runs BPF-LSM needs no reboot: use the dashboard, or restart the agent after
+`enable`. Hosts that do not boot through a Debian or Ubuntu GRUB configuration
+get the `lsm=` value to set by hand. The setting itself is `--lsm-deny` or
 `WAFIO_LSM_DENY` in `/etc/wafio/host-agent.env`.
 
+`disable` runs `systemctl try-restart wafio-host-agent.service`, so the denial
+ends without a reboot, also when the control plane is away. An agent that hangs
+keeps denying until systemd kills it, after its stop timeout (90 seconds by
+default). Kills pause while the agent restarts.
+
+If a policy is too wide and the agent reaches the control plane, turn blocking
+off in the dashboard or disable the policy. If it does not, restart the server:
+the agent starts with no Kill policy. Where root can start no program at all,
+`lsm disable` cannot run either.
+
+- The kernel opens the file of a fanotify event for its reader, a virus scanner
+  for example, inside the reader's `read`. That is no call of the reader, so a
+  file it only reads is not refused. A scanner that opens its files for writing
+  or reads its events through `io_uring` belongs in
+  `WAFIO_PROTECTED_EXE_PATHS`: else its file is refused, and with permission
+  events the watched open fails too. An `O_PATH` open by the listener itself can
+  be enough for its event, as on 5.11; a process with `CAP_SYS_ADMIN` can
+  bind-mount around a path policy in any case.
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
-- Creation, truncation, unlink, rename, chmod and chown match the path from the
+- Creation, truncation, unlink, rename, link, chmod and chown match the path from the
   root of the process's mount namespace: a chroot does not shorten it, unlike
   exec and open.
 - A raw or packet socket sends without `connect()` or an addressed send, so a
@@ -257,11 +315,16 @@ once, without a reboot. The setting itself is `--lsm-deny` or
 - Ubuntu and Debian 11 kernels leave `bpf` out of the list by default; Debian 12
   and 13 kernels include it.
 - The trace status reports `lsm_state` (`active`, `off` when the kernel could
-  but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
+  but blocking is not turned on, `kernel_lacks_bpf` when the kernel did not start
+  with BPF-LSM, `kernel_unsupported` when it was built without it, `failed` when
+  the kernel part did not load, which the next push that says on tries again,
+  ...), `lsm_host_off` (the host says off), `lsm_candidate_ids` (Kill policies the
+  kernel could match, also while blocking is off), `lsm_policy_ids` (Kill
   policies that deny in the kernel), `lsm_denied` (operations they denied),
   `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
-  `lsm_unsure` (operations with a condition the kernel could not check, such as a
-  very long path: not denied for it, and the kill path decides on their event).
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a path
+  through more than 32 directories, or one of more than 255 bytes that a policy with
+  standard coverage names: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
@@ -275,6 +338,10 @@ not know, is `standard`. With `full` it matches the same action done another way
 well:
 
 - the calls in the second column of that table;
+- an open by the path of the file it reached. `/usr/lib/ssl/certs/x` is a link to
+  `/etc/ssl/certs/x` on Debian, so a policy on `/etc/ssl/` matches it, and the log entry
+  (alert, Simulate and Kill) names both: the path the program used, then
+  `[reached /etc/ssl/certs/x]`;
 - both names of a rename or a link, and the name of a symlink;
 - a path of 256 to 510 bytes to its end;
 - a path below `/proc/self/root`, read without that prefix;
@@ -284,8 +351,8 @@ well:
 A Kill policy kills for these, and for what `standard` matches as before. For what
 follows it only records an alert, and the log entry says so:
 
-- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
-  32-bit system call: ordinary programs make them;
+- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and the
+  first 32-bit system call of a program: ordinary programs make them;
 - `tkill`, which names a thread that can be the caller's own;
 - a path whose directory is not known: a relative path of a process that has exited,
   or a path below `/proc/self/cwd` or `/proc/self/fd`;
@@ -296,11 +363,30 @@ follows it only records an alert, and the log entry says so:
   only its file name is known, so `./payload` run from any directory can match a
   policy that names `/usr/bin/payload`;
 - the text of a symlink;
-- a path or address the kernel could not read from the process.
+- a path or address the kernel could not read from the process;
+- a file the kernel opened for a program that did not ask for it: for the reader of a
+  fanotify event, or for the core dump of a dying process;
+- a file whose path is not known: one opened by a handle after its directory left the
+  memory, or one more than 1,023 bytes or about 60 directories deep. Every policy that
+  names a file for an open records these.
+
+An open is certain however its path was written when the kernel named the file. It does
+not when the open failed or used `O_PATH`. The event keeps the first 255 bytes of that
+path, which starts at the root of the mount namespace, also in a chroot. The same file has
+another path behind a hard link, a bind mount or a second mount of its file system, and a
+policy that names the first path does not match it there. The kernel names files only while
+a policy with full coverage can match an open, which then costs about 1 microsecond more.
+
+An open with `O_CREAT`, through io_uring or of a 32-bit program, can leave two events when a
+security module does not let it create files there. The kernel asks the module before it looks
+for a name that it has not cached, and then opens the file that it finds. The second event
+has the path of that file, which behind a symbolic link is another one than the first. A Kill
+policy that names both logs two kills.
 
 A relative exec path stays as the process wrote it in the event, which also carries
-the directory. Correlation chains and what BPF-LSM denies are the same for both
-coverages.
+the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
+and operations on paths of more than 255 bytes for a policy with full coverage only (see
+[Kill with BPF-LSM](#kill-with-bpf-lsm)).
 
 ### Correlation chains that kill
 
@@ -352,6 +438,30 @@ own events to the same engine as ingest:
 The trace status reports `correlation_rules`, `correlation_kills`,
 `correlation_arms` and `lsm_denied_armed`.
 
+### When a Kill starts to apply
+
+The agent reads an event a moment after it happens, on a loaded host a few
+seconds after. It kills for an event when the Kill policies in force now kill
+for it and the ones in force when it happened did too, whichever policy that
+was. So an edit that keeps an act forbidden still kills for it: an added path or
+event type, another order, a new ID, a set that was rolled back. An event that a
+Kill policy covers now but none did when it happened kills nothing and is logged
+as an alert that says so, once a minute for a process and policy. That includes
+an event from before the first set after the agent starts. A disabled or deleted
+policy kills no more. An open that waited, on a FIFO for example, is judged by
+when it returned. The agent keeps up to 1024 changed versions of Kill policies
+for 10 minutes. A repeated push adds none, and an event older than what is kept
+is logged, not killed.
+
+A change to any kill chain starts all chains over, so an event from before the
+change is a step only of the chains of its time. A chain whose steps all happened
+before the change and are all read after it kills if it is still in force
+unchanged, whatever its name or ID. It is logged as an alert if it has changed,
+and does nothing if it was disabled or deleted. A chain does not complete when a
+change came between two of its steps, or when one step was read before the
+change and the next after it. The chains of the last 10 minutes are kept for
+this, at most 64 sets. The kernel rules and BPF-LSM act while the call runs.
+
 ### Protected processes
 
 Kill policies never terminate a protected process. The built-in set is `sshd`
@@ -377,10 +487,16 @@ relative to that namespace: the agent then reads the unit's `cgroup.procs` under
 PID 1's root (`/sys/fs/cgroup/system.slice/<unit>`) and counts a process the file
 lists. A binary replaced on disk
 (a package upgrade) counts until the next restart, but only while the running
-file is one that only root can write and sits on the filesystem of the directory
-its path names; for a path that is not bound to a unit the process must also be
-in the host mount namespace. `systemd-executor` is the helper
-systemd 255 and later run between PID 1 and each service.
+file is one that only root can write, sits on the filesystem of the directory
+its path names and has no name left; for a path that is not bound to a unit the
+process must also be in the host mount namespace. While dpkg unpacks a package,
+the old file keeps the name `<path>.dpkg-tmp` for a few seconds, and it counts
+under that name too. A running file that something else keeps under another
+name, such as a second hard link, does not count until that name is removed. On
+a root filesystem that is an overlay, a replaced file of a lower layer keeps its
+link count, so its process counts again only after a restart.
+`systemd-executor` is the helper systemd 255 and later run between PID 1 and
+each service.
 
 The checks of a process whose executable names a protected binary read its
 files, which can wait on the process or on a file system. They do not hold up the
@@ -512,8 +628,19 @@ up and the logins that follow still get their mark. When the budget does run out
 the children are marked at the next refresh and the agent logs how many were
 refused.
 
+A process started with `LD_PRELOAD`, `LD_AUDIT` or `LD_LIBRARY_PATH` set does
+not count, but the agent sees these variables for processes run as root only, so
+for a service user `<path>@<name>.service` rests on the unit's cgroup and the
+file.
+
 Add daemons with `WAFIO_PROTECTED_PROCESSES` (basenames) and
-`WAFIO_PROTECTED_EXE_PATHS` (absolute paths); `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
+`WAFIO_PROTECTED_EXE_PATHS` (absolute paths). An exe path written
+`<path>@<name>.service` protects that binary only inside the cgroup
+`/system.slice/<name>.service` and only while no process traces it, so a user who
+starts the same binary by hand gets no protection from it. The unit name is at
+most 46 bytes, and an instance of a template unit cannot be named. A plain path
+protects the binary wherever and by whomever it runs, and the agent says so once
+at start. `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
 replaces the built-in names and the built-in unit-bound paths (WAF agent, systemd-networkd) instead of extending them. A
 shell or interpreter in the list is accepted with a warning, because every
 process running it would become unkillable: any user for a path, root for a name.
@@ -577,28 +704,64 @@ for example `setuid(0) requested [setresuid]`:
 | `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that is not root and holds ID 0 nowhere takes it with its capability |
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
-| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
-| `connect` | a send with `MSG_FASTOPEN` | always |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process. While Kill blocking is on, also a message that BPF-LSM or another security module refuses |
+| `connect` | a send with `MSG_FASTOPEN`; a connection of a 32-bit program or through io_uring; a TCP connection made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | the address is an IPv4 or IPv6 one; also when BPF-LSM or another security module refuses the connection |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
+| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
+| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | a policy with full coverage can match it, or Kill blocking is on and refuses the type for some Kill policy; and the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
+| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]`, and its `link` and `symlink` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
 `userns-remap`). Its root is an ordinary user of the host, so what the calls of the
 second column do there to an owner, a mode or an ID has severity low. So has a new
 owner or mode of a pseudo terminal (`/dev/pts/<number>`) anywhere: `sudo`, `sshd`
-and `login` give a terminal to its user that way.
+and `login` give a terminal to its user that way. `fchmod` keeps its severity in such
+a container for a set-user-ID bit that a file of host root gains, or a set-group-ID
+bit on a file of its group, as on an idmapped volume.
+
+`setuid(0)`, `setgid(0)` and `fchownat` to root are reported with severity low there
+too, when that ID 0 is not the host's root. Policies and kill chains judge these calls
+with the severity they have on the host, and an event that one of them acts on keeps
+it. A namespace with more than five ID ranges keeps the host's severities.
 
 Kill chains and enforcement policies with standard coverage match the calls in the
 first column. The events of the second column are recorded, go to the detection rules
 and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial
 works on the operation itself, whichever call asks for it (see "Kill with BPF-LSM").
 
+The trace does not record:
+
+- the calls of a 32-bit program that the table does not name, `chmod`, `chown` and
+  `setuid` among them, and the file calls of an x32 program;
+- the calls of 32-bit programs in the last two rows on a kernel that has no function for
+  them to probe, such as Debian 11's 5.10;
+- a `socket`, `bind` or `listen` through io_uring (kernel 5.19 and later);
+- a message that a security module refuses while Kill blocking is off, except one of
+  `sendto()`;
+- a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
+  attach BPF programs to the exit of its functions, which BPF-LSM needs as well;
+- an open through io_uring or of a 32-bit program while no policy with full coverage can
+  match an open, also one that Kill blocking refuses for a policy with standard coverage;
+- an unlink, a rename or a link through io_uring that Kill blocking refuses for a kill chain
+  alone.
+
+BPF-LSM denies the file operations and a `socket` among them all the same. It has no
+program for `bind` and `listen`, so a Kill policy on those never denies. A host whose
+programs need neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6
+and later) and 32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
+
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
 with the event when its names are up to 63 bytes long and at most 16 levels deep (8
 for a rename and for a program), else the agent asks `/proc` when it reads the event.
-Symbolic links in a path stay as they are. The event says how sure its values are:
+Symbolic links in a path stay as they are; an open can name the file behind them as well
+(see "Coverage of a policy"). An exec, unlink, rename, chmod or chown is matched by the
+path as the call names it; BPF-LSM checks the file itself. The process name is the one
+the thread has at that moment, which a program can set. Work that io_uring does in a
+thread of its own has the name of the program's main thread. The event says how sure its
+values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy
@@ -618,6 +781,24 @@ process does not take the room of the others. Events of a kernel Kill are not
 counted. The trace reports what it left out for this in the ring headroom alert, as
 events of any severity, with severity high.
 
+### Container names
+
+The agent asks the Docker API, or Podman's, for the running containers and puts
+their names on trace events. `WAFIO_CONTAINER_SOCKET` names another socket.
+
+Where systemd holds Docker's socket (`docker.socket`), any connection to it
+starts a stopped Docker. The first lookup after the agent starts connects
+whatever runs, so a restart or an upgrade of the agent can start a Docker that
+you stopped by hand. After that the agent connects only while a `dockerd`
+accepts connections on the socket, so a Docker that you stop stays stopped. To
+keep it stopped across a restart of the agent too, stop `docker.socket`. A
+socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case. A Docker
+socket that nothing listens on, as a dead Docker without `docker.socket` leaves
+it, is given up for Podman's within a minute.
+
+A container that stops keeps its name for 30 s more, so that its last events
+still carry it.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the
@@ -626,6 +807,17 @@ drops the oldest event of the most droppable class first: noise, then watched,
 then significant. Within significant, HIGH and alerted events go after the
 others, and kills and kill outcomes last. The trace status
 counts the drops by class (`queue_dropped_*`).
+
+A kernel with full preemption (`preempt=full`) can lose events in two ways:
+
+- It runs no probe on a CPU where a thread, of any program, waits inside an update of a
+  BPF map. This takes a host that updates BPF maps all the time.
+- It skips the probe for raw messages, as `ping` sends them, on a CPU where another thread
+  waits inside that probe. This takes a loaded `can_raw` module and a kernel without
+  multi-kprobes: before Linux 5.18, or Debian 12.
+
+The trace status counts the runs left out (`kernel_runs_skipped`): the first kind from
+Linux 6.7 on, the second from 5.12 on.
 
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.
@@ -726,13 +918,15 @@ scale is `s = min(1, R / 8 GiB)`. Each hash or LRU map gets
 `clamp(trunc(ceiling * s), floor, ceiling)`: the ceiling is the size the object
 declares, the floor is what a small server still needs. An LRU map keeps at least
 1024 entries for each possible CPU (at most its ceiling), because every CPU holds
-free nodes back and eviction starts before the map is full. `trace_events` is the
+free nodes back and eviction starts before the map is full; `wafio_conntrack_in` keeps
+256, so it stays at most a quarter of `wafio_conntrack`. `trace_events` is the
 largest power of two at most 16 MiB * s, between 4 and 16 MiB. No size is ever
 above its ceiling, and the same formula applies to every map.
 
 | Map | Type | Ceiling | Floor |
 |---|---|---|---|
 | `wafio_conntrack` | LRU | 500000 | 65536 |
+| `wafio_conntrack_in` | LRU | 100000 | 16384 |
 | `wafio_syn_state` | hash | 200000 | 16384 |
 | `wafio_rate_state` | hash | 100000 | 16384 |
 | `wafio_portscan` | hash | 100000 | 16384 |
@@ -749,9 +943,9 @@ bytes an entry, estimated):
 
 | Host memory | 1 GB | 2 GB | 4 GB | 8 GB and more |
 |---|---|---|---|---|
-| Sized maps | 28 MB | 45 MB | 90 MB | 180 MB |
+| Sized maps | 30 MB | 49 MB | 98 MB | 195 MB |
 
-At the smallest scale the sized maps take about 26 MB, at full scale about 180 MB.
+At the smallest scale the sized maps take about 29 MB, at full scale about 195 MB.
 The LPM tries (allow, block, geo CIDR, egress subnets) are allocated on insert and
 grow with their content.
 
@@ -763,19 +957,20 @@ unit's `ExecStart` stays as it is. Any other value stops the start with
 Every start logs the sizes in use, for example:
 
 ```
-eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=41MiB
+eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_conntrack_in=23950 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=44MiB
 ```
 
-**When a map is full.** A full map never makes legitimate traffic drop, and no
-protection goes off without a signal.
+**When a map is full.** A full map drops legitimate traffic only in the cases named
+here, and no protection goes off without a signal.
 
 | Map | When full |
 |---|---|
-| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_conntrack` (LRU) | Evicts the flows used least recently. TCP connections and the flows the host opened share its entries. When they need more than it has, quiet flows lose theirs. A host-opened UDP flow without its entry gets no answer under an ingress default deny until the host sends again. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_conntrack_in` (LRU) | Evicts the entries used least recently. It holds the inbound packets that need no handshake: UDP, protocols without ports and frames whose ports XDP cannot read. These entries take no room in `wafio_conntrack`. An answer the host sends after the entry is gone counts there as a flow the host opened. Under an egress default deny, a UDP client whose entry was evicted gets no answer until its next packet. |
 | `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
-| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry); if the jail is still full the local API answers `409 IP_LIST_FULL` and the refusal is counted. A jailed address is never evicted, and the WAF agent still blocks at L7. |
+| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry). A push with the jail token then takes the place of the entries that token pushed longest ago (a 64th of the map at a time, without the one second limit). If there is still no room the local API answers `409 IP_LIST_FULL` and the refusal is counted. An entry made with the full token is never evicted, and the WAF agent still blocks at L7. |
 | `trace_open_pending` (hash) | The open result is unknown. The event leaves without a result and counts in `open_result_unknown`. An open whose path could not be read at entry (its page is not mapped yet) then leaves with an empty path as well, marked `[path unreadable]` in its description. Such an open is INFO, and the control plane stores a file event only from MEDIUM up or when a policy acted on it, so it is normally not stored: the only sign of a full map is a rising `open_result_unknown`. |
 | `trace_events` (ring) | Low-severity events are shed at 6/8 full and the losses are counted. |
 
@@ -783,11 +978,11 @@ protection goes off without a signal.
 firewall maps, `trace_status` for the trace maps): the scale and where it came
 from, the memory it came from, and for each sized map `max_entries`, the size the
 object declares, the live `entries` (sampled every 30 s), `full_count` (inserts
-refused since start; absent for the LRU maps) and `last_full_at`. The conntrack
-table keeps the entries of ended flows until it needs their room, so on a busy
-host it always sits at capacity: its `entries` counts only the flows still fresh
+refused since start; absent for the LRU maps) and `last_full_at`. The two conntrack
+tables keep the entries of ended flows until they need their room, so on a busy
+host they always sit at capacity: their `entries` counts only the flows still fresh
 (30 s for UDP, 300 s for TCP since their last packet), and `last_full_at` is the
-last sample that found those within one eviction margin of full, when the table
+last sample that found those within one eviction margin of full, when a table
 evicts live flows. `wafio_bandwidth` and `wafio_geoip` are caches that fill up and
 evict by design; they report `entries` and never count as full. While a
 firewall map was full in the last 10 minutes the status adds one coverage warning,
@@ -806,8 +1001,9 @@ scale and 76 MB at full scale; after an uninstall, remove the directory or reboo
 Every restart begins with an empty conntrack table and loses the detection counters,
 the jail, the bandwidth accounting and the geoip cache, whatever the size; the policy
 comes back from the last good state. Inbound flows to allowed ports pass and TC
-adopts them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers
-on the host's next outbound packet.
+adopts them again. Host-opened TCP passes by socket proof, and what the earlier table
+has as opened by the host stays so: its next packet meets the egress policy.
+Host-opened UDP recovers on the host's next outbound packet.
 
 A TCP connection the host forwards, of a container or a guest, has no socket here:
 with the policy back, and before it connects to the control plane, the start copies
@@ -855,6 +1051,18 @@ and router discovery from the link (hop limit 255) always pass, to a global addr
 too. So does the reset the host sends for a connection it does not know, for example
 after a reboot, and the peer's reset of a connection the host opened. A connection
 the host opens from a service port meets the egress policy like any other.
+
+`control_plane_egress` in the policy says who opens connections to the control plane's
+address and port past the egress policy. `any_process`, or a policy without it, means
+every process. With `agents_only` these are root and the user of the running service
+`wafio-waf-agent.service`; every other process needs a rule, as for any other address.
+The agent reads that user from the cgroup of the service every minute. While it cannot,
+the last one counts, at first the system user `wafio`, and the log says so once. Only
+the first packet of a connection is checked, so open ones stay. A routed container's
+packets carry no process and pass. One on the bridge of the protected interface, or
+with a macvlan of it, counts by its numeric user inside the container, so root passes
+there, in an unprivileged container too. The agent announces the firewall feature
+`control_plane_egress` when the loaded TC object has `wafio_agent_uids`.
 
 Protocols without ports have a mode of their own for each direction: the policy names
 it in `other_protocols_ingress` and `other_protocols_egress`, and the objects read it
