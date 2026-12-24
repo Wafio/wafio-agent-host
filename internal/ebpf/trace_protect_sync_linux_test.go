@@ -777,14 +777,16 @@ func TestLoaderVariableOfAnotherUsersProcess(t *testing.T) {
 		err            error
 		protected      bool
 		logged         bool
+		loading        bool // the kernel has not set the start of the code
 	}{
-		{"plain path, variable set", plain, set, nil, true, true},
-		{"plain path, no variable", plain, clean, nil, true, false},
-		{"plain path, memory unreadable", plain, "", syscall.ESRCH, true, false},
-		{"unit path, variable set", bound, set, nil, false, false},
-		{"unit path, no variable", bound, clean, nil, true, false},
-		{"unit path, ptrace_scope=3", bound, "", syscall.EPERM, true, false},
-		{"unit path, memory unreadable", bound, "", syscall.ESRCH, false, false},
+		{"plain path, variable set", plain, set, nil, true, true, false},
+		{"plain path, no variable", plain, clean, nil, true, false, false},
+		{"plain path, memory unreadable", plain, "", syscall.ESRCH, true, false, false},
+		{"unit path, variable set", bound, set, nil, false, false, false},
+		{"unit path, no variable", bound, clean, nil, true, false, false},
+		{"unit path, ptrace_scope=3", bound, "", syscall.EPERM, true, false, false},
+		{"unit path, memory unreadable", bound, "", syscall.ESRCH, false, false, false},
+		{"unit path, never loaded", bound, "", nil, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The stat record describes an environment of the size of clean or set.
@@ -796,6 +798,18 @@ func TestLoaderVariableOfAnotherUsersProcess(t *testing.T) {
 				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
 				300: {exe: tc.exe, comm: "svc", uid: "999", mntns: hostNS, hostExe: true, start: 5, env: length, cgroup: "0::/system.slice/svc.service\n"},
 			})
+			if tc.loading {
+				stat := filepath.Join(proc, "300", "stat")
+				record, err := os.ReadFile(stat)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fields := strings.Fields(string(record))
+				fields[25] = "0"
+				if err := os.WriteFile(stat, []byte(strings.Join(fields, " ")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// A unit-bound path counts only while untraced.
 			status := filepath.Join(proc, "300", "status")
 			data, err := os.ReadFile(status)

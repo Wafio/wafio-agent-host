@@ -361,6 +361,9 @@ type procIdentity struct {
 	unsettled bool
 	// loading: unsettled because the kernel is still loading the program.
 	loading bool
+	// otherUser: the environment was read from memory, the file being closed
+	// to the agent.
+	otherUser bool
 	// loaderNote: a loader variable found in the environment of another user's
 	// process that stays protected.
 	loaderNote string
@@ -596,6 +599,12 @@ func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) proc
 			time.Sleep(identityRetryWait)
 			continue
 		}
+		// Another user's process needs no readable environment to be protected,
+		// so a load that outlasts the wait does not count against it.
+		if id.loading && id.otherUser {
+			id.unsettled = false
+			return id
+		}
 		if n == identityReads {
 			return id
 		}
@@ -640,6 +649,7 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	// The shipped unit may not open the environment of another user's process:
 	// its memory is read instead.
 	other := errors.Is(err, fs.ErrPermission)
+	id.otherUser = other
 	if other {
 		env, err = readEnvMemory(pid, before.envStart, before.envEnd)
 	}
