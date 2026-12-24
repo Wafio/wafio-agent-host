@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +193,75 @@ func TestFullPolicyMatches(t *testing.T) {
 		}
 		if got := fullPolicyMatches(policies, TraceOpen, SevHigh); got != tc.open {
 			t.Errorf("%s, open: %t, want %t", name, got, tc.open)
+		}
+	}
+}
+
+// demandedProbes are the probes on demand that routes need.
+func demandedProbes(routes killRoutes) (labels []string) {
+	for _, p := range traceProbes {
+		if p.onDemand != nil && p.onDemand(routes) {
+			labels = append(labels, p.label())
+		}
+	}
+	return labels
+}
+
+// demandSteps are policies and the probes on demand that each of them needs.
+var demandSteps = []struct {
+	name     string
+	types    []string
+	coverage string
+	want     []string
+}{
+	{name: "standard coverage", types: []string{"accept", "openat", "unlink", "rename"}},
+	{name: "accept", types: []string{"accept"}, coverage: "full", want: []string{"inet_csk_accept"}},
+	{name: "openat", types: []string{"openat"}, coverage: "full", want: []string{"security_file_open", "security_path_mknod"}},
+	{name: "unlink", types: []string{"unlink"}, coverage: "full", want: []string{"security_path_unlink", "security_path_rmdir"}},
+	{name: "rename", types: []string{"rename"}, coverage: "full", want: []string{"security_path_rename", "security_path_link", "security_path_symlink"}},
+	{name: "another type", types: []string{"connect"}, coverage: "full"},
+}
+
+func TestProbesOnDemandFollowThePolicies(t *testing.T) {
+	pe := NewPolicyEngine()
+	var last killRoutes
+	pe.SetKillCandidateRouting(func(r killRoutes) { last = r })
+	if got := demandedProbes(last); got != nil {
+		t.Errorf("without a policy: %v", got)
+	}
+	for _, step := range demandSteps {
+		if err := pe.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: step.name, Enabled: true, Action: "alert", EventTypes: step.types, EnforcementCoverage: step.coverage}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := demandedProbes(last); !slices.Equal(got, step.want) {
+			t.Errorf("%s: %v, want %v", step.name, got, step.want)
+		}
+	}
+	if got := demandedProbes(killRoutes{Blocking: true}); !slices.Equal(got, []string{"security_socket_sendmsg"}) {
+		t.Errorf("Kill blocking: %v", got)
+	}
+	// What Kill blocking refuses for a policy with standard coverage leaves its event too.
+	unlinks, renames := []string{"security_path_unlink", "security_path_rmdir"}, []string{"security_path_rename", "security_path_link", "security_path_symlink"}
+	for _, tc := range []struct {
+		action string
+		types  []string
+		want   []string
+	}{
+		{"kill", []string{"unlink"}, unlinks},
+		{"kill", []string{"rename"}, renames},
+		{"kill", nil, slices.Concat(unlinks, renames)},
+		{"kill", []string{"openat"}, nil},
+		{"alert", []string{"unlink", "rename"}, nil},
+	} {
+		if err := pe.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: "standard", Enabled: true, Action: tc.action, EventTypes: tc.types, MatchFilename: "/srv/watched/"}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := demandedProbes(last); got != nil {
+			t.Errorf("%s for %v without Kill blocking: %v", tc.action, tc.types, got)
+		}
+		last.Blocking = true
+		if got, want := demandedProbes(last), append(slices.Clone(tc.want), "security_socket_sendmsg"); !slices.Equal(got, want) {
+			t.Errorf("%s for %v with Kill blocking: %v, want %v", tc.action, tc.types, got, want)
 		}
 	}
 }

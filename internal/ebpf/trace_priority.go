@@ -76,7 +76,21 @@ type killRoutes struct {
 	Accept bool
 	// OpenFiles: a policy is matched on the file an open reached.
 	OpenFiles bool
+	// Unlinks, Renames: a policy can match an unlink, or a rename or link, through io_uring.
+	Unlinks, Renames bool
+	// Blocking: BPF-LSM is attached (writeKillRoutes).
+	Blocking bool
 }
+
+// What the probes on demand wait for (traceProbe.onDemand).
+func (r killRoutes) needAccepts() bool      { return r.Accept }
+func (r killRoutes) needOpenFiles() bool    { return r.OpenFiles }
+func (r killRoutes) needUnlinks() bool      { return r.Unlinks || r.refuses(lsmHookUnlink) }
+func (r killRoutes) needRenames() bool      { return r.Renames || r.refuses(lsmHookRename) }
+func (r killRoutes) needRefusedSends() bool { return r.Blocking }
+
+// refuses reports whether BPF-LSM refuses an operation of the hook for some Kill policy.
+func (r killRoutes) refuses(hook int) bool { return r.Blocking && r.LSM.Ctl.HookMask[hook] != 0 }
 
 // traceRuleFull (TRACE_PRIO_RULE_FULL) is the enabled value of a type in FullTypes.
 const traceRuleFull uint32 = 2
@@ -224,6 +238,8 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		LSM:       compileLSMTables(pe.policies),
 		Accept:    fullPolicyMatches(pe.policies, TraceAccept, SevInfo),
 		OpenFiles: fullPolicyMatches(pe.policies, TraceOpen, SevHigh),
+		Unlinks:   fullPolicyMatches(pe.policies, TraceUnlink, SevMedium),
+		Renames:   fullPolicyMatches(pe.policies, TraceRename, SevMedium),
 	})
 }
 

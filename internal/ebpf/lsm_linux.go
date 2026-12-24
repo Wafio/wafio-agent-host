@@ -167,21 +167,22 @@ func (tm *TraceManager) attachLSM() {
 // attaches or detaches wafio_lsm.o to match. The kills are the trace object's, which is
 // not touched. What came of it is lsm_state.
 func (tm *TraceManager) SetKillBlocking(choice *bool) {
-	l := tm.switchLSM(choice)
-	if l == nil {
+	l, changed := tm.switchLSM(choice)
+	if !changed {
 		return
 	}
 	// With tm.mu free, since this takes the policy engine's lock: it writes the tables
-	// from the policies in force, and until then nothing is refused.
+	// from the policies in force, and until then nothing is refused. It also attaches the
+	// probe for refused sends or takes it off.
 	tm.policyEngine.SetKillCandidateRouting(tm.writeKillRoutes)
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	tm.dropUnwrittenLSM(l)
 }
 
-// switchLSM attaches or detaches the object as choice and the host's setting want. It
-// returns an object it attached, whose tables are still to be written.
-func (tm *TraceManager) switchLSM(choice *bool) *lsmMaps {
+// switchLSM attaches or detaches the object as choice and the host's setting want, and
+// reports whether it did. attached is an object whose tables are still to be written.
+func (tm *TraceManager) switchLSM(choice *bool) (attached *lsmMaps, changed bool) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	was := tm.cfg.KillBlockingWanted(tm.killBlocking)
@@ -189,7 +190,7 @@ func (tm *TraceManager) switchLSM(choice *bool) *lsmMaps {
 	switch {
 	case !tm.running:
 	case !tm.cfg.KillBlockingWanted(choice):
-		if tm.closeLSM() {
+		if changed = tm.closeLSM(); changed {
 			tm.log.Print("BPF-LSM detached: Kill policies kill but do not deny the operation")
 		}
 		tm.lsmState = tm.lsmPlan.idle()
@@ -197,9 +198,10 @@ func (tm *TraceManager) switchLSM(choice *bool) *lsmMaps {
 	// tried when it comes into force, as at start.
 	case tm.lsm.Load() == nil && (choice != nil || !was):
 		tm.attachLSM()
-		return tm.lsm.Load()
+		attached = tm.lsm.Load()
+		return attached, attached != nil
 	}
-	return nil
+	return nil, changed
 }
 
 // dropUnwrittenLSM detaches l when its tables were not written, so that no host is left

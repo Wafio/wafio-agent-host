@@ -239,6 +239,12 @@ name, so a file cannot be moved over a path it names, and `chmod` and `chown`
 policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
 also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
 name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
+What io_uring or a 32-bit program does is denied for every policy, and killed for one
+with full coverage (see "Coverage of a policy"). A refused call leaves its event like
+one that succeeds, except those that the trace does not record at all (see "What the
+trace records"). A connection by a send with `MSG_FASTOPEN` is a send here: a `sendto`
+policy denies it, and a `connect` policy with full coverage kills for it without denying
+it.
 A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
@@ -247,8 +253,10 @@ The dashboard turns it on and off while the agent runs (Runtime security, tab
 Agent, "Kill blocking"). Kills go on during the change, and nothing is refused
 before the agent has written the policies into the kernel. Turning it off detaches
 the kernel part with its counters; a kill chain that waits for its last step still
-kills when it completes. The host's own setting decides until somebody used the
-switch, and a host that says off cannot be turned on from there:
+kills when it completes. A kernel before Linux 5.13, such as Debian 11's 5.10, attaches
+the probe for refused messages only once, so there it stays until the agent restarts, and
+each write to a socket costs about 0.1 microseconds more. The host's own setting decides
+until somebody used the switch, and a host that says off cannot be turned on from there:
 
 | `WAFIO_LSM_DENY` on the host | nobody chose in the dashboard | on in the dashboard | off in the dashboard |
 |---|---|---|---|
@@ -359,6 +367,12 @@ path, which starts at the root of the mount namespace, also in a chroot. The sam
 another path behind a hard link, a bind mount or a second mount of its file system, and a
 policy that names the first path does not match it there. The kernel names files only while
 a policy with full coverage can match an open, which then costs about 1 microsecond more.
+
+An open with `O_CREAT`, through io_uring or of a 32-bit program, can leave two events when a
+security module does not let it create files there. The kernel asks the module before it looks
+for a name that it has not cached, and then opens the file that it finds. The second event
+has the path of that file, which behind a symbolic link is another one than the first. A Kill
+policy that names both logs two kills.
 
 A relative exec path stays as the process wrote it in the event, which also carries
 the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
@@ -681,12 +695,13 @@ for example `setuid(0) requested [setresuid]`:
 | `setuid`, `setgid` | `setreuid`, `setresuid`, `setregid`, `setresgid` | the real ID changes, or a process that is not root and holds ID 0 nowhere takes it with its capability |
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
-| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
-| `connect` | a send with `MSG_FASTOPEN`; a connection of a 32-bit program or through io_uring; a TCP connection made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | always |
+| `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process. While Kill blocking is on, also a message that BPF-LSM or another security module refuses |
+| `connect` | a send with `MSG_FASTOPEN`; a connection of a 32-bit program or through io_uring; a TCP connection made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | the address is an IPv4 or IPv6 one; also when BPF-LSM or another security module refuses the connection |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
-| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; the event has only the path of the file, or none when that is not known |
-| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
+| `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
+| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | a policy with full coverage can match it, or Kill blocking is on and refuses the type for some Kill policy; and the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
+| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]`, and its `link` and `symlink` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
@@ -709,15 +724,24 @@ works on the operation itself, whichever call asks for it (see "Kill with BPF-LS
 
 The trace does not record:
 
-- the calls of a 32-bit program that the table does not name, `chmod`, `chown`, `setuid`
-  and `link` among them, and the file calls of an x32 program;
+- the calls of a 32-bit program that the table does not name, `chmod`, `chown` and
+  `setuid` among them, and the file calls of an x32 program;
 - the calls of 32-bit programs in the last two rows on a kernel that has no function for
   them to probe, such as Debian 11's 5.10;
-- an unlink, a rename or a link through io_uring.
+- a `socket`, `bind` or `listen` through io_uring (kernel 5.19 and later);
+- a message that a security module refuses while Kill blocking is off, except one of
+  `sendto()`;
+- a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
+  attach BPF programs to the exit of its functions, which BPF-LSM needs as well;
+- an open through io_uring or of a 32-bit program while no policy with full coverage can
+  match an open, also one that Kill blocking refuses for a policy with standard coverage;
+- an unlink, a rename or a link through io_uring that Kill blocking refuses for a kill chain
+  alone.
 
-BPF-LSM denies the file operations among them all the same. A host whose programs need
-neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6 and later) and
-32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
+BPF-LSM denies the file operations and a `socket` among them all the same. It has no
+program for `bind` and `listen`, so a Kill policy on those never denies. A host whose
+programs need neither can turn io_uring off with `kernel.io_uring_disabled=2` (kernel 6.6
+and later) and 32-bit programs with the boot parameter `ia32_emulation=0` (6.7 and later).
 
 A path is the one the call names, made absolute with the directory of that moment:
 the working directory or the directory descriptor. The kernel records that directory
@@ -726,7 +750,9 @@ for a rename and for a program), else the agent asks `/proc` when it reads the e
 Symbolic links in a path stay as they are; an open can name the file behind them as well
 (see "Coverage of a policy"). An exec, unlink, rename, chmod or chown is matched by the
 path as the call names it; BPF-LSM checks the file itself. The process name is the one
-the thread has at that moment, which a program can set. The event says how sure its values are:
+the thread has at that moment, which a program can set. Work that io_uring does in a
+thread of its own has the name of the program's main thread. The event says how sure its
+values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy

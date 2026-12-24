@@ -298,6 +298,29 @@ func TestKernelTraceCalls(t *testing.T) {
 			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), there)
 			_ = wait()
 		}, typ: TraceConnect, call: 24},
+		{name: "connect through io_uring that has to wait", do: func() {
+			// The queue of the listening socket is full. After a second the kernel asks
+			// again, and io_uring passes the security modules again for the result.
+			full, waits := socket(unix.AF_INET, unix.SOCK_STREAM, 0), socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+			if err := errors.Join(unix.Bind(full, &unix.SockaddrInet4{Addr: to.Addr}), unix.Listen(full, 0), unix.SetNonblock(waits, false)); err != nil {
+				t.Fatal(err)
+			}
+			at, err := unix.Getsockname(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), at)
+			busy := sa
+			busy.Port = bits.ReverseBytes16(uint16(at.(*unix.SockaddrInet4).Port))
+			_, wait, err := uringSubmit(uringRequest{op: uringConnect, fd: waits, addr: unsafe.Pointer(&busy), off: unix.SizeofSockaddrInet4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, _, err := unix.Accept(full)
+			if err := errors.Join(err, unix.Close(first), wait()); err != nil {
+				t.Errorf("connect that waits: %v", err)
+			}
+		}, typ: TraceConnect, call: 24},
 		{name: "sendto that connects", do: func() { _ = unix.Sendto(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, unix.MSG_FASTOPEN, to) }, typ: TraceConnect, call: 21},
 		{name: "sendmsg that connects", do: func() {
 			_ = unix.Sendmsg(socket(unix.AF_INET, unix.SOCK_STREAM, 0), []byte{1}, nil, to, unix.MSG_FASTOPEN)
@@ -1096,13 +1119,6 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 		t.Fatal("no accept4 event")
 		return 0
 	}
-	attached := func() bool {
-		st := tm.Status()
-		if st.Probes != st.ExpectedProbes {
-			t.Errorf("%d of %d probes, missing %v", st.Probes, st.ExpectedProbes, st.MissingProbes)
-		}
-		return slices.Contains(st.ProbeNames, "inet_csk_accept")
-	}
 	policy := EnforcementPolicy{ID: 7, Name: "accept", Enabled: true, Action: "alert", EventTypes: []string{TraceEventTypes[TraceAccept].Name}}
 	full := policy
 	full.EnforcementCoverage = "full"
@@ -1119,8 +1135,13 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 		if err := tm.ReplacePolicies(step.policies); err != nil {
 			t.Fatal(err)
 		}
-		if got := accepts(); got != step.want || attached() != (step.want > 0) {
-			t.Errorf("%s: %d events of accept, attached %t", step.name, got, attached())
+		var probes []string
+		if step.want > 0 {
+			probes = []string{"inet_csk_accept"}
+		}
+		checkProbesOnDemand(t, tm, step.name, probes)
+		if got := accepts(); got != step.want {
+			t.Errorf("%s: %d events of accept, want %d", step.name, got, step.want)
 		}
 	}
 }
@@ -1132,8 +1153,15 @@ func TestKernelAttachFunction(t *testing.T) {
 		t.Skip("attaching a kprobe needs root")
 	}
 	progs := traceObjectCollection(t).Programs
-	if _, err := attachFunction(traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function"}, progs); !errors.Is(err, os.ErrNotExist) {
+	missing := traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function", kprobe: true}
+	if _, err := attachFunction(missing, progs); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing function: %v", err)
+	}
+	for _, missing.mayBeAbsent = range []bool{false, true} {
+		d := &demandProbe{probe: missing, progs: progs}
+		if err := d.need(true); (err == nil) != missing.mayBeAbsent || d.link != nil {
+			t.Errorf("on demand, may be absent %t: %v", missing.mayBeAbsent, err)
+		}
 	}
 	refused := traceProbe{funcName: "trace_inet_accept", name: "do_syscall_64"}
 	if _, err := attachFunction(refused, progs); err == nil || errors.Is(err, os.ErrNotExist) {
@@ -1323,9 +1351,29 @@ func connectRace(t *testing.T, events *ringbuf.Reader, beside func(tid int), sha
 	}
 }
 
+// quietThread keeps the test on its thread and blocks the signal there with which Go
+// interrupts a goroutine: the kernel would make a waiting connect again, a second event.
+func quietThread(t *testing.T) {
+	t.Helper()
+	const bit = uint(unix.SIGURG) - 1
+	var before, urgent unix.Sigset_t
+	urgent.Val[bit/64] = 1 << (bit % 64)
+	runtime.LockOSThread()
+	if err := unix.PthreadSigmask(unix.SIG_BLOCK, &urgent, &before); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.PthreadSigmask(unix.SIG_SETMASK, &before, nil); err != nil {
+			t.Error(err)
+		}
+		runtime.UnlockOSThread()
+	})
+}
+
 // On a host where cgroup programs send every connection and message elsewhere, each
 // leaves one event, with the address that the program asked for.
 func TestKernelConnectRewritten(t *testing.T) {
+	quietThread(t)
 	_, events := attachedTrace(t)
 	const root, asked, used = "/sys/fs/cgroup", 9, 10
 	group, err := os.MkdirTemp(root, "wafio-itest-")

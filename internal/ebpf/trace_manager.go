@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -103,12 +104,11 @@ type TraceManager struct {
 	linkNames     []string
 	probeFailures map[string]string
 	// probesAbsent: mayBeAbsent probes whose tracepoint this kernel lacks,
-	// maintenance probes the object lacks and the acceptProbe (not expected, not
-	// failures).
+	// maintenance probes the object lacks and the probes on demand (not expected,
+	// not failures).
 	probesAbsent int
-	acceptProbe  demandProbe
-	// openFileProbe is trace_opened_file, attached the same way.
-	openFileProbe demandProbe
+	// demand are the probes on demand, the same ones for the life of the manager.
+	demand []*demandProbe
 
 	reader *ringbuf.Reader
 
@@ -212,6 +212,7 @@ func NewTraceManager(cfg TraceManagerConfig, logger *log.Logger) *TraceManager {
 		events:       events,
 		policyEngine: policies,
 		protected:    NewProtectedProcessSetFromConfig(cfg.ProtectedConfig()),
+		demand:       newDemandProbes(),
 	}
 }
 
@@ -429,19 +430,14 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 				continue
 			}
 		}
+		if probe.onDemand != nil {
+			tm.probesAbsent++
+			tm.readyDemandProbe(probe, coll, missingProgram(probe, droppedReason))
+			continue
+		}
 		prog := coll.Programs[probe.funcName]
 		if prog == nil {
 			tm.noteMissingProgram(probe, droppedReason)
-			continue
-		}
-
-		if probe.onDemand {
-			tm.probesAbsent++
-			if probe.name == "security_file_open" {
-				tm.openFileProbe.ready(probe, coll.Programs, coll.Maps[traceMapOpenCtl])
-			} else {
-				tm.acceptProbe.ready(probe, coll.Programs, nil)
-			}
 			continue
 		}
 
@@ -602,8 +598,9 @@ func (tm *TraceManager) closeLinks() {
 	}
 	tm.links = nil
 	tm.linkNames = nil
-	tm.acceptProbe.stop()
-	tm.openFileProbe.stop()
+	for _, d := range tm.demand {
+		d.stop()
+	}
 }
 
 func (tm *TraceManager) IsRunning() bool {
@@ -914,19 +911,21 @@ func (tm *TraceManager) ClearEnforcementLog() {
 	tm.policyEngine.ClearEnforcementLog()
 }
 
+// missingProgram says why the loaded object does not have the program of the probe.
+func missingProgram(probe traceProbe, droppedReason map[string]string) string {
+	return cmp.Or(droppedReason[probe.funcName], "program missing from BPF object")
+}
+
 // noteMissingProgram records a probe whose program the loaded object does not
 // have. It is a failed probe, except for a maintenance program that an object of
 // an earlier release lacks: that loses no event, so it is neither expected nor
 // failed. A program the verifier rejected is always a failure.
 func (tm *TraceManager) noteMissingProgram(probe traceProbe, droppedReason map[string]string) {
-	reason, rejected := droppedReason[probe.funcName]
-	if probe.maintenance && !rejected {
+	reason := missingProgram(probe, droppedReason)
+	if probe.maintenance && droppedReason[probe.funcName] == "" {
 		tm.probesAbsent++
 		tm.log.Printf("trace program %q is not in the BPF object, skipping", probe.funcName)
 		return
-	}
-	if !rejected {
-		reason = "program missing from BPF object"
 	}
 	tm.probeFailures[probe.label()] = reason
 	tm.log.Printf("trace program %q not available (%s), skipping", probe.funcName, reason)
@@ -988,8 +987,9 @@ func (tm *TraceManager) Status() TraceStatus {
 			}
 		}
 	}
-	tm.acceptProbe.report(&s)
-	tm.openFileProbe.report(&s)
+	for _, d := range tm.demand {
+		d.report(&s)
+	}
 	if tm.statsMap != nil {
 		var vals []uint64
 		if err := tm.statsMap.Lookup(uint32(0), &vals); err == nil {

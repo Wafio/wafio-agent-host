@@ -91,6 +91,9 @@ func TestKernelOpenedFile(t *testing.T) {
 		if err := tm.ReplacePolicies(step.policies); err != nil {
 			t.Fatal(err)
 		}
+		if !strings.HasPrefix(step.name, "full") {
+			checkProbesOnDemand(t, tm, step.name, nil)
+		}
 		if st := tm.Status(); st.Probes != st.ExpectedProbes {
 			t.Errorf("%s: %d of %d probes, missing %v", step.name, st.Probes, st.ExpectedProbes, st.MissingProbes)
 		}
