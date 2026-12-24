@@ -85,9 +85,12 @@ type killRoutes struct {
 // What the probes on demand wait for (traceProbe.onDemand).
 func (r killRoutes) needAccepts() bool      { return r.Accept }
 func (r killRoutes) needOpenFiles() bool    { return r.OpenFiles }
-func (r killRoutes) needUnlinks() bool      { return r.Unlinks }
-func (r killRoutes) needRenames() bool      { return r.Renames }
+func (r killRoutes) needUnlinks() bool      { return r.Unlinks || r.refuses(lsmHookUnlink) }
+func (r killRoutes) needRenames() bool      { return r.Renames || r.refuses(lsmHookRename) }
 func (r killRoutes) needRefusedSends() bool { return r.Blocking }
+
+// refuses reports whether BPF-LSM refuses an operation of the hook for some Kill policy.
+func (r killRoutes) refuses(hook int) bool { return r.Blocking && r.LSM.Ctl.HookMask[hook] != 0 }
 
 // traceRuleFull (TRACE_PRIO_RULE_FULL) is the enabled value of a type in FullTypes.
 const traceRuleFull uint32 = 2

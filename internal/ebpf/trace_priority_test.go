@@ -240,6 +240,30 @@ func TestProbesOnDemandFollowThePolicies(t *testing.T) {
 	if got := demandedProbes(killRoutes{Blocking: true}); !slices.Equal(got, []string{"security_socket_sendmsg"}) {
 		t.Errorf("Kill blocking: %v", got)
 	}
+	// What Kill blocking refuses for a policy with standard coverage leaves its event too.
+	unlinks, renames := []string{"security_path_unlink", "security_path_rmdir"}, []string{"security_path_rename", "security_path_link", "security_path_symlink"}
+	for _, tc := range []struct {
+		action string
+		types  []string
+		want   []string
+	}{
+		{"kill", []string{"unlink"}, unlinks},
+		{"kill", []string{"rename"}, renames},
+		{"kill", nil, slices.Concat(unlinks, renames)},
+		{"kill", []string{"openat"}, nil},
+		{"alert", []string{"unlink", "rename"}, nil},
+	} {
+		if err := pe.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: "standard", Enabled: true, Action: tc.action, EventTypes: tc.types, MatchFilename: "/srv/watched/"}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := demandedProbes(last); got != nil {
+			t.Errorf("%s for %v without Kill blocking: %v", tc.action, tc.types, got)
+		}
+		last.Blocking = true
+		if got, want := demandedProbes(last), append(slices.Clone(tc.want), "security_socket_sendmsg"); !slices.Equal(got, want) {
+			t.Errorf("%s for %v with Kill blocking: %v, want %v", tc.action, tc.types, got, want)
+		}
+	}
 }
 
 // A rise in the kernel drop counters becomes one alert event per check,

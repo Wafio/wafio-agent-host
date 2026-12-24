@@ -122,8 +122,9 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_opened_file", group: "kprobe", name: "security_file_open", kprobe: true, onDemand: killRoutes.needOpenFiles, optional: true},
 	{funcName: "trace_refused_create", group: "fexit", name: "security_path_mknod", onDemand: killRoutes.needOpenFiles, optional: true},
 
-	// An unlink, a rename and a link through io_uring, which no system call asks for. Only
-	// a policy with full coverage matches them, and every such call of the host passes here.
+	// An unlink, a rename and a link through io_uring, which no system call asks for. Every
+	// such call of the host passes here. A policy with full coverage matches them, and Kill
+	// blocking refuses them for one with standard coverage too.
 	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_unlink", kprobe: true, onDemand: killRoutes.needUnlinks, optional: true, mayBeAbsent: true},
 	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_rmdir", kprobe: true, onDemand: killRoutes.needUnlinks, optional: true, mayBeAbsent: true},
 	{funcName: "trace_uring_rename", group: "kprobe", name: "security_path_rename", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},

@@ -676,7 +676,7 @@ for example `setuid(0) requested [setresuid]`:
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
 | `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
-| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | a policy with full coverage can match it, and the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
+| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | a policy with full coverage can match it, or Kill blocking is on and refuses the type for some Kill policy; and the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
 | `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]`, and its `link` and `symlink` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
@@ -710,7 +710,9 @@ The trace does not record:
 - a new file that one refuses to io_uring or to a 32-bit program, on a kernel that cannot
   attach BPF programs to the exit of its functions, which BPF-LSM needs as well;
 - an open through io_uring or of a 32-bit program while no policy with full coverage can
-  match an open, also one that Kill blocking refuses for a policy with standard coverage.
+  match an open, also one that Kill blocking refuses for a policy with standard coverage;
+- an unlink, a rename or a link through io_uring that Kill blocking refuses for a kill chain
+  alone.
 
 BPF-LSM denies the file operations and a `socket` among them all the same. It has no
 program for `bind` and `listen`, so a Kill policy on those never denies. A host whose

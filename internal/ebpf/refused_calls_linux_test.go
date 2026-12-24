@@ -179,6 +179,33 @@ func TestKernelRefusedCalls(t *testing.T) {
 	}
 }
 
+// An unlink and a rename that Kill blocking refuses for a policy with standard coverage leave
+// their event through io_uring too. Such a policy does not kill for them.
+func TestKernelRefusedCallsOfAStandardPolicy(t *testing.T) {
+	tm, dir, _ := refusedCallLab(t)
+	refusedCallFiles(t, dir)
+	blocking := true
+	tm.SetKillBlocking(&blocking)
+	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: "files", Enabled: true, Action: "kill", EventTypes: []string{"unlink", "rename"},
+		MatchComm: refusedName, MatchFilename: filepath.Join(dir, "watched") + "/"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range refusedCalls {
+		if tc.call != 27 {
+			continue
+		}
+		pid, answer, killed := refusedCallHelper(t, dir, tc.how, nil, false)
+		if answer == "no such call" {
+			t.Logf("%s: not in this kernel", tc.how)
+			continue
+		}
+		got, marks, kills := refusedCallEvents(tm, pid, 0)
+		if answer != "EPERM" || killed || kills != 0 || !slices.Equal(got, []uint32{tc.typ}) || marks[0] != tc.mark() {
+			t.Errorf("%s: answered %q, killed %t, %d kills, events of type %v (%q)", tc.how, answer, killed, kills, got, marks)
+		}
+	}
+}
+
 // refusedCallFiles makes the files anew that makeRefusedCall names.
 func refusedCallFiles(t *testing.T, dir string) {
 	t.Helper()
