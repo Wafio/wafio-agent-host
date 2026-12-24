@@ -713,7 +713,9 @@ for a rename and for a program), else the agent asks `/proc` when it reads the e
 Symbolic links in a path stay as they are; an open can name the file behind them as well
 (see "Coverage of a policy"). An exec, unlink, rename, chmod or chown is matched by the
 path as the call names it; BPF-LSM checks the file itself. The process name is the one
-the thread has at that moment, which a program can set. The event says how sure its values are:
+the thread has at that moment, which a program can set. Work that io_uring does in a
+thread of its own has the name of the program's main thread. The event says how sure its
+values are:
 
 - `[path read at exit]`: the page of the path was not in memory when the call
   started, so it was read when the call returned. An `exec` has the kernel's own copy

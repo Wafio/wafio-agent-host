@@ -43,6 +43,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define LSM_DEPTH     32 /* directories and mount points a walked path crosses */
 #define LSM_NAME_LEN  64
 #define LSM_COMM_LEN  16
+#define LSM_PF_IO_WORKER 0x10
 #define LSM_PORTS     8
 #define LSM_SCRATCHES 4 /* hooks of one CPU that can hold a scratch at once */
 
@@ -348,7 +349,13 @@ static __always_inline __u64 lsm_name_mask(struct lsm_scratch *s, int exec)
             mask |= *m;
     }
     __builtin_memset(s->name, 0, sizeof(s->name));
-    bpf_get_current_comm(s->name, LSM_COMM_LEN);
+    /* The kernel names a worker of io_uring iou-wrk-<id>. The work is the program's. */
+    struct task_struct *task = (void *)bpf_get_current_task();
+    struct task_struct *leader = BPF_CORE_READ(task, group_leader);
+    if (BPF_CORE_READ(task, flags) & LSM_PF_IO_WORKER)
+        bpf_core_read_str(s->name, LSM_COMM_LEN, &leader->comm);
+    else
+        bpf_get_current_comm(s->name, LSM_COMM_LEN);
     #pragma clang loop unroll(full)
     for (int i = 0; i < LSM_COMM_LEN; i++)
         s->name[i] = lsm_lower(s->name[i]);

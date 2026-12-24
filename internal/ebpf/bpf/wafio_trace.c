@@ -691,6 +691,8 @@ static __always_inline int should_trace(__u32 event_type, __u32 severity)
     return 1;
 }
 
+#define TRACE_PF_IO_WORKER 0x10
+
 /* Clear an event and fill its process context. */
 static __always_inline void init_event(struct wafio_event *evt, __u32 event_type, __u32 severity)
 {
@@ -741,6 +743,9 @@ static __always_inline void init_event(struct wafio_event *evt, __u32 event_type
     struct task_struct *task = (void *)bpf_get_current_task();
     struct task_struct *leader = BPF_CORE_READ(task, group_leader);
     evt->process_start_ns = BPF_CORE_READ(leader, start_boottime);
+    /* The kernel names a worker of io_uring iou-wrk-<id>. The work is the program's. */
+    if (BPF_CORE_READ(task, flags) & TRACE_PF_IO_WORKER)
+        BPF_CORE_READ_STR_INTO(&evt->comm, leader, comm);
 
     /* Identity decided in-kernel at event time, so neither a renamed
      * comm nor an exec before userspace reads the event can forge it. */

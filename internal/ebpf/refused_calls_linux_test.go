@@ -25,6 +25,7 @@ import (
 
 const (
 	refusedPort      = 4444
+	refusedName      = "wafio-refused" // of the process: a worker of io_uring has another
 	refusedHelperEnv = "WAFIO_REFUSED_CALL_HELPER"
 
 	uringRenameat, uringUnlinkat, uringSymlinkat, uringLinkat = 35, 36, 38, 39
@@ -105,8 +106,12 @@ func TestKernelRefusedCalls(t *testing.T) {
 		return EnforcementPolicy{ID: id, Name: name, Enabled: true, Action: "kill", EventTypes: types, EnforcementCoverage: "full"}
 	}
 	files, connects, sends := policy(1, "files", "openat", "unlink", "rename"), policy(2, "connects", "connect"), policy(3, "sends", "sendto")
+	files.MatchComm, connects.MatchComm, sends.MatchComm = refusedName, refusedName, refusedName
 	files.MatchFilename, connects.MatchDestPort, sends.MatchDestPort = watched, fmt.Sprint(refusedPort), fmt.Sprint(refusedPort)
 	policies := []EnforcementPolicy{files, connects, sends}
+	if err := os.Symlink(testBinary(t), filepath.Join(dir, refusedName)); err != nil { // the name of the process
+		t.Fatal(err)
+	}
 	refuse := otherModule(t)
 	var uts unix.Utsname
 	if err := unix.Uname(&uts); err != nil {
@@ -276,7 +281,7 @@ func otherModule(t *testing.T) (refuse func(pid uint32)) {
 // the kill came first, and whether it was killed.
 func refusedCallHelper(t *testing.T, dir, how string, before func(pid uint32), dies bool) (pid uint32, answer string, killed bool) {
 	t.Helper()
-	cmd := exec.Command(testBinary(t), "-test.run=^TestRefusedCallHelper$", "-test.count=1")
+	cmd := exec.Command(filepath.Join(dir, refusedName), "-test.run=^TestRefusedCallHelper$", "-test.count=1")
 	cmd.Env = append(os.Environ(), refusedHelperEnv+"="+how+"|"+dir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
