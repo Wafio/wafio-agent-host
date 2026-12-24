@@ -94,14 +94,14 @@ func batchCount(m *ebpf.Map, keys, vals any, keep func(i int) bool) (total uint6
 	}
 }
 
-// liveConnections counts the conntrack entries of flows that are still fresh
-// (connectionFresh, as ListConnections). The table keeps the entries of ended
-// flows until it needs their room, and evicts those first, so a busy host keeps
-// it at capacity: only the fresh flows show how full it is.
-func (m *Manager) liveConnections() (uint64, error) {
+// liveConnections counts the entries of a conntrack table whose flows are still
+// fresh (connectionFresh, as ListConnections). The table keeps the entries of
+// ended flows until it needs their room, and evicts those first, so a busy host
+// keeps it at capacity: only the fresh flows show how full it is.
+func (m *Manager) liveConnections(table *ebpf.Map) (uint64, error) {
 	now := m.ktimeNow()
 	keys, vals := make([]ConnKey, mapCountChunk), make([]ConnVal, mapCountChunk)
-	if n, ok := batchCount(m.conntrackMap, keys, vals, func(i int) bool {
+	if n, ok := batchCount(table, keys, vals, func(i int) bool {
 		return connectionFresh(keys[i].Proto, vals[i].LastSeenNs, now)
 	}); ok {
 		return n, nil
@@ -109,7 +109,7 @@ func (m *Manager) liveConnections() (uint64, error) {
 	var n uint64
 	var key ConnKey
 	var val ConnVal
-	iter := m.conntrackMap.Iterate()
+	iter := table.Iterate()
 	for iter.Next(&key, &val) {
 		if connectionFresh(key.Proto, val.LastSeenNs, now) {
 			n++
@@ -139,12 +139,14 @@ type capacityRef struct {
 	// detection map; hasSlot says whether it has one.
 	slot    uint32
 	hasSlot bool
+	flows   bool // a conntrack table: only its fresh entries count
 }
 
 // capacityRefs lists the sized firewall maps of the loaded objects.
 func (m *Manager) capacityRefs() []capacityRef {
 	refs := []capacityRef{
-		{name: mapConntrack, m: m.conntrackMap},
+		{name: mapConntrack, m: m.conntrackMap, flows: true},
+		{name: mapConntrackIn, m: m.conntrackInMap, flows: true},
 		{name: mapSynState, m: m.synStateMap, slot: stateFullSyn, hasSlot: true},
 		{name: mapRateState, m: m.rateStateMap, slot: stateFullRate, hasSlot: true},
 		{name: mapPortscan, m: m.portscanMap, slot: stateFullPortscan, hasSlot: true},
@@ -168,8 +170,8 @@ func (m *Manager) sampleMaps(now time.Time) {
 		c := MapCapacity{Name: r.name, MaxEntries: r.m.MaxEntries(), DefaultMaxEntries: mapDefaultSize(r.name)}
 		var n uint64
 		var err error
-		if r.name == mapConntrack {
-			n, err = m.liveConnections()
+		if r.flows {
+			n, err = m.liveConnections(r.m)
 		} else {
 			n, err = m.counter.count(r.m)
 		}
@@ -179,7 +181,7 @@ func (m *Manager) sampleMaps(now time.Time) {
 		var last time.Time
 		var warn bool
 		switch {
-		case r.name == mapConntrack:
+		case r.flows:
 			// Full: the fresh flows need the whole table, so the LRU evicts
 			// flows that are still live.
 			margin := uint64(mapLRUFreeNodesPerCPU) * uint64(max(m.cfg.MapSizes.CPUs, 1))

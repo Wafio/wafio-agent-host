@@ -14,6 +14,13 @@ func trustedFile(fi fs.FileInfo) bool {
 	return ok && trustedOwnerMode(st.Uid, uint32(fi.Mode().Perm()))
 }
 
+// unlinked reports whether no directory holds a name for the file any more.
+// Where that cannot be read it does.
+func unlinked(fi fs.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink == 0
+}
+
 // sameDevice reports whether two files are on the same device (st_dev). Where
 // the device cannot be read they are not.
 func sameDevice(a, b fs.FileInfo) bool {

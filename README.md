@@ -90,9 +90,20 @@ sudo env WAFIO_HOST_KEY=wafh_... WAFIO_AGENT_NAME=my-host \
 ```
 
 - Local API: `127.0.0.1:18089` (`--listen`). Every route except `/healthz` needs
-  the per-start token written to `/run/wafio/host-agent.token` (`0600`).
-  `host-agent-jail.token` beside it opens only the IP-jail push, for the group
-  of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of `WAFIO_LOCAL_API_TOKEN_GROUP`).
+  the per-start token written to `/run/wafio-host-agent/host-agent.token` (root
+  only). `/run/wafio/host-agent.token` holds a token that opens only the IP-jail
+  push, for the group of `WAFIO_LOCAL_API_JAIL_TOKEN_GROUP` (or of
+  `WAFIO_LOCAL_API_TOKEN_GROUP`, which the installers set to `wafio` for the WAF
+  agent). A push with that token never ends a jail earlier. With a token file,
+  `--local-api-token-group` or another group set by hand, the full token is not
+  moved: it stays at that file (default `/run/wafio/host-agent.token`), and the
+  jail token is `host-agent-jail.token` beside it.
+- The IP jail is meant for the client addresses the WAF agent sees. It drops what
+  a jailed address sends, replies to connections this host opened included (not
+  the control plane's). Keep the addresses this host depends on, such as DNS
+  servers and databases, in the IP allowlist: an entry without ports passes before
+  the jail. A family-wide entry (`0.0.0.0/0`, `::/0`) does not protect them, and
+  an entry with ports only protects what is sent to those ports.
 - Metrics: set `WAFIO_METRICS_ADDR=127.0.0.1:9100` to serve `/metrics` (a loopback
   address only; anything else stops the start).
 - GeoIP database: `wafio-host-agent fetch-data --dir /etc/wafio/security-data`
@@ -398,10 +409,16 @@ relative to that namespace: the agent then reads the unit's `cgroup.procs` under
 PID 1's root (`/sys/fs/cgroup/system.slice/<unit>`) and counts a process the file
 lists. A binary replaced on disk
 (a package upgrade) counts until the next restart, but only while the running
-file is one that only root can write and sits on the filesystem of the directory
-its path names; for a path that is not bound to a unit the process must also be
-in the host mount namespace. `systemd-executor` is the helper
-systemd 255 and later run between PID 1 and each service.
+file is one that only root can write, sits on the filesystem of the directory
+its path names and has no name left; for a path that is not bound to a unit the
+process must also be in the host mount namespace. While dpkg unpacks a package,
+the old file keeps the name `<path>.dpkg-tmp` for a few seconds, and it counts
+under that name too. A running file that something else keeps under another
+name, such as a second hard link, does not count until that name is removed. On
+a root filesystem that is an overlay, a replaced file of a lower layer keeps its
+link count, so its process counts again only after a restart.
+`systemd-executor` is the helper systemd 255 and later run between PID 1 and
+each service.
 
 The checks of a process whose executable names a protected binary read its
 files, which can wait on the process or on a file system. They do not hold up the
@@ -533,8 +550,19 @@ up and the logins that follow still get their mark. When the budget does run out
 the children are marked at the next refresh and the agent logs how many were
 refused.
 
+A process started with `LD_PRELOAD`, `LD_AUDIT` or `LD_LIBRARY_PATH` set does
+not count, but the agent sees these variables for processes run as root only, so
+for a service user `<path>@<name>.service` rests on the unit's cgroup and the
+file.
+
 Add daemons with `WAFIO_PROTECTED_PROCESSES` (basenames) and
-`WAFIO_PROTECTED_EXE_PATHS` (absolute paths); `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
+`WAFIO_PROTECTED_EXE_PATHS` (absolute paths). An exe path written
+`<path>@<name>.service` protects that binary only inside the cgroup
+`/system.slice/<name>.service` and only while no process traces it, so a user who
+starts the same binary by hand gets no protection from it. The unit name is at
+most 46 bytes, and an instance of a template unit cannot be named. A plain path
+protects the binary wherever and by whomever it runs, and the agent says so once
+at start. `WAFIO_PROTECTED_REPLACE_DEFAULTS=true`
 replaces the built-in names and the built-in unit-bound paths (WAF agent, systemd-networkd) instead of extending them. A
 shell or interpreter in the list is accepted with a warning, because every
 process running it would become unkillable: any user for a path, root for a name.
@@ -656,6 +684,24 @@ process does not take the room of the others. Events of a kernel Kill are not
 counted. The trace reports what it left out for this in the ring headroom alert, as
 events of any severity, with severity high.
 
+### Container names
+
+The agent asks the Docker API, or Podman's, for the running containers and puts
+their names on trace events. `WAFIO_CONTAINER_SOCKET` names another socket.
+
+Where systemd holds Docker's socket (`docker.socket`), any connection to it
+starts a stopped Docker. The first lookup after the agent starts connects
+whatever runs, so a restart or an upgrade of the agent can start a Docker that
+you stopped by hand. After that the agent connects only while a `dockerd`
+accepts connections on the socket, so a Docker that you stop stays stopped. To
+keep it stopped across a restart of the agent too, stop `docker.socket`. A
+socket named in `WAFIO_CONTAINER_SOCKET` is connected to in every case. A Docker
+socket that nothing listens on, as a dead Docker without `docker.socket` leaves
+it, is given up for Podman's within a minute.
+
+A container that stops keeps its name for 30 s more, so that its last events
+still carry it.
+
 ### Trace events on their way to the control plane
 
 Trace events the agent sends wait in a send queue of 32,768 events. When the
@@ -775,13 +821,15 @@ scale is `s = min(1, R / 8 GiB)`. Each hash or LRU map gets
 `clamp(trunc(ceiling * s), floor, ceiling)`: the ceiling is the size the object
 declares, the floor is what a small server still needs. An LRU map keeps at least
 1024 entries for each possible CPU (at most its ceiling), because every CPU holds
-free nodes back and eviction starts before the map is full. `trace_events` is the
+free nodes back and eviction starts before the map is full; `wafio_conntrack_in` keeps
+256, so it stays at most a quarter of `wafio_conntrack`. `trace_events` is the
 largest power of two at most 16 MiB * s, between 4 and 16 MiB. No size is ever
 above its ceiling, and the same formula applies to every map.
 
 | Map | Type | Ceiling | Floor |
 |---|---|---|---|
 | `wafio_conntrack` | LRU | 500000 | 65536 |
+| `wafio_conntrack_in` | LRU | 100000 | 16384 |
 | `wafio_syn_state` | hash | 200000 | 16384 |
 | `wafio_rate_state` | hash | 100000 | 16384 |
 | `wafio_portscan` | hash | 100000 | 16384 |
@@ -798,9 +846,9 @@ bytes an entry, estimated):
 
 | Host memory | 1 GB | 2 GB | 4 GB | 8 GB and more |
 |---|---|---|---|---|
-| Sized maps | 28 MB | 45 MB | 90 MB | 180 MB |
+| Sized maps | 30 MB | 49 MB | 98 MB | 195 MB |
 
-At the smallest scale the sized maps take about 26 MB, at full scale about 180 MB.
+At the smallest scale the sized maps take about 29 MB, at full scale about 195 MB.
 The LPM tries (allow, block, geo CIDR, egress subnets) are allocated on insert and
 grow with their content.
 
@@ -812,19 +860,20 @@ unit's `ExecStart` stays as it is. Any other value stops the start with
 Every start logs the sizes in use, for example:
 
 ```
-eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=41MiB
+eBPF map sizing: scale=0.240 source=auto memory=1962MiB (meminfo) wafio_conntrack=119750 wafio_conntrack_in=23950 wafio_syn_state=47900 wafio_rate_state=23950 wafio_portscan=23950 wafio_bandwidth=23950 wafio_geoip=23950 wafio_jail=16384 trace_open_pending=512 trace_events=4MiB est=44MiB
 ```
 
-**When a map is full.** A full map never makes legitimate traffic drop, and no
-protection goes off without a signal.
+**When a map is full.** A full map drops legitimate traffic only in the cases named
+here, and no protection goes off without a signal.
 
 | Map | When full |
 |---|---|
-| `wafio_conntrack` (LRU) | Evicts the flows used least recently. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_conntrack` (LRU) | Evicts the flows used least recently. TCP connections and the flows the host opened share its entries. When they need more than it has, quiet flows lose theirs. A host-opened UDP flow without its entry gets no answer under an ingress default deny until the host sends again. A host-opened TCP flow that lost its entry passes again by socket proof: an ACK (no SYN, no RST) that a check replies skip would drop (the family-wide block, geo allow mode, the ingress default deny, the rate limit) passes as a reply when the kernel holds an established connection for exactly its 4-tuple and no listener owns the local port. A forged ACK finds no such socket. The proof runs only at such a drop, so a packet that passes anyway costs no socket lookup. A TCP segment that opens no connection gets an entry only when the kernel holds its connection, so segments of no connection evict nothing. The host alone ends a connection it accepted (its FIN or RST) and starts the next one on the same ports (its SYN-ACK). A flow the host opened ends with the host's RST or after five quiet minutes. |
+| `wafio_conntrack_in` (LRU) | Evicts the entries used least recently. It holds the inbound packets that need no handshake: UDP, protocols without ports and frames whose ports XDP cannot read. These entries take no room in `wafio_conntrack`. An answer the host sends after the entry is gone counts there as a flow the host opened. Under an egress default deny, a UDP client whose entry was evicted gets no answer until its next packet. |
 | `wafio_syn_state`, `wafio_rate_state`, `wafio_portscan` (hash) | The insert is refused. The packet passes and the per-source check is skipped, with no event. A source already tracked stays tracked, so a known abuser stays limited. The refusals count in `state_table_full` and in `wafio_state_full`. A source over the port scan limit keeps its connections and the ports it reached within the limit; its new connections to other ports drop until the window ends. A SYN proves no address, so a scan under a forged address does this to the address it names. |
 | `wafio_bandwidth` (LRU) | Evicts. The accounting is incomplete; no verdict depends on it. |
 | `wafio_geoip` (LRU) | Evicts. An evicted address escapes the reactive geo block until the enricher resolves it again. The enricher clears its own cache when it reaches the size of the map. The geo CIDR tries are not affected. |
-| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry); if the jail is still full the local API answers `409 IP_LIST_FULL` and the refusal is counted. A jailed address is never evicted, and the WAF agent still blocks at L7. |
+| `wafio_jail` (hash) | Refuses a new address. The agent first deletes the entries past their TTL and tries once more (at most one such sweep a second, since a sweep reads every entry). A push with the jail token then takes the place of the entries that token pushed longest ago (a 64th of the map at a time, without the one second limit). If there is still no room the local API answers `409 IP_LIST_FULL` and the refusal is counted. An entry made with the full token is never evicted, and the WAF agent still blocks at L7. |
 | `trace_open_pending` (hash) | The open result is unknown. The event leaves without a result and counts in `open_result_unknown`. An open whose path could not be read at entry (its page is not mapped yet) then leaves with an empty path as well, marked `[path unreadable]` in its description. Such an open is INFO, and the control plane stores a file event only from MEDIUM up or when a policy acted on it, so it is normally not stored: the only sign of a full map is a rising `open_result_unknown`. |
 | `trace_events` (ring) | Low-severity events are shed at 6/8 full and the losses are counted. |
 
@@ -832,11 +881,11 @@ protection goes off without a signal.
 firewall maps, `trace_status` for the trace maps): the scale and where it came
 from, the memory it came from, and for each sized map `max_entries`, the size the
 object declares, the live `entries` (sampled every 30 s), `full_count` (inserts
-refused since start; absent for the LRU maps) and `last_full_at`. The conntrack
-table keeps the entries of ended flows until it needs their room, so on a busy
-host it always sits at capacity: its `entries` counts only the flows still fresh
+refused since start; absent for the LRU maps) and `last_full_at`. The two conntrack
+tables keep the entries of ended flows until they need their room, so on a busy
+host they always sit at capacity: their `entries` counts only the flows still fresh
 (30 s for UDP, 300 s for TCP since their last packet), and `last_full_at` is the
-last sample that found those within one eviction margin of full, when the table
+last sample that found those within one eviction margin of full, when a table
 evicts live flows. `wafio_bandwidth` and `wafio_geoip` are caches that fill up and
 evict by design; they report `entries` and never count as full. While a
 firewall map was full in the last 10 minutes the status adds one coverage warning,
@@ -855,8 +904,9 @@ scale and 76 MB at full scale; after an uninstall, remove the directory or reboo
 Every restart begins with an empty conntrack table and loses the detection counters,
 the jail, the bandwidth accounting and the geoip cache, whatever the size; the policy
 comes back from the last good state. Inbound flows to allowed ports pass and TC
-adopts them again. Host-opened TCP passes by socket proof. Host-opened UDP recovers
-on the host's next outbound packet.
+adopts them again. Host-opened TCP passes by socket proof, and what the earlier table
+has as opened by the host stays so: its next packet meets the egress policy.
+Host-opened UDP recovers on the host's next outbound packet.
 
 A TCP connection the host forwards, of a container or a guest, has no socket here:
 with the policy back, and before it connects to the control plane, the start copies

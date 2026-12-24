@@ -63,6 +63,9 @@ type lsmMaps struct {
 	paths0      map[string]struct{}
 	last        *lsmTables // last written, nil before the first write
 	policies    []uint32   // Kill policies with a hook whose program is attached
+
+	trim   *time.Timer // runs trimArms
+	trimAt uint64      // the arm expiry it is set for, 0 when it is not set
 }
 
 // lsmArmMap is the part of an arm map the agent uses.
@@ -190,6 +193,9 @@ func (l *lsmMaps) close() {
 		_ = lk.Close() // detach; the kernel drops the link with its fd
 	}
 	l.links = nil
+	if l.trim != nil {
+		l.trim.Stop()
+	}
 	l.coll.Close()
 }
 
@@ -530,6 +536,7 @@ func (tm *TraceManager) clearLSMArms() {
 func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 	v := lsmArm{StartTicks: key.StartTicks}
 	public, network := true, false
+	first := uint64(math.MaxUint64)
 	for id, e := range l.arms[key] {
 		if e.expires <= now {
 			delete(l.arms[key], id)
@@ -540,6 +547,7 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 			network = true
 			public = public && e.public
 		}
+		first = min(first, e.expires)
 		v.ExpiresNs = max(v.ExpiresNs, e.expires)
 	}
 	if v.Hooks == 0 {
@@ -558,6 +566,9 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 	if err != nil {
 		return err
 	}
+	if first < v.ExpiresNs {
+		l.trimAtLocked(first, now)
+	}
 	if v.ExpiresNs > l.armEnd {
 		if err := l.armUntil.Update(uint32(0), v.ExpiresNs, ebpf.UpdateAny); err != nil {
 			return err
@@ -565,6 +576,63 @@ func (l *lsmMaps) writeArmLocked(key lsmArmKey, now uint64) error {
 		l.armEnd = v.ExpiresNs
 	}
 	return nil
+}
+
+// lsmArmTrimDelay is how long after its end an arm is taken out of a kernel
+// entry that other arms keep, so that a step from the end of its window is
+// still read against it.
+const lsmArmTrimDelay = 100 * time.Millisecond
+
+// trimAtLocked has trimArms run after the arm expiry at, unless it runs sooner.
+func (l *lsmMaps) trimAtLocked(at, now uint64) {
+	if l.trimAt != 0 && l.trimAt <= at {
+		return
+	}
+	l.trimAt = at
+	wait := time.Duration(i64FromU64(at-now)) + lsmArmTrimDelay
+	if l.trim == nil {
+		l.trim = time.AfterFunc(wait, l.trimArms)
+		return
+	}
+	l.trim.Reset(wait)
+}
+
+// trimArms takes the hooks of ended arms out of the kernel entries, which hold
+// the union of the arms of an entity until the last of them ends.
+func (l *lsmMaps) trimArms() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.trimAt = 0
+	if l.links == nil {
+		return
+	}
+	now, err := monotonicNow()
+	if err != nil {
+		log.Printf("BPF-LSM: trim the arms: %v", err)
+		return
+	}
+	next := uint64(math.MaxUint64)
+	for key, m := range l.arms {
+		first, last, ended := uint64(math.MaxUint64), uint64(0), false
+		for _, e := range m {
+			if e.expires <= now {
+				ended = true
+				continue
+			}
+			first, last = min(first, e.expires), max(last, e.expires)
+		}
+		switch {
+		case ended:
+			if err := l.writeArmLocked(key, now); err != nil {
+				log.Printf("BPF-LSM: trim an arm: %v", err)
+			}
+		case first < last:
+			next = min(next, first)
+		}
+	}
+	if next != math.MaxUint64 {
+		l.trimAtLocked(next, now)
+	}
 }
 
 func (l *lsmMaps) deleteArmLocked(key lsmArmKey) error {

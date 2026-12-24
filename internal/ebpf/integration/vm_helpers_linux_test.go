@@ -538,8 +538,8 @@ type vmFirewall struct {
 }
 
 // startFirewall starts a Manager (generic XDP, private pin directory) and
-// registers its Stop for cleanup. The pin directory must not exist: it is
-// removed by Stop, and a leftover one means a crashed earlier run.
+// registers its Stop for cleanup. Stop keeps the pinned connection state, so
+// the cleanup then removes the pin directory.
 func (e *vmEnv) startFirewall(t *testing.T) *vmFirewall {
 	t.Helper()
 	pin := e.pinPath()

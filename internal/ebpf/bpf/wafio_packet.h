@@ -6,6 +6,34 @@
 #define barrier_var(var) asm volatile("" : "+r"(var))
 #endif
 
+/* Set at load by an agent that gives TC the wafio_conntrack_in of XDP. While it
+ * is 0, both programs keep those entries in wafio_conntrack. */
+const volatile __u32 conntrack_in_shared = 0;
+
+/* Inbound entries that take no handshake: UDP, protocols without ports, frames
+ * whose ports XDP could not read. They never evict those of wafio_conntrack. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, MAX_CONNTRACK_IN_SIZE);
+    __type(key, struct conn_key);
+    __type(value, struct conn_val);
+} wafio_conntrack_in SEC(".maps");
+
+/* conntrack_in: which table holds the inbound entries of a protocol. */
+static __always_inline int
+conntrack_in(__u8 proto) {
+    return conntrack_in_shared && proto != IPPROTO_TCP;
+}
+
+/* conntrack_in_lookup: a call of its own. Merged with the lookup in
+ * wafio_conntrack it would lose the kernel's inlining of both. */
+static __always_inline struct conn_val *
+conntrack_in_lookup(struct conn_key *k) {
+    struct conn_val *v = bpf_map_lookup_elem(&wafio_conntrack_in, k);
+    barrier_var(v);
+    return v;
+}
+
 /* Supported: Ethernet + up to two VLAN tags, IPv4 options, IPv6 extension
  * chains (up to eight). Fragment reassembly is unavailable: every IP fragment
  * is -2. XDP and TC ingress reject them when the firewall is enabled; TC

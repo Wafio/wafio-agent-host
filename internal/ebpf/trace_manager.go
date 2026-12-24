@@ -512,6 +512,9 @@ func (tm *TraceManager) logProtectedSelfCheck() {
 	if w := tm.protected.RiskyWarning(); w != "" {
 		tm.log.Print(w)
 	}
+	if hint := tm.protected.UnboundHint(); hint != "" {
+		tm.log.Print(hint)
+	}
 	selfCheck := tm.runProtectedSelfCheck()
 	tm.log.Print(selfCheck.String())
 	if tm.execKeep {

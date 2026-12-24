@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const testContainerID = "4f1c2a9b8e7d6c5b4a3928171615141312111009080706050403020100ffeedd"
@@ -271,8 +272,8 @@ func TestEnrichRescansOnMiss(t *testing.T) {
 	}
 }
 
-// Evicting a container drops every cgroup ID mapped to it, including the
-// sub-cgroups found by the walk.
+// An evicted container keeps every cgroup ID mapped to it for a while,
+// including the sub-cgroups found by the walk, and then loses all of them.
 func TestEvictDropsSubCgroups(t *testing.T) {
 	e, fsRoot, info := fakeCgroupEnricher(t)
 	sibling := dirIno(t, filepath.Join(fsRoot, info.CgroupRoot, "system.slice/nginx.service"))
@@ -280,6 +281,14 @@ func TestEvictDropsSubCgroups(t *testing.T) {
 		t.Fatal("setup: sibling not mapped")
 	}
 	e.evictContainer(testContainerID)
+	e.applySnapshot(nil)
+	if e.Enrich(sibling) != info {
+		t.Fatal("the sub-cgroup lost the container at once")
+	}
+	e.mu.Lock()
+	info.removedAt = time.Now().Add(-removedContainerKept)
+	e.mu.Unlock()
+	e.applySnapshot(nil)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	for id, c := range e.byCgroupID {

@@ -34,7 +34,8 @@ type ProtectedProcessConfig struct {
 	// binary is that host file in a system directory (see matchIdentity).
 	Names []string
 	// ExePaths are exact absolute executable paths. They protect that host
-	// binary whatever user it runs as.
+	// binary whatever user it runs as. An entry "<path>@<name>.service"
+	// protects it only inside that system unit, and only while untraced.
 	ExePaths []string
 	// ReplaceDefaults drops DefaultProtectedProcessNames and
 	// DefaultProtectedUnitExes so only Names and ExePaths apply. A built-in
@@ -74,10 +75,17 @@ func (c ProtectedProcessConfig) Validate() error {
 			errs = append(errs, fmt.Errorf("protected process name #%d: %w", i+1, err))
 		}
 	}
-	for i, p := range c.ExePaths {
-		if err := validateProtectedExePath(p); err != nil {
-			errs = append(errs, fmt.Errorf("protected exe path #%d: %w", i+1, err))
+	units := make(map[string]string)
+	for i, entry := range c.ExePaths {
+		path, unit, err := parseProtectedExe(entry)
+		if other, listed := units[path]; err == nil && listed && other != unit {
+			err = fmt.Errorf("%q: listed with two units, or with and without one", path)
 		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("protected exe path #%d: %w", i+1, err))
+			continue
+		}
+		units[path] = unit
 	}
 	if c.ReplaceDefaults && len(c.Names) == 0 && len(c.ExePaths) == 0 {
 		errs = append(errs, errors.New("replace defaults requested but no protected process names or exe paths configured; the built-in list would be removed with nothing in its place"))
@@ -128,6 +136,31 @@ func validateProtectedExePath(raw string) error {
 	return nil
 }
 
+// parseProtectedExe reads one exe path entry: a path, or "<path>@<unit>" with a
+// unit whose name ends in ".service". unit is "" for the plain form.
+func parseProtectedExe(entry string) (path, unit string, err error) {
+	path = strings.TrimSpace(entry)
+	base := strings.LastIndexByte(path, '/') + 1
+	if at := strings.IndexByte(path[base:], '@'); at >= 0 && strings.HasSuffix(path, ".service") {
+		path, unit = path[:base+at], path[base+at+1:]
+		switch {
+		case unit == ".service":
+			err = fmt.Errorf("%q: no unit name after \"@\"", entry)
+		case strings.Contains(unit, "@"):
+			// An instance of a template runs under a slice of its own.
+			err = fmt.Errorf("%q: an instance of a template unit cannot be named", entry)
+		default:
+			if _, ok := unitImage(unit); !ok {
+				err = fmt.Errorf("%q: unit name longer than %d bytes", entry, protectedUnitLen-2)
+			}
+		}
+	}
+	if err == nil {
+		err = validateProtectedExePath(path)
+	}
+	return path, unit, err
+}
+
 func hasControlChar(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
 }
@@ -144,13 +177,13 @@ func (c ProtectedProcessConfig) validNames() []string {
 	return slices.Compact(out)
 }
 
-// validExePaths returns the valid configured exe paths, sorted and
-// de-duplicated.
+// validExePaths returns the paths of the valid configured exe entries, sorted
+// and de-duplicated.
 func (c ProtectedProcessConfig) validExePaths() []string {
 	var out []string
-	for _, p := range c.ExePaths {
-		if validateProtectedExePath(p) == nil {
-			out = append(out, strings.TrimSpace(p))
+	for _, entry := range c.ExePaths {
+		if path, _, err := parseProtectedExe(entry); err == nil {
+			out = append(out, path)
 		}
 	}
 	slices.Sort(out)
@@ -197,6 +230,7 @@ func NewProtectedProcessSetFromConfig(cfg ProtectedProcessConfig) *ProtectedProc
 		comms:            make(map[string]struct{}),
 		exes:             make(map[string]struct{}),
 		units:            make(map[string]string),
+		untracedOnly:     make(map[string]bool),
 		defaultsReplaced: cfg.defaultsReplaced(),
 	}
 	// The unit requirement follows the path, so an operator who replaces the
@@ -209,6 +243,12 @@ func NewProtectedProcessSetFromConfig(cfg ProtectedProcessConfig) *ProtectedProc
 	for _, p := range cfg.EffectiveExePaths() {
 		s.exes[p] = struct{}{}
 		s.comms[truncateComm(filepath.Base(p))] = struct{}{}
+	}
+	for _, entry := range cfg.ExePaths {
+		if path, unit, err := parseProtectedExe(entry); err == nil && unit != "" {
+			s.units[path] = unit
+			s.untracedOnly[path] = true
+		}
 	}
 	return s
 }
@@ -313,6 +353,22 @@ func (s *ProtectedProcessSet) RiskyWarning() string {
 	}
 	return fmt.Sprintf("WARNING protected-process set includes shells/interpreters [%s]: every process running them is exempt from Kill enforcement (any user for a path, root for a name); protect the daemon's own binary path instead",
 		strings.Join(risky, ","))
+}
+
+// UnboundHint is the startup line naming the unit-bound form, or "" when no
+// configured exe path is without a unit.
+func (s *ProtectedProcessSet) UnboundHint() string {
+	var plain []string
+	for _, p := range s.ExePaths() {
+		if _, bound := s.units[p]; !bound {
+			plain = append(plain, p)
+		}
+	}
+	if len(plain) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("protected exe paths without a unit: %s; write <path>@<name>.service to protect a path only inside that systemd unit",
+		strings.Join(plain, ","))
 }
 
 // Summary is the one-line effective configuration for the startup log.

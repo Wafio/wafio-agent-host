@@ -371,6 +371,61 @@ func flushNeigh(link netlink.Link) {
 	}
 }
 
+// The packet limit spares a client from the first answer of the server to its
+// data, on the host and in a container, under a default deny in both directions
+// and under SYN pressure, and the answers to a container's own connection.
+func TestVMScenarioAcceptedConnections(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	ct := labContainer(t, n)
+	labNAT(t, n, ct)
+	web := labServer(n, labWebPort)
+	labServer(ct, labWebPort)
+	local := net.JoinHostPort(n.hostAddr.String(), "22") // labRules allows it
+	ln, err := net.Listen("tcp", local)                  // the kernel takes the data, nobody reads it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	published := net.JoinHostPort(n.hostAddr.String(), strconv.Itoa(labPublishedPort))
+
+	cfg := ebpf.DefaultFullConfigAPI()
+	cfg.Global = ebpf.GlobalConfigAPI{Enabled: true, EnableConntrack: true, EnableSynflood: true, EnableRatelimit: true}
+	cfg.Rate = ebpf.RateConfigAPI{WindowMs: 1000, MaxPPS: 20, MaxSynPPS: 1000, SynPressurePPS: 100, DropOnLimit: true}
+	var m *ebpf.Manager
+	a := &labAgent{t: t, n: n}
+	a.start(labRules(map[string]any{"config": cfg}), func(started *ebpf.Manager) { m = started })
+	defer a.stop()
+
+	for _, dst := range []string{local, published} {
+		n.send("hold %s %s", dst, n.peerAddr)
+		if got := n.expect("hold ", 10*time.Second); got != "ok" {
+			t.Fatalf("connection to %s: %s", dst, got)
+		}
+		n.send("flood syn %s 5000 5000 0", dst)
+		n.send("holdsend 100")
+		if got := n.expect("holdsend", 10*time.Second); got != "ok" {
+			t.Errorf("upload to %s: %s", dst, got)
+		}
+		n.expect("flood sent=", 10*time.Second)
+	}
+	download := labFlow{"download", ct, n, web, ct.peerAddr}
+	download.open(t)
+	if got := download.transfer("pushbytes %d", labTailBytes, 10*time.Second, nil); got != "ok" {
+		t.Errorf("download of the container: %s", got)
+	}
+	metrics, err := m.ReadMetrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.RatelimitedPackets != 0 || metrics.SynPressureDrops == 0 {
+		t.Errorf("%d packets over the limit, want none; %d SYNs dropped under pressure, want some",
+			metrics.RatelimitedPackets, metrics.SynPressureDrops)
+	}
+}
+
 // ── the peer ────────────────────────────────────────────────────────────
 
 func (p *labPeer) did(what string, err error) {
@@ -395,6 +450,16 @@ func (p *labPeer) holdRead(c net.Conn, size, ms int) {
 	_ = c.SetReadDeadline(time.Now().Add(time.Duration(ms) * time.Millisecond))
 	_, err := io.CopyN(io.Discard, c, int64(size))
 	p.did("holdread", err)
+}
+
+// holdSend writes count segments, one every 10 ms.
+func holdSend(c net.Conn, count int) (err error) {
+	for range count {
+		_, e := c.Write([]byte("x"))
+		err = errors.Join(err, e)
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 // stream sends size bytes on every connection of push, spread over ms.

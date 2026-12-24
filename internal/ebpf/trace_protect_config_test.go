@@ -2,6 +2,8 @@ package ebpf
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -364,5 +366,73 @@ func TestProtectedRiskyEntries(t *testing.T) {
 	}
 	if l := (protectedSelfCheck{kernelSet: true, valueSize: 8}).String(); strings.Contains(l, "warning=") {
 		t.Fatalf("no risky entries, no warning token: %q", l)
+	}
+}
+
+// "<path>@<name>.service" protects the path only inside that unit and only while
+// nothing traces the process. The plain form is unchanged.
+func TestUnitBoundExePath(t *testing.T) {
+	const builtinExe = "/usr/local/bin/wafio-waf-agent"
+	cfg := ProtectedProcessConfig{ExePaths: []string{
+		"/opt/acme/bin/agentd@acme.service", "/opt/acme/bin/plain", "/opt/acme/bin/tool@v2",
+		builtinExe + "@my-waf.service",
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSetFromConfig(cfg)
+	identity := func(exe, unit string, untraced tri) procIdentity {
+		id := hostRoot(exe, "x")
+		id.cgroup, id.untraced = "/system.slice/"+unit, untraced
+		return id
+	}
+	for _, tc := range []struct {
+		desc string
+		id   procIdentity
+		want bool
+	}{
+		{"bound, in its unit", identity("/opt/acme/bin/agentd", "acme.service", triYes), true},
+		{"bound, in another unit", identity("/opt/acme/bin/agentd", "cron.service", triYes), false},
+		{"bound, traced", identity("/opt/acme/bin/agentd", "acme.service", triNo), false},
+		{"bound, tracer unknown", identity("/opt/acme/bin/agentd", "acme.service", triUnknown), false},
+		{"plain, any unit, traced", identity("/opt/acme/bin/plain", "cron.service", triNo), true},
+		{"a name with @ that is no unit", identity("/opt/acme/bin/tool@v2", "cron.service", triUnknown), true},
+		{"a built-in path bound to another unit", identity(builtinExe, "my-waf.service", triYes), true},
+	} {
+		if got, _ := s.matchIdentity(tc.id); got != tc.want {
+			t.Errorf("%s: %t, want %t", tc.desc, got, tc.want)
+		}
+	}
+	if img := s.imagePaths()["/opt/acme/bin/agentd"]; img.Flags != protectedImageUnit {
+		t.Errorf("image of a bound path: flags %d, want the unit's", img.Flags)
+	}
+	hint := s.UnboundHint()
+	if !strings.Contains(hint, "/opt/acme/bin/plain") || strings.Contains(hint, "agentd") || !strings.Contains(hint, "@<name>.service") {
+		t.Errorf("hint %q", hint)
+	}
+	if hint := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{}).UnboundHint(); hint != "" {
+		t.Errorf("hint with no configured path: %q", hint)
+	}
+
+	for _, bad := range [][]string{
+		{"/opt/a@.service"},
+		{"/opt/a@b@c.service"},
+		{"/opt/a@" + strings.Repeat("u", 40) + ".service"},
+		{"opt/a@b.service"},
+		{"/opt/a@b.service", "/opt/a"},
+		{"/opt/a@b.service", "/opt/a@c.service"},
+	} {
+		if err := (ProtectedProcessConfig{ExePaths: bad}).Validate(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for status, want := range map[string]tri{"Name:\tx\nTracerPid:\t0\n": triYes, "TracerPid:\t41\n": triNo, "Name:\tx\n": triUnknown} {
+		path := filepath.Join(t.TempDir(), "status")
+		if err := os.WriteFile(path, []byte(status), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := untraced(path); got != want {
+			t.Errorf("untraced(%q) = %v, want %v", status, got, want)
+		}
 	}
 }
