@@ -60,42 +60,97 @@ type PolicyEngine struct {
 	// trace_priority.go) after every policy change.
 	killRouting func(routes killRoutes)
 
-	// since is, per policy ID, the kernel time from which the policy has acted
-	// as it does now. It kills for no earlier event: events are read after
-	// they happen.
-	since map[uint32]uint64
+	// inForce is, per policy ID, the Kill policies in force, each as it matches
+	// since a kernel time; past, the versions gone, the oldest first. Events are
+	// read after they happen (retimeLocked, killedAtLocked).
+	inForce map[uint32]killVersion
+	past    []killVersion
 	// clock reads the clock the kernel stamps events with; nil keeps no times.
 	clock func() uint64
 }
 
-// actsAs is p without what has no say in which events it acts on, or how: its
-// name and other notes, its counters, and its kernel mode, since kernel rules
-// act when the event happens.
-func actsAs(p EnforcementPolicy) EnforcementPolicy {
+// killVersion is a Kill policy as it matched from one kernel time to another.
+type killVersion struct {
+	policy   EnforcementPolicy
+	from, to uint64 // to is 0 while in force
+}
+
+// The bound of the versions kept. An event older than them is not killed for a
+// version that is no longer kept. A repeated push adds none.
+const (
+	pastVersionsKept = 1024
+	pastVersionsAge  = uint64(10 * time.Minute)
+)
+
+// versionOf is p without its notes, counters and kernel mode, which a repeated
+// push can carry otherwise than the stored policy has them.
+func versionOf(p EnforcementPolicy) EnforcementPolicy {
 	p.Name, p.Description, p.Severity, p.Tags = "", "", "", nil
 	p.MITRETechniqueID, p.MITRETechniqueName, p.MITRETactic = "", "", ""
-	p.CreatedAt, p.UpdatedAt, p.HitCount, p.KillAcknowledged = "", "", 0, false
-	p.KernelEnforce, p.KernelEnforceRequested, p.AutoDowngraded, p.EnforcementMode, p.ConnectBlockAvailable = false, false, false, "", false
-	// Absent and "standard" say the same, and so do no list and an empty one.
-	if !fullCoverage(&p) {
-		p.EnforcementCoverage = ""
-	}
-	if len(p.EventTypes) == 0 {
-		p.EventTypes = nil
-	}
+	p.CreatedAt, p.UpdatedAt, p.HitCount = "", "", 0
+	p.KernelEnforce, p.KernelEnforceRequested, p.AutoDowngraded, p.EnforcementMode = false, false, false, ""
 	return p
 }
 
-// sinceLocked is the time next is in force from: that of old, the policy of
-// its ID until now (nil: none), when old acted the same, else this moment.
-func (pe *PolicyEngine) sinceLocked(old, next *EnforcementPolicy) uint64 {
-	if old != nil && reflect.DeepEqual(actsAs(*old), actsAs(*next)) {
-		return pe.since[old.ID]
-	}
+// now is the time of the clock the kernel stamps events with, 0 without one.
+func (pe *PolicyEngine) now() uint64 {
 	if pe.clock == nil {
 		return 0
 	}
 	return pe.clock()
+}
+
+// retimeLocked records the Kill policies of the set that came at now: a version
+// that stays keeps its time, one that went is kept for the events of its time.
+func (pe *PolicyEngine) retimeLocked(now uint64) {
+	inForce := make(map[uint32]killVersion, len(pe.policies))
+	for id, p := range pe.policies {
+		if p.Enabled && ParseActionName(p.Action) == ActionKill {
+			inForce[id] = killVersion{policy: versionOf(*p), from: now}
+		}
+	}
+	for id, old := range pe.inForce {
+		if v, ok := inForce[id]; ok && reflect.DeepEqual(v.policy, old.policy) {
+			inForce[id] = old
+			continue
+		}
+		old.to = now
+		pe.past = append(pe.past, old)
+	}
+	pe.inForce = inForce
+	for len(pe.past) > 0 && (len(pe.past) > pastVersionsKept || pe.past[0].to+pastVersionsAge < now) {
+		pe.past = pe.past[1:]
+	}
+}
+
+// takeLocked reports whether p matches an event, and whether certainly enough
+// for a Kill policy to kill; standard and full are those of evaluate.
+func (pe *PolicyEngine) takeLocked(p *EnforcementPolicy, evt, standard *TraceEvent, marks recordMarks, full **fullReading) (matched, certain bool) {
+	if standard != nil && pe.matchPolicy(p, *standard) {
+		return true, true
+	}
+	// The other readings of an event count for full coverage only.
+	if !fullCoverage(p) {
+		return false, false
+	}
+	if *full == nil {
+		*full = readFully(evt, standard, marks)
+	}
+	return pe.matchFull(p, *full)
+}
+
+// killedAtLocked reports whether a Kill policy that was in force at the kernel
+// time at, and is gone or changed since, kills for the event. Those in force
+// now are evaluate's own loop.
+func (pe *PolicyEngine) killedAtLocked(at uint64, evt, standard *TraceEvent, marks recordMarks, full **fullReading) bool {
+	for i := range pe.past {
+		if v := &pe.past[i]; v.from <= at && at < v.to {
+			if matched, certain := pe.takeLocked(&v.policy, evt, standard, marks, full); matched && certain {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func NewPolicyEngine() *PolicyEngine {
@@ -103,7 +158,6 @@ func NewPolicyEngine() *PolicyEngine {
 		policies:      make(map[uint32]*EnforcementPolicy),
 		nextID:        1,
 		maxLogEntries: 2000,
-		since:         make(map[uint32]uint64),
 	}
 }
 
@@ -242,20 +296,18 @@ func (pe *PolicyEngine) ReplacePolicies(policies []EnforcementPolicy) error {
 			nextID = p.ID + 1
 		}
 	}
-	since := make(map[uint32]uint64, len(next))
-	for id, p := range next {
-		since[id] = pe.sinceLocked(pe.policies[id], p)
-	}
-	previous, previousSince := pe.policies, pe.since
-	pe.policies, pe.since = next, since
+	now := pe.now()
+	previous := pe.policies
+	pe.policies = next
 	if err := pe.syncKernelRulesLocked(); err != nil {
-		pe.policies, pe.since = previous, previousSince
+		pe.policies = previous
 		if rollback := pe.syncKernelRulesLocked(); rollback != nil {
 			return fmt.Errorf("apply policies: %w; rollback: %v", err, rollback)
 		}
 		return err
 	}
 	pe.nextID = nextID
+	pe.retimeLocked(now)
 	return nil
 }
 
@@ -274,6 +326,7 @@ func (pe *PolicyEngine) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, erro
 	// Normalize enforcement mode (may auto-downgrade kernel → userspace)
 	normalizeEnforcementMode(&p)
 
+	since := pe.now()
 	now := time.Now().UTC().Format(time.RFC3339)
 	p.ID = pe.nextID
 	pe.nextID++
@@ -282,13 +335,13 @@ func (pe *PolicyEngine) AddPolicy(p EnforcementPolicy) (*EnforcementPolicy, erro
 	p.HitCount = 0
 
 	p = clonePolicy(p)
-	pe.since[p.ID] = pe.sinceLocked(nil, &p)
 	pe.policies[p.ID] = &p
 
 	if err := pe.syncKernelRulesLocked(); err != nil {
 		delete(pe.policies, p.ID)
 		return nil, errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	cp := clonePolicy(p)
 	return &cp, nil
@@ -318,14 +371,14 @@ func (pe *PolicyEngine) UpdatePolicy(id uint32, p EnforcementPolicy) (*Enforceme
 	p.HitCount = existing.HitCount
 
 	p = clonePolicy(p)
-	previousSince := pe.since[id]
-	pe.since[id] = pe.sinceLocked(existing, &p)
+	since := pe.now()
 	pe.policies[id] = &p
 
 	if err := pe.syncKernelRulesLocked(); err != nil {
-		pe.policies[id], pe.since[id] = existing, previousSince
+		pe.policies[id] = existing
 		return nil, errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	cp := clonePolicy(p)
 	return &cp, nil
@@ -339,12 +392,14 @@ func (pe *PolicyEngine) DeletePolicy(id uint32) error {
 		return fmt.Errorf("policy %d not found", id)
 	}
 
+	since := pe.now()
 	previous := pe.policies[id]
 	delete(pe.policies, id)
 	if err := pe.syncKernelRulesLocked(); err != nil {
 		pe.policies[id] = previous
 		return errors.Join(err, pe.syncKernelRulesLocked())
 	}
+	pe.retimeLocked(since)
 
 	return nil
 }
@@ -392,34 +447,31 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 	var bestPolicyID uint32
 	var bestHeld bool // the winner is a Kill policy that only alerts here
 	bestPri := ActionPriority(bestAction)
-	var full *fullReading // built for the first policy with full coverage
+	var full *fullReading         // built for the first policy with full coverage
+	var spared *EnforcementPolicy // a Kill policy that matches, and came too late for this event
+	at := marks.at(evt)
 
 	for _, p := range pe.policies {
 		if !p.Enabled || (evt.Action != ActionMonitor && p.ID == evt.PolicyID) {
 			continue
 		}
 
-		pAction := ParseActionName(p.Action)
-		// The ring is read after the event: a Kill policy does not reach back.
-		if pAction == ActionKill && evt.MonotonicNs < pe.since[p.ID] {
+		matched, certain := pe.takeLocked(p, evt, standard, marks, &full)
+		if !matched {
 			continue
 		}
-		held := false
-		if standard == nil || !pe.matchPolicy(p, *standard) {
-			// The other readings of an event count for full coverage only.
-			if !fullCoverage(p) {
-				continue
+		pAction := ParseActionName(p.Action)
+		held := pAction == ActionKill && !certain
+		if held {
+			pAction = ActionAlert
+		}
+		// A Kill does not reach back to an event no Kill policy of its time was for.
+		if pAction == ActionKill && at < pe.inForce[p.ID].from && !pe.killedAtLocked(at, evt, standard, marks, &full) {
+			if spared == nil || p.ID < spared.ID {
+				spared = p
 			}
-			if full == nil {
-				full = readFully(evt, standard, marks)
-			}
-			matched, certain := pe.matchFull(p, full)
-			if !matched {
-				continue
-			}
-			if pAction == ActionKill && !certain {
-				pAction, held = ActionAlert, true
-			}
+			p.HitCount++
+			continue
 		}
 		// On a tie, the match that was not held back wins, then the lower ID.
 		pri := ActionPriority(pAction)
@@ -431,6 +483,14 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 		}
 
 		p.HitCount++
+	}
+
+	note := ""
+	if spared != nil && bestAction != ActionKill {
+		note = fmt.Sprintf("alert only, no kill: %q matches now, but no Kill policy is known to have covered this when it happened", spared.Name)
+		if bestPolicyID == 0 || bestPri < ActionPriority(ActionAlert) {
+			bestAction, bestPolicyID = ActionAlert, spared.ID
+		}
 	}
 
 	// Log any non-monitor enforcement (simulate/alert/kill all produce audit entries)
@@ -470,6 +530,7 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 		if bestHeld {
 			entry.FailureReason = "alert only, no kill: the path or argument that matched is not certain, or ordinary programs make this call too"
 		}
+		entry.FailureReason = cmp.Or(note, entry.FailureReason)
 
 		pe.appendLogLocked(entry)
 	}

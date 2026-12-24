@@ -5,15 +5,27 @@ package ebpf
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
+// chainSet is the kill chains the agent ran from a kernel time on; a nil
+// engine is none.
+type chainSet struct {
+	engine *tracefilter.CorrelationEngine
+	from   uint64
+}
+
+// chainSetsKept bounds the sets kept. An event older than all of them, or than
+// the first, is no step of a chain.
+const chainSetsKept = 16
+
 // SetCorrelationRules replaces the kill chains the agent runs on its events
 // (none: nil or empty). The same rules again change nothing; other rules
-// start the chain state over and take every arm away. An event from before
-// that is no step of the new chains.
+// start the chain state over and take every arm away. The chains of before are
+// kept for the events of their time (correlate).
 func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule) {
 	digest, _ := json.Marshal(rules)
 	tm.correlationMu.Lock()
@@ -26,10 +38,14 @@ func (tm *TraceManager) SetCorrelationRules(rules []*tracefilter.CorrelationRule
 	if len(rules) > 0 {
 		engine = tracefilter.NewCorrelationEngine(rules...)
 	}
-	// Before the engine: a reader that sees the new chains sees their time.
+	var sets []chainSet
+	if before := tm.correlation.Load(); before != nil {
+		sets = slices.Clip(*before)
+	}
 	now, _ := monotonicNow()
-	tm.correlationSince.Store(now)
-	tm.correlation.Store(engine)
+	sets = append(sets, chainSet{engine: engine, from: now})
+	sets = sets[max(0, len(sets)-chainSetsKept):]
+	tm.correlation.Store(&sets)
 	tm.correlationRules.Store(int32(len(rules)))
 	tm.correlationKills.Store(len(rules) > 0)
 	tm.clearLSMArms()
@@ -50,13 +66,23 @@ func (tm *TraceManager) SetCorrelationClassifier(fn CorrelationClassifier) {
 // correlate runs the kill chains on evt: a completed chain kills its process
 // through the userspace kill path (protected-process guard, verified pidfd);
 // a chain one step from completion arms that step in BPF-LSM.
-func (tm *TraceManager) correlate(evt *TraceEvent) {
-	engine := tm.correlation.Load()
-	if engine == nil || evt.MonotonicNs < tm.correlationSince.Load() {
+func (tm *TraceManager) correlate(evt *TraceEvent, at uint64) {
+	loaded := tm.correlation.Load()
+	if loaded == nil {
 		return
 	}
+	sets := *loaded
+	i := len(sets) - 1
+	engine := sets[i].engine
+	for i >= 0 && at < sets[i].from {
+		i--
+	}
+	if engine == nil || i < 0 || sets[i].engine == nil {
+		return
+	}
+	then := sets[i].engine // the chains at the time of the event, mostly those in force
 	ev := correlationEventOf(evt)
-	if !anyStageMatches(engine.Rules(), ev) {
+	if !anyStageMatches(engine.Rules(), ev) && !anyStageMatches(then.Rules(), ev) {
 		return
 	}
 	if view := tm.correlationView.Load(); view != nil {
@@ -65,8 +91,21 @@ func (tm *TraceManager) correlate(evt *TraceEvent) {
 			return // ingest drops it before correlating
 		}
 	}
+	// An event from before the chains in force is a step of them only when the
+	// chains of its time took it as one, and kills only when they kill for it too.
+	killed := true
+	if then != engine {
+		steps := then.Steps(ev)
+		if len(steps) == 0 {
+			return
+		}
+		killed = slices.ContainsFunc(steps, func(s tracefilter.CorrelationStep) bool { return s.Completed && s.Rule.Kills() })
+	}
 	applyCorrelation(evt, ev, engine, correlationEffects{
 		kill: func(evt *TraceEvent, label string, stepDenied bool) {
+			if !killed {
+				return
+			}
 			evt.Action, evt.ActionName, evt.PolicyID = ActionKill, actionName(ActionKill), 0
 			tm.policyEngine.RecordCorrelationKill(label, *evt, stepDenied)
 			tm.correlationKilled.Add(1)

@@ -36,6 +36,7 @@ const (
 
 	traceEvtNoHostRight uint32 = 1 << 17
 
+	traceAddrOff     = 64  // struct wafio_event.addr
 	traceFilenameOff = 96  // struct wafio_event.filename
 	traceArgsOff     = 352 // struct wafio_event.args
 
@@ -238,16 +239,25 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 
 // recordMarks is what a ring record says of its event that a TraceEvent does not.
 type recordMarks struct {
-	flags uint32 // proc_flags
-	file  string // openedFile
+	flags    uint32 // proc_flags
+	file     string // openedFile
+	returned uint64 // kernel time an open returned, 0 when the record has none
 }
+
+// at is the kernel time a Kill policy or chain judges the event by. An open
+// that waited, as on a FIFO, succeeded when it returned.
+func (m recordMarks) at(evt *TraceEvent) uint64 { return max(evt.MonotonicNs, m.returned) }
 
 // eventMarks reads the marks of a ring record; one of an older object has none.
 func eventMarks(sample []byte) recordMarks {
 	if len(sample) < TraceEventSizeWithIdentity {
 		return recordMarks{}
 	}
-	return recordMarks{flags: binary.LittleEndian.Uint32(sample[TraceEventSize:]), file: openedFile(sample)}
+	m := recordMarks{flags: binary.LittleEndian.Uint32(sample[TraceEventSize:]), file: openedFile(sample)}
+	if m.flags&traceEvtOpenResult != 0 {
+		m.returned = binary.LittleEndian.Uint64(sample[traceAddrOff:])
+	}
+	return m
 }
 
 // reportNoHostRight makes the event of a call that gives no right on the host LOW.

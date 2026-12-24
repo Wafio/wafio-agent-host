@@ -310,7 +310,8 @@ struct wafio_event {
  * chown events: aux = dirfd. */
 #define TRACE_EVT_DIRFDS          (1u << 9)
 /* open events: ret_val is the result of the open, a descriptor or a negative
- * errno. Without the bit the result was not recorded and ret_val is 0. */
+ * errno, and the first 8 bytes of addr are bpf_ktime_get_ns() when it returned.
+ * Without the bit the result was not recorded and ret_val is 0. */
 #define TRACE_EVT_OPEN_RESULT     (1u << 10)
 /* The path could not be read when the entry probe ran. An empty filename means
  * it was lost; with a filename it was read at exit, after the syscall mapped the

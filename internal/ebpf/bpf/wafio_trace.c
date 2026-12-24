@@ -1628,8 +1628,11 @@ static __always_inline int trace_open_exit(__u32 kind, __s64 ret)
     }
     int priority = pend->aux & TRACE_OPEN_PRIORITY;
     pend->ret_val = restart ? 0 : ret;
-    if (!restart)
+    if (!restart) {
         pend->proc_flags |= TRACE_EVT_OPEN_RESULT;
+        __u64 returned = bpf_ktime_get_ns(); /* an open uses no address */
+        __builtin_memcpy(pend->addr, &returned, sizeof(returned));
+    }
     if (later) {
         int route = trace_open_late_path(pend, later);
         if (route == TRACE_ROUTE_DROP && !priority) {

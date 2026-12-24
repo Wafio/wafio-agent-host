@@ -20,7 +20,6 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
-	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -120,13 +119,12 @@ type TraceManager struct {
 	// connect blocklist). priorityNameKeys is owned by that callback.
 	priorityReader *ringbuf.Reader
 	priorityMaps   atomic.Pointer[priorityMaps]
-	// correlation: the kill chains the agent runs (trace_correlation*.go),
-	// nil for none; the counters feed the status.
-	correlation       atomic.Pointer[tracefilter.CorrelationEngine]
+	// correlation: the kill chains the agent ran, from each change on, the last
+	// in force (trace_correlation*.go); the counters feed the status.
+	correlation       atomic.Pointer[[]chainSet] // never changed in place
 	correlationView   atomic.Pointer[CorrelationClassifier]
 	correlationMu     sync.Mutex // SetCorrelationRules; guards correlationDigest
 	correlationDigest string
-	correlationSince  atomic.Uint64 // kernel time the chains came; no earlier event is a step
 	correlationKills  atomic.Bool
 	correlationRules  atomic.Int32
 	correlationKilled atomic.Uint64
@@ -674,7 +672,7 @@ func (tm *TraceManager) applyStored(sample []byte, evt *TraceEvent, fx userspace
 	applyUserspacePolicy(evt, view, marks, tm.policyEngine, fx)
 	if view != nil {
 		copyOutcome(view, evt)
-		tm.correlate(view)
+		tm.correlate(view, marks.at(view))
 		copyOutcome(evt, view)
 	}
 	reportNoHostRight(evt, marks)
