@@ -70,6 +70,12 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define LSM_NEED_PORT (1U << 2)
 #define LSM_FULL      (1U << 3) /* the policy has full coverage */
 
+/* What a hook knows of the path: LSM_PATH_CUT has its first 255 bytes, which hold every
+ * prefix a policy can name. Only policies with full coverage match it. */
+#define LSM_PATH_UNKNOWN (-1)
+#define LSM_PATH_WHOLE   1
+#define LSM_PATH_CUT     2
+
 #define LSM_STAT_POLICY  0 /* denied by a compiled Kill policy */
 #define LSM_STAT_PENDING 1 /* denied because SIGKILL was pending */
 #define LSM_STAT_ARMED   2 /* denied by an arm of a correlation chain */
@@ -409,8 +415,8 @@ static __always_inline struct lsm_scratch *lsm_scratch(void)
 }
 
 /* The verdict once the gate passed. exec: 1 s->name holds the exec basename, -1
- * its path is too long to know it. path: 1 s->path holds a resolved path, -1 the
- * hook has one that did not resolve. A condition that cannot be checked does not
+ * its path is too long to know it. path: LSM_PATH_*, with the path in s->path, or 0 for
+ * a hook without one. A condition that cannot be checked does not
  * deny: the agent sees the count, and the kill path decides on the event. */
 static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct lsm_scratch *s,
                                        int exec, int path, __be32 ip, __u16 port)
@@ -423,7 +429,7 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
         lsm_count(LSM_STAT_ARMED);
         return lsm_deny();
     }
-    __u64 cand = v->cand;
+    __u64 cand = v->cand, unsure = 0;
     if (cand & v->need_name) {
         __u64 names = s ? lsm_name_mask(s, exec > 0) : 0;
         if ((!s || exec < 0) && (cand & v->need_name & ~names))
@@ -441,6 +447,10 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
                 pmask = *m;
         }
         cand &= ~v->need_path | pmask;
+        if (path == LSM_PATH_CUT) {
+            unsure = cand & v->need_path & ~v->full;
+            v->full |= v->need_path;
+        }
     }
     if (!(cand & ~(v->need_extra | v->full))) {
         if (!cand)
@@ -454,8 +464,11 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
         s->uid = (__u32)bpf_get_current_uid_gid();
         s->ip = ip;
         s->port = port;
-        if (!lsm_extra(s))
+        if (!lsm_extra(s)) {
+            if (unsure)
+                lsm_count(LSM_STAT_UNSURE);
             return lsm_allow();
+        }
     }
     lsm_count(LSM_STAT_POLICY);
     return lsm_deny();
@@ -469,6 +482,19 @@ static __always_inline int lsm_decide(struct lsm_view *v, int pending, struct ls
     if (s)
         __sync_fetch_and_add(&s->busy, -1);
     return ret;
+}
+
+static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
+                                         struct dentry *start, struct dentry *leaf);
+
+/* The path of an open file. Where it does not fit, its first bytes: from the root of the
+ * mount namespace, also in a chroot. */
+static __always_inline int lsm_file_path(struct lsm_scratch *s, struct file *file)
+{
+    if (bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0)
+        return LSM_PATH_WHOLE;
+    return lsm_walk_path(s, BPF_CORE_READ(file, f_path.mnt), BPF_CORE_READ(file, f_path.dentry), 0) > 0
+               ? LSM_PATH_CUT : LSM_PATH_UNKNOWN;
 }
 
 SEC("lsm/bprm_check_security")
@@ -510,7 +536,7 @@ int BPF_PROG(wafio_lsm_exec, struct linux_binprm *bprm)
     }
     /* A direct load: bpf_d_path needs the BTF pointer, not a probe-read copy. */
     struct file *file = bprm->file;
-    int path = file && bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
+    int path = file ? lsm_file_path(s, file) : LSM_PATH_UNKNOWN;
     return lsm_decide(&v, pending, s, n < LSM_PATH_LEN ? 1 : -1, path, 0, 0);
 }
 
@@ -529,8 +555,7 @@ int BPF_PROG(wafio_lsm_open, struct file *file)
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
         return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
-    int path = bpf_d_path(&file->f_path, s->path.data, sizeof(s->path.data)) > 0 ? 1 : -1;
-    return lsm_decide(&v, pending, s, 0, path, 0, 0);
+    return lsm_decide(&v, pending, s, 0, lsm_file_path(s, file), 0, 0);
 }
 
 /* The IPv4 peer of a destination: AF_INET, or AF_INET6 carrying an
@@ -683,8 +708,8 @@ int BPF_PROG(wafio_lsm_bpf, int cmd)
     return lsm_decide(&v, pending, lsm_scratch(), 0, 0, 0, 0);
 }
 
-/* Appends '/' and the name of dentry d at *off of s->build. 0 when the path
- * no longer fits a key. */
+/* Appends '/' and the name of dentry d at *off of s->build. 0 when the name cannot be
+ * read, LSM_PATH_CUT when the path no longer fits a key. */
 #ifndef barrier_var
 #define barrier_var(var) asm volatile("" : "+r"(var))
 #endif
@@ -708,9 +733,9 @@ static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d
         return 0;
     o += n - 1;
     if (o >= LSM_PATH_LEN - 1)
-        return 0;
+        return LSM_PATH_CUT;
     *off = o;
-    return 1;
+    return LSM_PATH_WHOLE;
 }
 
 /* The path of leaf (or of start itself when leaf is 0) in the mount
@@ -718,7 +743,7 @@ static __always_inline int lsm_append(struct lsm_scratch *s, __u32 *off, __u64 d
  * its root, into s->path. bpf_d_path is not allowed in the path_* hooks
  * before 6.x (and never in path_mknod), so these hooks walk instead. A
  * chroot does not shorten the path, unlike bpf_d_path in exec and open.
- * Returns 1 when the whole path fits a key. */
+ * Returns LSM_PATH_*. */
 static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount *vm,
                                          struct dentry *start, struct dentry *leaf)
 {
@@ -748,22 +773,30 @@ static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount 
         d = up;
     }
     if (!top)
-        return 0;
+        return LSM_PATH_UNKNOWN;
     __u32 off = 0;
+    int got = LSM_PATH_WHOLE;
     #pragma clang loop unroll(full)
     for (int i = LSM_DEPTH - 1; i >= 0; i--) {
-        if (s->comp[i] && !lsm_append(s, &off, s->comp[i]))
-            return 0;
+        if (!s->comp[i])
+            continue;
+        got = lsm_append(s, &off, s->comp[i]);
+        if (got != LSM_PATH_WHOLE)
+            break;
     }
-    if (leaf && !lsm_append(s, &off, (__u64)leaf))
-        return 0;
-    if (!off) { /* the root itself */
+    if (got == LSM_PATH_WHOLE && leaf)
+        got = lsm_append(s, &off, (__u64)leaf);
+    if (!got)
+        return LSM_PATH_UNKNOWN;
+    if (got == LSM_PATH_CUT) {
+        off = LSM_PATH_LEN - 1;
+    } else if (!off) { /* the root itself */
         s->build[0] = '/';
         off = 1;
     }
     s->build[lsm_idx(off)] = 0;
     __builtin_memcpy(s->path.data, s->build, LSM_PATH_LEN);
-    return 1;
+    return got;
 }
 
 /* A hook on a path: dir and name, a path itself (name 0), or the file at on the mount of
@@ -782,7 +815,7 @@ static __always_inline int lsm_file_hook(__u32 hook, const struct path *p, struc
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
         return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
-    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), at ? at : BPF_CORE_READ(p, dentry), name) ? 1 : -1;
+    int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), at ? at : BPF_CORE_READ(p, dentry), name);
     return lsm_decide(&v, pending, s, 0, path, 0, 0);
 }
 

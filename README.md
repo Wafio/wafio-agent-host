@@ -227,7 +227,8 @@ destination, an `openat` policy also covers `truncate()` and `mknod()`, an
 name, so a file cannot be moved over a path it names, and `chmod` and `chown`
 policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
 also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
-name of the link. A protected process is
+name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
+A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
@@ -262,8 +263,9 @@ once, without a reboot. The setting itself is `--lsm-deny` or
   but the host is not turned on, `kernel_lacks_bpf`, ...), `lsm_policy_ids` (Kill
   policies that deny in the kernel), `lsm_denied` (operations they denied),
   `lsm_denied_killed` (operations denied because SIGKILL was already pending) and
-  `lsm_unsure` (operations with a condition the kernel could not check, such as a
-  very long path: not denied for it, and the kill path decides on their event).
+  `lsm_unsure` (operations with a condition the kernel could not check, such as a path
+  through more than 32 directories, or one of more than 255 bytes that a policy with
+  standard coverage names: not denied for it, and the kill path decides on their event).
   The dashboard shows them as Kill blocking on the host's Agent tab and as
   "Blocks, then kills" or "Kills only" next to each Kill policy.
 
@@ -311,7 +313,8 @@ coverage can match an open, which then costs up to 1 microsecond more.
 
 A relative exec path stays as the process wrote it in the event, which also carries
 the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
-for a policy with full coverage only (see [Kill with BPF-LSM](#kill-with-bpf-lsm)).
+and operations on paths of more than 255 bytes for a policy with full coverage only (see
+[Kill with BPF-LSM](#kill-with-bpf-lsm)).
 
 ### Correlation chains that kill
 
