@@ -399,15 +399,11 @@ func TestVMScenarioAcceptedConnections(t *testing.T) {
 	a.start(labRules(map[string]any{"config": cfg}), func(started *ebpf.Manager) { m = started })
 	defer a.stop()
 
-	open := func(client *labNet, dst string, src netip.Addr) {
-		t.Helper()
-		client.send("hold %s %s", dst, src)
-		if got := client.expect("hold ", 10*time.Second); got != "ok" {
+	for _, dst := range []string{local, published} {
+		n.send("hold %s %s", dst, n.peerAddr)
+		if got := n.expect("hold ", 10*time.Second); got != "ok" {
 			t.Fatalf("connection to %s: %s", dst, got)
 		}
-	}
-	for _, dst := range []string{local, published} {
-		open(n, dst, n.peerAddr)
 		n.send("flood syn %s 5000 5000 0", dst)
 		n.send("holdsend 100")
 		if got := n.expect("holdsend", 10*time.Second); got != "ok" {
@@ -415,10 +411,9 @@ func TestVMScenarioAcceptedConnections(t *testing.T) {
 		}
 		n.expect("flood sent=", 10*time.Second)
 	}
-	open(ct, web, ct.peerAddr)
-	ct.send("holdread %d 10000", labTailBytes)
-	n.send("pushbytes %d", labTailBytes)
-	if got := ct.expect("holdread", 15*time.Second); got != "ok" {
+	download := labFlow{"download", ct, n, web, ct.peerAddr}
+	download.open(t)
+	if got := download.transfer("pushbytes %d", labTailBytes, 10*time.Second, nil); got != "ok" {
 		t.Errorf("download of the container: %s", got)
 	}
 	metrics, err := m.ReadMetrics()
