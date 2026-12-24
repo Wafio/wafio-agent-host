@@ -73,7 +73,7 @@ func TestBPFLSMObjectLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := cebpf.CollectionOptions{MapReplacements: map[string]*cebpf.Map{
+	opts := cebpf.CollectionOptions{Programs: cebpf.ProgramOptions{LogLevel: cebpf.LogLevelStats}, MapReplacements: map[string]*cebpf.Map{
 		traceMapProtected: newLSMProtectedMap(t), traceMapConfig: newLSMTraceConfig(t, lsmTraceAll)}}
 	coll, dropped, err := createDroppingOptional(spec.Programs, lsmPrograms,
 		func() (*cebpf.Collection, error) { return cebpf.NewCollectionWithOptions(spec, opts) })
@@ -98,6 +98,26 @@ func TestBPFLSMObjectLoads(t *testing.T) {
 	if len(coll.Programs) == 0 {
 		t.Fatal("no program loaded")
 	}
+	for _, name := range lsmPrograms {
+		if p := coll.Programs[name]; p != nil {
+			n := processedInsns(t, p.VerifierLog)
+			t.Logf("%s: %d instructions processed", name, n)
+			if n > verifierInsnBudget {
+				t.Errorf("%s: %d processed instructions, keep it under %d", name, n, verifierInsnBudget)
+			}
+		}
+	}
+}
+
+// processedInsns reads what the verifier counted from its log (every kernel writes it).
+func processedInsns(t *testing.T, verifierLog string) int {
+	t.Helper()
+	_, rest, _ := strings.Cut(verifierLog, "processed ")
+	var n int
+	if _, err := fmt.Sscan(rest, &n); err != nil {
+		t.Fatalf("no count in the verifier log %q", verifierLog)
+	}
+	return n
 }
 
 func kernelAtLeast(release string, major, minor int) bool {
@@ -146,9 +166,9 @@ func TestKernelLSMDenies(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	denyDir, allowDir := filepath.Join(tmp, "deny"), filepath.Join(tmp, "allow")
+	denyDir, allowDir, fullDir := filepath.Join(tmp, "deny"), filepath.Join(tmp, "allow"), filepath.Join(tmp, "full")
 	deny, allow := filepath.Join(denyDir, "secret"), filepath.Join(allowDir, "ok")
-	for _, d := range []string{denyDir, allowDir} {
+	for _, d := range []string{denyDir, allowDir, fullDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -199,10 +219,12 @@ func TestKernelLSMDenies(t *testing.T) {
 		6: lsmKill(6, EnforcementPolicy{EventTypes: []string{"socket"}, MatchComm: "lsm-sock-deny"}),
 		7: lsmKill(7, EnforcementPolicy{EventTypes: []string{"connect"}, MatchDestPort: ports[2]}),
 		8: lsmKill(8, EnforcementPolicy{EventTypes: []string{"sendto"}, MatchDestPort: ports[4]}),
+		9: lsmKill(9, EnforcementPolicy{EventTypes: []string{"rename"}, MatchFilename: fullDir + "/", EnforcementCoverage: "full"}),
 	}))
 	wantActive := 0
 	for _, names := range [][]string{{"wafio_lsm_open", "wafio_lsm_create", "wafio_lsm_truncate"}, {"wafio_lsm_connect"}, {"wafio_lsm_connect"}, {"wafio_lsm_send"}, {"wafio_lsm_exec"}, {"wafio_lsm_bpf"},
-		{"wafio_lsm_unlink", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown"}, {"wafio_lsm_socket"}} {
+		{"wafio_lsm_unlink", "wafio_lsm_rename", "wafio_lsm_chmod", "wafio_lsm_chown"}, {"wafio_lsm_socket"},
+		{"wafio_lsm_rename", "wafio_lsm_link", "wafio_lsm_symlink"}} {
 		if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(l.attached, n) }) {
 			wantActive++
 		}
@@ -226,6 +248,14 @@ func TestKernelLSMDenies(t *testing.T) {
 		"rename " + filepath.Join(allowDir, "moved") + " " + filepath.Join(allowDir, "moved2"),
 		"rename " + filepath.Join(allowDir, "ok") + " " + filepath.Join(denyDir, "into"),
 		"rename " + filepath.Join(allowDir, "moved2") + " " + filepath.Join(allowDir, "moved3"),
+		// A link, for a policy with full coverage only: the file and the new name of
+		// link(), the new name of symlink().
+		"link " + filepath.Join(fullDir, "ok") + " " + filepath.Join(allowDir, "link1"),
+		"link " + filepath.Join(denyDir, "ok") + " " + filepath.Join(allowDir, "link2"),
+		"link " + filepath.Join(allowDir, "mode") + " " + filepath.Join(fullDir, "link"),
+		"link " + filepath.Join(allowDir, "mode") + " " + filepath.Join(denyDir, "link"),
+		"symlink /x " + filepath.Join(fullDir, "symlink"),
+		"symlink " + filepath.Join(fullDir, "ok") + " " + filepath.Join(denyDir, "symlink"),
 		"chmod " + filepath.Join(denyDir, "mode"), "chmod " + filepath.Join(allowDir, "mode"),
 		"chown " + filepath.Join(denyDir, "owner"), "chown " + filepath.Join(allowDir, "owner"),
 		"socket lsm-sock-deny", "socket lsm-sock-allow",
@@ -493,6 +523,13 @@ func TestLSMHelper(t *testing.T) {
 		case "rename":
 			from, to, _ := strings.Cut(arg, " ")
 			err = os.Rename(from, to)
+		case "link", "symlink":
+			from, to, _ := strings.Cut(arg, " ")
+			if kind == "link" {
+				err = os.Link(from, to)
+			} else {
+				err = os.Symlink(from, to)
+			}
 		case "chmod":
 			err = os.Chmod(arg, 0o600)
 		case "chown":
@@ -776,6 +813,13 @@ func TestKernelLSMArms(t *testing.T) {
 	got := runLSMHelper(t, ops, armTask(1<<lsmHookConnect, true, "egress-chain"))
 	if got[0] == "EPERM" || got[1] == "EPERM" || got[2] != "EPERM" {
 		t.Errorf("public connect arm: %v", got)
+	}
+	denied++
+	// A chain whose last step is a rename does not deny a link.
+	linked := t.TempDir() + "/link"
+	got = runLSMHelper(t, []string{"symlink /x " + linked, "rename " + linked + " " + linked + "2"}, armTask(1<<lsmHookRename, false, "rename-chain"))
+	if got[0] != "ok" || got[1] != "EPERM" {
+		t.Errorf("rename arm: %v", got)
 	}
 	denied++
 	// Disarmed again: nothing denied.

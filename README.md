@@ -225,7 +225,9 @@ also checks its interpreter, an `execve` policy also covers `execveat`, a
 destination, an `openat` policy also covers `truncate()` and `mknod()`, an
 `unlink` policy also covers `rmdir()`, a `rename` policy also checks the new
 name, so a file cannot be moved over a path it names, and `chmod` and `chown`
-policies also cover `fchmod()` and `fchown()`. A protected process is
+policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
+also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
+name of the link. A protected process is
 recognised by the kernel's protected set
 only, which can lag a new process by up to 5 seconds.
 
@@ -248,7 +250,7 @@ once, without a reboot. The setting itself is `--lsm-deny` or
 
 - Exec and open need kernel 5.11 or later (`bpf_d_path`); chown needs 6.1 (its
   hook takes the user and group by value); the other hooks load from 5.10.
-- Creation, truncation, unlink, rename, chmod and chown match the path from the
+- Creation, truncation, unlink, rename, link, chmod and chown match the path from the
   root of the process's mount namespace: a chroot does not shorten it, unlike
   exec and open.
 - A raw or packet socket sends without `connect()` or an addressed send, so a
@@ -308,8 +310,8 @@ the event keeps the first 255. The kernel names files only while a policy with f
 coverage can match an open, which then costs up to 1 microsecond more.
 
 A relative exec path stays as the process wrote it in the event, which also carries
-the directory. Correlation chains and what BPF-LSM denies are the same for both
-coverages.
+the directory. Correlation chains are the same for both coverages. BPF-LSM denies links
+for a policy with full coverage only (see [Kill with BPF-LSM](#kill-with-bpf-lsm)).
 
 ### Correlation chains that kill
 
