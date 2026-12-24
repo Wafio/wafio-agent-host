@@ -591,10 +591,9 @@ struct {
 } trace_send_rates SEC(".maps");
 
 /* The connect, the accept4 or the sendto with an address that a thread is in, from its
- * entry probe to the function of the protocol, which leaves out the call that has an event
- * already. The saved registers do not tell: a filter of the program can answer a call with
- * the error that they hold while one runs, and io_uring reaches the same functions then.
- * Threads whose IDs share a slot at that moment cost one more event. */
+ * entry probe to the function of the protocol. The probe there leaves out this one call,
+ * which has its event, and records all else that arrives, as from io_uring. Threads whose
+ * IDs share a slot at that moment cost one more event. */
 struct trace_called {
     __u64 thread;
     __u64 nr;

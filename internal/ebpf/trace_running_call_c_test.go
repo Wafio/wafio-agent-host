@@ -55,7 +55,7 @@ int main(void) {
     { "worker of io_uring", &first, 0, 0, 0, 1 },
     { "read of a fanotify event", 0, 0, 0, -38, 0 }, { "read of one through io_uring", 0, 0, 426, -38, 0 },
     { "path of the kernel in an ioctl", &first, 0, 16, -38, 0 }, { "path below an open", &below, 0, 257, -38, 0 },
-    { "path of the kernel in io_uring_enter", &first, 0, 426, -38, 0 }, { "path of the kernel in a mount", &first, 0, 165, -38, 0 },
+    { "path of the kernel in io_uring_enter", &first, 0, 426, -38, 0 }, { "path of the kernel in a mount", &first, 0, 165, -38, 0, 0x8000 /* O_LARGEFILE */ },
     { "path of the kernel in an exec", &first, 0, 59, -38, 0 }, { "path of the kernel in finit_module", &first, 0, 313, -38, 0 },
     { "core dump", &first, 0x400, 0, 5, 0 },
   };
