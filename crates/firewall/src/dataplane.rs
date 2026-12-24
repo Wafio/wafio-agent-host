@@ -6,7 +6,7 @@ use wafio_host_model::{
     firewall::{FeatureSet, GeoDegraded, HostFacts},
 };
 
-use crate::{geo_maps::GeoRecord, jail::JailState};
+use crate::{geo_maps::GeoRecord, jail::JailState, prune::Cursors};
 
 /// Held behind one lock, so that a check and the write it allows see the same maps.
 pub(crate) struct Dataplane {
@@ -18,6 +18,7 @@ pub(crate) struct Dataplane {
     /// The port of the pinned control plane, 0 before the first pin.
     pub control_plane_port: u16,
     pub jail: JailState,
+    pub prune: Cursors,
 }
 
 impl Dataplane {
@@ -29,6 +30,7 @@ impl Dataplane {
             scoped_skipped: 0,
             control_plane_port: 0,
             jail: JailState::default(),
+            prune: Cursors::default(),
         }
     }
 }

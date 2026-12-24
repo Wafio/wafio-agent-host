@@ -19,8 +19,8 @@ const LINGER: Duration = Duration::from_millis(2);
 /// A drain this large means more is waiting, and the reader goes on at once.
 const DRAIN_CAP: usize = 1024;
 
-/// Held by the caller, so that only [`Firewall::stop`](crate::Firewall::stop) can end the work behind the handles.
-pub struct Background {
+/// The work behind a firewall that is up, which [`Firewall::take_down`](crate::Firewall::take_down) ends.
+pub(crate) struct Background {
     reader: Option<JoinHandle<()>>,
     stop: Stop,
     jobs: TaskTracker,
@@ -105,7 +105,7 @@ pub(crate) fn report_end(ended: Result<(), ReadError>, store: &EventStore) {
     }
 }
 
-/// A caller that drops it without a stop ends the work all the same.
+/// A firewall that goes without a take-down ends the work all the same.
 impl Drop for Background {
     fn drop(&mut self) {
         self.cancel.cancel();

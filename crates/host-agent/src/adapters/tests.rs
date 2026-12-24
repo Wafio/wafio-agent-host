@@ -246,7 +246,8 @@ fn the_host_names_what_its_firewall_can_do() {
         firewall: Some(fakes::firewall()),
         ..Parts::default()
     });
-    assert_eq!(running["firewall_features"], json!(["allowlist_ports"]));
+    let features = ["allowlist_ports", "other_protocols", "control_plane_egress"];
+    assert_eq!(running["firewall_features"], json!(features));
     assert_eq!(host(Parts::default()).get("firewall_features"), None);
 }
 

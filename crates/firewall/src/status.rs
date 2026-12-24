@@ -33,6 +33,11 @@ pub struct FirewallStatus {
     pub pin_path: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub kernel_version: String,
+    /// Why the firewall, or a part of it, is not in place, and when it is tried again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub down_reason: String,
+    #[serde(skip_serializing_if = "is_no_instant")]
+    pub next_retry_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<FullConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +66,10 @@ pub struct FirewallStatus {
 
 fn is_zero(index: &u32) -> bool {
     *index == 0
+}
+
+fn is_no_instant(at: &Timestamp) -> bool {
+    at.is_zero()
 }
 
 fn is_no_time(seconds: &f64) -> bool {

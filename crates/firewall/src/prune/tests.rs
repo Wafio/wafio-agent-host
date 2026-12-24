@@ -42,7 +42,7 @@ fn one_tick_removes_the_sources_quiet_for_two_windows_from_every_table() {
         };
         maps.port_scan.insert(&source(number), &state).unwrap();
     }
-    prune(&mut maps, NOW).unwrap();
+    prune(&mut maps, &mut Cursors::default(), NOW).unwrap();
     assert_eq!(rates.entries().len(), 1);
     assert_eq!(rates.entries()[0].0, source(1));
     assert_eq!(scans.entries().len(), 1);
@@ -75,7 +75,28 @@ fn the_configured_window_counts_and_one_tick_removes_a_batch_of_each_table() {
     maps.rate_state
         .insert(&source(count), &started(15))
         .unwrap();
-    prune(&mut maps, NOW).unwrap();
+    prune(&mut maps, &mut Cursors::default(), NOW).unwrap();
     assert_eq!(rates.entries().len(), 2);
     assert_eq!(syns.entries().len(), 1);
+}
+
+#[test]
+fn a_tick_looks_at_a_bounded_part_and_the_next_one_goes_on_behind_it() {
+    let live = VISITS as u32 + 14_000;
+    let total = live + 200;
+    let rates = FakeMap::new(total);
+    let mut maps = firewall_maps();
+    maps.rate_state = rates.boxed();
+    for number in 0..total {
+        let age = if number < live { 0 } else { 60 };
+        maps.rate_state
+            .insert(&source(number), &started(age))
+            .unwrap();
+    }
+    let mut cursors = Cursors::default();
+    prune(&mut maps, &mut cursors, NOW).unwrap();
+    assert_eq!(rates.entries().len() as u32, total);
+    prune(&mut maps, &mut cursors, NOW).unwrap();
+    assert_eq!(rates.entries().len() as u32, live);
+    assert_eq!(cursors.rate, 0);
 }

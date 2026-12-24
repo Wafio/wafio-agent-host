@@ -2,43 +2,43 @@
 
 use std::{
     net::SocketAddr,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
-use wafio_host_bpf::{FirewallMaps, FirewallProgram, MapError, ObjectFeatures, TcHooks};
+use wafio_host_bpf::{FirewallMaps, FirewallProgram, MapError, TcHooks};
 use wafio_host_geo::{CountryCode, CountryDb};
 use wafio_host_model::{
     RecentPage,
     firewall::{
         AllowlistEntry, ApplyReport, BlocklistEntry, DesiredState, FeatureSet, FirewallEvent,
-        FirewallMetrics, FirewallSnapshot, FullConfig, GeoMode, ListChange, ListOutcome,
-        PortPolicyConfig, PortPolicySnapshot,
+        FirewallMetrics, FirewallSnapshot, FullConfig, GeoMode, IpEntry, ListChange, ListOutcome,
+        PortPolicySnapshot,
     },
 };
 
 use crate::{
-    ApplyError, Background, BandwidthRow, Connection, FirewallStatus, GeoPolicy, LocalError,
-    RuleHits, Settings, StartError, StopError, apply,
+    ApplyError, BandwidthRow, Connection, FirewallStatus, GeoPolicy, LocalError, RuleHits,
+    Settings,
+    agent_users::AgentUsers,
+    apply,
+    background::Background,
     clock::Now,
     config,
     dataplane::{Dataplane, Host},
     endpoints,
+    error::{NOT_RUNNING, not_running},
     events::EventStore,
     geo_maps, geo_sync,
+    lifecycle::{Down, Up},
     list_maps::List,
     listing::{self, DEFAULT_ENTRIES, DEFAULT_ROWS, or_default},
     local_change,
-    map_usage::Usage,
     metrics::{self, Readings},
-    port_rules, prune,
-    ranges::{self, Looked},
-    snapshot,
+    prune, ranges, snapshot,
     ssh_ports::SshPorts,
-    status_report::{self, Attached, Surroundings, xdp_mode_name},
+    status_report::{self, Attached, Surroundings},
     subnets,
 };
 
@@ -48,216 +48,141 @@ mod tests;
 const METRICS_PERIOD: Duration = Duration::from_secs(1);
 /// The maps are counted on every 30th reading of the metrics.
 const READINGS_PER_SAMPLE: u64 = 30;
+/// The users the agents run as are read on every 60th.
+const READINGS_PER_USERS: u64 = 60;
 const ENRICH_PERIOD: Duration = Duration::from_secs(10);
 /// The flows one enrichment looks at.
 const ENRICHED_FLOWS: usize = 2000;
 
-/// The running firewall. Clones share it.
+/// The firewall of this host, up or down. Clones share it.
 #[derive(Clone)]
 pub struct Firewall {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
-    /// `None` once stopped, and in tests, which drive the maps without a kernel.
-    program: Mutex<Option<FirewallProgram>>,
-    // shortcut: one lock for every map and walk; give the reads their own if a large walk delays the local API.
-    dataplane: Mutex<Dataplane>,
-    settings: Settings,
+pub(crate) struct Inner {
+    pub settings: Settings,
     geo: Option<CountryDb>,
-    features: FeatureSet,
-    attached: Option<Attached>,
-    running: AtomicBool,
+    /// `None` while down, and in tests, which drive the maps without a kernel.
+    pub program: Mutex<Option<FirewallProgram>>,
+    /// The maps and what came with them; `None` while down.
+    // shortcut: one lock for every map and walk; give the reads their own if a large walk delays the local API.
+    pub up: Mutex<Option<Up>>,
+    /// Held while the firewall comes up or goes down.
+    pub background: Mutex<Option<Background>>,
+    pub running: AtomicBool,
+    pub down: Mutex<Option<Down>>,
     /// As last read from the kernel; `status` takes them from here, so it never asks netlink.
-    hooks: Mutex<TcHooks>,
-    events: Arc<EventStore>,
-    readings: Mutex<Readings>,
-    usage: Mutex<Usage>,
-    looked: Mutex<Looked>,
+    pub hooks: Mutex<TcHooks>,
+    pub events: Arc<EventStore>,
+    pub readings: Mutex<Readings>,
+    agent_users: Mutex<AgentUsers>,
     ssh: SshPorts,
 }
 
 /// Nothing under these locks panics by design; if something did, the maps are as a failed write leaves them.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn features_of(object: ObjectFeatures) -> FeatureSet {
-    FeatureSet {
-        lockout_exemptions: object.lockout_exemptions,
-        geo_allow: object.geo_allow,
-        allowlist_ports: object.allowlist_ports,
-        egress_ipv6: object.egress_ipv6,
-        other_protocols: object.other_protocols,
-        control_plane_egress: object.control_plane_egress,
-    }
-}
-
-/// What a set of maps can do, for the tests that have no object.
-#[cfg(any(test, feature = "fake"))]
-fn features_of_maps(maps: &FirewallMaps) -> FeatureSet {
-    FeatureSet {
-        lockout_exemptions: maps.cp_endpoints.is_some(),
-        geo_allow: maps.geo_config.is_some(),
-        allowlist_ports: maps.allow4.is_some() && maps.allow6.is_some(),
-        egress_ipv6: maps.egress_subnet6.is_some(),
-        other_protocols: true,
-        control_plane_egress: maps.agent_uids.is_some(),
-    }
-}
-
-/// The switches and limits of a host without a policy. A failed write leaves the zero value, which passes everything.
-fn write_startup(maps: &mut FirewallMaps) {
-    if let Err((part, error)) = config::write(maps, &FullConfig::startup()) {
-        tracing::warn!("WARN: write the startup {part}: {error}");
-    }
-    let off = PortPolicyConfig {
-        enabled: false,
-        default_ingress: "allow".to_owned(),
-        default_egress: "allow".to_owned(),
-        ..PortPolicyConfig::default()
-    };
-    if let Err(error) = port_rules::write_policy(maps, &off) {
-        tracing::warn!("WARN: write the startup port policy config: {error}");
-    }
-}
-
-/// What a start still needs after the attach and can fail at. The reader is started last: nothing after it fails.
-fn bring_up(
-    program: &mut FirewallProgram,
-    store: &Arc<EventStore>,
-) -> Result<(FirewallMaps, Background), StartError> {
-    let mut maps = program.take_maps()?;
-    write_startup(&mut maps);
-    let mut background = Background::new().map_err(StartError::Reader)?;
-    match program.take_events() {
-        Ok(events) => background
-            .read_events(events, Arc::clone(store))
-            .map_err(StartError::Reader)?,
-        Err(error) => {
-            tracing::warn!("WARN: no firewall events: {error}");
-            store.end(error);
-        }
-    }
-    Ok((maps, background))
-}
-
 impl Firewall {
-    /// Attaches the program, writes [`FullConfig::startup`] and starts the reader and the jobs, which need a tokio
-    /// runtime. Call from `spawn_blocking`, never from an async task.
-    pub fn start(
-        mut program: FirewallProgram,
-        settings: Settings,
-        geo: Option<CountryDb>,
-    ) -> Result<(Self, Background), StartError> {
-        let report = program.attach(&settings.interface, settings.xdp_mode)?;
-        let store = Arc::new(EventStore::new());
-        // Dropping the program leaves legacy TC filters on the interface, so a start that fails now detaches.
-        let (maps, background) = match bring_up(&mut program, &store) {
-            Ok(up) => up,
-            Err(error) => {
-                if let Err(detach) = program.detach() {
-                    tracing::warn!("detach after a failed start: {detach}");
-                }
-                return Err(error);
-            }
-        };
-        let features = features_of(program.object_features());
-        let attached = Attached {
-            interface_index: report.interface_index,
-            started_at: Now::read().wall,
-            unfiltered: report.xdp_unfiltered,
-        };
-        let firewall = Self::new(
-            maps,
-            settings,
-            geo,
-            features,
-            Some(attached),
-            Some(program),
-            store,
-        );
-        firewall.start_jobs(&background);
-        let settings = &firewall.inner.settings;
-        tracing::info!(
-            "eBPF started: iface={} (idx {}) xdp={} pin={}",
-            settings.interface,
-            report.interface_index,
-            xdp_mode_name(settings.xdp_mode),
-            settings.pin_dir.display()
-        );
-        Ok((firewall, background))
-    }
-
-    /// A firewall that is not attached and runs no job.
-    #[cfg(any(test, feature = "fake"))]
-    pub fn from_maps(maps: FirewallMaps, settings: Settings, geo: Option<CountryDb>) -> Self {
-        let features = features_of_maps(&maps);
-        let store = Arc::new(EventStore::new());
-        Self::new(maps, settings, geo, features, None, None, store)
-    }
-
-    fn new(
-        maps: FirewallMaps,
-        settings: Settings,
-        geo: Option<CountryDb>,
-        features: FeatureSet,
-        attached: Option<Attached>,
-        program: Option<FirewallProgram>,
-        events: Arc<EventStore>,
-    ) -> Self {
-        let running = AtomicBool::new(attached.is_some());
-        // An attach puts both on their hooks or fails.
-        let hooks = Mutex::new(TcHooks {
-            ingress: attached.is_some(),
-            egress: attached.is_some(),
-        });
+    /// A firewall that is down until [`bring_up`](Self::bring_up). Without a country database it takes no country
+    /// rules.
+    pub fn new(settings: Settings, geo: Option<CountryDb>) -> Self {
         Self {
             inner: Arc::new(Inner {
-                program: Mutex::new(program),
-                dataplane: Mutex::new(Dataplane::new(maps)),
                 settings,
                 geo,
-                features,
-                attached,
-                running,
-                hooks,
-                events,
+                program: Mutex::default(),
+                up: Mutex::default(),
+                background: Mutex::default(),
+                running: AtomicBool::new(false),
+                down: Mutex::default(),
+                hooks: Mutex::default(),
+                events: Arc::new(EventStore::new()),
                 readings: Mutex::default(),
-                usage: Mutex::default(),
-                looked: Mutex::default(),
+                agent_users: Mutex::default(),
                 ssh: SshPorts::default(),
             }),
         }
     }
 
-    fn start_jobs(&self, background: &Background) {
-        let firewall = self.clone();
-        background.every(METRICS_PERIOD, move |run| firewall.read_counters(run));
+    fn with_up<T>(&self, work: impl FnOnce(&mut Up) -> T) -> Option<T> {
+        lock(&self.inner.up).as_mut().map(work)
+    }
+
+    /// `work` on the maps, an error while the firewall is down.
+    fn read<T>(
+        &self,
+        work: impl FnOnce(&mut Dataplane) -> Result<T, MapError>,
+    ) -> Result<T, MapError> {
+        self.with_up(|up| work(&mut up.dataplane))
+            .unwrap_or_else(|| Err(not_running()))
+    }
+
+    /// The jobs hold no handle, so the last clone to go ends them.
+    pub(crate) fn start_jobs(&self, background: &Background) {
+        let weak = Arc::downgrade(&self.inner);
+        background.every(METRICS_PERIOD, move |run| {
+            if let Some(inner) = weak.upgrade() {
+                Firewall { inner }.read_counters(run);
+            }
+        });
         if self.inner.geo.is_some() {
-            let firewall = self.clone();
-            background.every(ENRICH_PERIOD, move |_| firewall.enrich_countries());
+            let weak = Arc::downgrade(&self.inner);
+            background.every(ENRICH_PERIOD, move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Firewall { inner }.enrich_countries();
+                }
+            });
         }
     }
 
-    /// One tick of the metrics job: frees idle detection state, counts the maps now and then, and reads the counters.
+    /// One tick of the metrics job: frees idle detection state, counts the maps and reads the users of the agents now and
+    /// then, and reads the counters.
     fn read_counters(&self, run: u64) {
         let now = Now::read();
         if run.is_multiple_of(READINGS_PER_SAMPLE) {
             self.read_hooks();
         }
-        let mut dataplane = lock(&self.inner.dataplane);
-        if let Err(error) = prune::prune(&mut dataplane.maps, now.ktime) {
-            tracing::warn!("detection state cleanup: {error}");
-        }
-        if run.is_multiple_of(READINGS_PER_SAMPLE) {
-            let refused = dataplane.jail.refused;
-            let sizes = &self.inner.settings.sizes;
-            lock(&self.inner.usage).sample(&dataplane.maps, sizes, refused, now);
-        }
-        if let Ok(reading) = metrics::read(&dataplane.maps) {
-            lock(&self.inner.readings).take(reading, Instant::now(), now.wall);
-        }
+        self.with_up(|up| {
+            let dataplane = &mut up.dataplane;
+            if let Err(error) = prune::prune(&mut dataplane.maps, &mut dataplane.prune, now.ktime) {
+                tracing::warn!("detection state cleanup: {error}");
+            }
+            if run.is_multiple_of(READINGS_PER_SAMPLE) {
+                let sizes = &self.inner.settings.sizes;
+                up.usage
+                    .sample(&dataplane.maps, sizes, dataplane.jail.refused, now);
+            }
+            if run.is_multiple_of(READINGS_PER_USERS) {
+                self.write_agent_users(
+                    &mut dataplane.maps,
+                    Path::new("/proc"),
+                    Path::new("/etc/passwd"),
+                );
+            }
+            if let Ok(reading) = metrics::read(&dataplane.maps) {
+                lock(&self.inner.readings).take(reading, Instant::now(), now.wall);
+            }
+        });
+    }
+
+    pub(crate) fn write_agent_users(
+        &self,
+        maps: &mut FirewallMaps,
+        proc_root: &Path,
+        passwd: &Path,
+    ) {
+        lock(&self.inner.agent_users).refresh(maps, proc_root, passwd);
+    }
+
+    /// Reads which users the agents run as and writes them for the pass to the control plane.
+    pub fn refresh_agent_users(&self) {
+        self.with_up(|up| {
+            let maps = &mut up.dataplane.maps;
+            self.write_agent_users(maps, Path::new("/proc"), Path::new("/etc/passwd"));
+        });
     }
 
     /// Looks up the countries of the sources of open flows, and keeps the interface subnets current in allow mode.
@@ -265,38 +190,39 @@ impl Firewall {
         let Some(database) = &self.inner.geo else {
             return;
         };
-        if !self.running() {
+        let allow = self.with_up(|up| {
+            let allow = up.dataplane.geo.mode == GeoMode::Allow;
+            up.attached.is_some().then_some(allow)
+        });
+        let Some(allow) = allow.flatten() else {
             return;
-        }
+        };
         // The subnets change with DHCP. The kernel is asked without the lock; a failed read keeps the table.
-        let allow = lock(&self.inner.dataplane).geo.mode == GeoMode::Allow;
         if allow {
             let interface = &self.inner.settings.interface;
             let refreshed = subnets::of_interface(interface)
                 .map_err(|error| format!("{interface}: {error}"))
                 .and_then(|found| {
-                    geo_sync::set_local_subnets(&mut lock(&self.inner.dataplane).maps, &found)
+                    self.with_up(|up| geo_sync::set_local_subnets(&mut up.dataplane.maps, &found))
+                        .unwrap_or(Ok(()))
                 });
             if let Err(error) = refreshed {
                 tracing::warn!("geoip enricher: attached interface subnets not refreshed: {error}");
             }
         }
-        let mut dataplane = lock(&self.inner.dataplane);
-        let Ok(flows) = listing::connections(&dataplane.maps, Now::read(), ENRICHED_FLOWS) else {
-            return;
-        };
-        let sources = flows.iter().map(|flow| flow.src_ip);
-        let mut looked = lock(&self.inner.looked);
-        let added = ranges::enrich(&mut dataplane.maps, &mut looked, database, sources);
-        if added > 0 {
-            tracing::info!(
-                "geoip enricher: pushed {added} new IP\u{2192}country entries to eBPF map"
-            );
-        }
-    }
-
-    fn running(&self) -> bool {
-        self.inner.running.load(Ordering::Acquire)
+        self.with_up(|up| {
+            let maps = &mut up.dataplane.maps;
+            let Ok(flows) = listing::connections(maps, Now::read(), ENRICHED_FLOWS) else {
+                return;
+            };
+            let sources = flows.iter().map(|flow| flow.src_ip);
+            let added = ranges::enrich(maps, &mut up.looked, database, sources);
+            if added > 0 {
+                tracing::info!(
+                    "geoip enricher: pushed {added} new IP\u{2192}country entries to eBPF map"
+                );
+            }
+        });
     }
 
     /// The TC hooks as the kernel has them now; a failed lookup counts as gone. It blocks on netlink.
@@ -314,22 +240,22 @@ impl Firewall {
         *hooks
     }
 
-    fn host(&self) -> Host<'_> {
-        let running = self.running();
-        let egress_hook = running && self.read_hooks().egress;
-        let mut features = self.inner.features;
+    /// `None` while the firewall is down.
+    fn host(&self) -> Option<Host<'_>> {
+        let (attached, mut features) = self.with_up(|up| (up.attached.is_some(), up.features))?;
+        let egress_hook = attached && self.read_hooks().egress;
         // Both need the egress program on its hook.
-        if running && !egress_hook {
+        if attached && !egress_hook {
             features.egress_ipv6 = false;
             features.lockout_exemptions = false;
         }
-        Host {
+        Some(Host {
             features,
             egress_hook,
             interface: &self.inner.settings.interface,
             control_plane_port: self.inner.settings.control_plane_port,
             ssh_ports: self.ssh_ports(),
-        }
+        })
     }
 
     /// Returns the endpoints pinned: none when the object lacks the map.
@@ -337,26 +263,30 @@ impl Firewall {
         &self,
         endpoints: &[SocketAddr],
     ) -> Result<Vec<SocketAddr>, ApplyError> {
-        let mut dataplane = lock(&self.inner.dataplane);
-        let pinned = endpoints::pin(&mut dataplane.maps, endpoints)?;
-        if let Some(first) = pinned.first() {
-            dataplane.control_plane_port = first.port();
-        }
-        Ok(pinned)
+        self.with_up(|up| {
+            let dataplane = &mut up.dataplane;
+            let pinned = endpoints::pin(&mut dataplane.maps, endpoints)?;
+            if let Some(first) = pinned.first() {
+                dataplane.control_plane_port = first.port();
+            }
+            Ok(pinned)
+        })
+        .unwrap_or_else(|| Err(ApplyError::Invalid(NOT_RUNNING.to_owned())))
     }
 
     /// Ignores `trace_config`. After an error other than a refusal the caller restores its snapshot. Call from
     /// `spawn_blocking`, never from an async task: the egress hook is asked over netlink.
     pub fn apply(&self, state: &DesiredState) -> Result<ApplyReport, ApplyError> {
-        let host = self.host();
+        let down = || ApplyError::Invalid(NOT_RUNNING.to_owned());
+        let host = self.host().ok_or_else(down)?;
         let countries = apply::countries(&host, state, self.inner.geo.as_ref());
-        let mut dataplane = lock(&self.inner.dataplane);
-        apply::apply(&mut dataplane, &host, state, countries)
+        self.with_up(|up| apply::apply(&mut up.dataplane, &host, state, countries))
+            .unwrap_or_else(|| Err(down()))
     }
 
     /// A local change made between this and a [`Firewall::restore`] of it is undone by the restore.
     pub fn snapshot(&self) -> Result<FirewallSnapshot, MapError> {
-        snapshot::capture(&mut lock(&self.inner.dataplane)).map(FirewallSnapshot::new)
+        self.read(|dataplane| snapshot::capture(dataplane).map(FirewallSnapshot::new))
     }
 
     /// Writes back what [`Firewall::snapshot`] read. It goes on past a failed write and reports them all.
@@ -364,25 +294,46 @@ impl Firewall {
         let saved = snapshot
             .into_inner::<snapshot::Saved>()
             .ok_or(ApplyError::ForeignSnapshot)?;
-        snapshot::restore(&mut lock(&self.inner.dataplane), saved)
-            .map_err(|failures| ApplyError::Invalid(failures.join("; ")))
+        self.with_up(|up| {
+            snapshot::restore(&mut up.dataplane, saved)
+                .map_err(|failures| ApplyError::Invalid(failures.join("; ")))
+        })
+        .unwrap_or_else(|| Err(ApplyError::Invalid(NOT_RUNNING.to_owned())))
     }
 
     /// Call from `spawn_blocking`, as [`apply`](Self::apply).
     pub fn change_list(&self, change: ListChange) -> Result<ListOutcome, LocalError> {
-        let host = self.host();
-        let mut dataplane = lock(&self.inner.dataplane);
-        local_change::change(&mut dataplane, &host, &change)
+        let down = || LocalError::Map(not_running());
+        let host = self.host().ok_or_else(down)?;
+        self.with_up(|up| local_change::change(&mut up.dataplane, &host, &change))
+            .unwrap_or_else(|| Err(down()))
     }
 
+    /// The `Jail` change of the jail token: it never ends a jail earlier than it would end without it, and a full jail
+    /// gives up what that token pushed longest ago.
+    pub fn push_to_jail(&self, entries: Vec<IpEntry>) -> Result<ListOutcome, LocalError> {
+        self.with_up(|up| local_change::push_jail(&mut up.dataplane, entries))
+            .unwrap_or_else(|| Err(LocalError::Map(not_running())))
+    }
+
+    /// Copies the connections the host forwards into the connection table, until `deadline`.
+    // shortcut: copies nothing yet, so a restart drops what the policy does not let open anew.
+    pub fn take_over_forwarded(&self, _deadline: Instant) {}
+
     pub fn config(&self) -> Result<FullConfig, MapError> {
-        config::read(&lock(&self.inner.dataplane).maps)
+        self.read(|dataplane| config::read(&dataplane.maps))
     }
 
     fn blocks(&self, list: List, limit: usize) -> Result<Vec<BlocklistEntry>, MapError> {
-        let maps = &mut lock(&self.inner.dataplane).maps;
-        let limit = or_default(limit, DEFAULT_ENTRIES);
-        Ok(listing::blocklist(maps, list, Now::read(), limit)?)
+        self.read(|dataplane| {
+            let limit = or_default(limit, DEFAULT_ENTRIES);
+            Ok(listing::blocklist(
+                &mut dataplane.maps,
+                list,
+                Now::read(),
+                limit,
+            )?)
+        })
     }
 
     /// A limit of 0 is 1000.
@@ -392,9 +343,10 @@ impl Firewall {
 
     /// A limit of 0 is 1000.
     pub fn allowlist(&self, limit: usize) -> Result<Vec<AllowlistEntry>, MapError> {
-        let maps = &mut lock(&self.inner.dataplane).maps;
-        let limit = or_default(limit, DEFAULT_ENTRIES);
-        Ok(listing::allowlist(maps, Now::read(), limit)?)
+        self.read(|dataplane| {
+            let limit = or_default(limit, DEFAULT_ENTRIES);
+            Ok(listing::allowlist(&mut dataplane.maps, Now::read(), limit)?)
+        })
     }
 
     /// A limit of 0 is 1000.
@@ -403,42 +355,61 @@ impl Firewall {
     }
 
     pub fn port_policies(&self) -> Result<PortPolicySnapshot, MapError> {
-        listing::port_policies(&lock(&self.inner.dataplane).maps, Now::read())
+        self.read(|dataplane| listing::port_policies(&dataplane.maps, Now::read()))
     }
 
     pub fn geo_policy(&self) -> Result<GeoPolicy, MapError> {
-        let dataplane = lock(&self.inner.dataplane);
-        let text = |codes: &[CountryCode]| codes.iter().map(CountryCode::to_string).collect();
-        let mode = geo_sync::live_mode(&dataplane.maps);
-        let blocked = geo_maps::blocked(&dataplane.maps)?;
-        Ok(GeoPolicy {
-            mode,
-            blocked: text(&blocked),
-            allowed: if mode == GeoMode::Allow {
-                text(&dataplane.geo.countries)
-            } else {
-                Vec::new()
-            },
+        self.read(|dataplane| {
+            let text = |codes: &[CountryCode]| codes.iter().map(CountryCode::to_string).collect();
+            let mode = geo_sync::live_mode(&dataplane.maps);
+            let blocked = geo_maps::blocked(&dataplane.maps)?;
+            Ok(GeoPolicy {
+                mode,
+                blocked: text(&blocked),
+                allowed: if mode == GeoMode::Allow {
+                    text(&dataplane.geo.countries)
+                } else {
+                    Vec::new()
+                },
+            })
         })
     }
 
-    pub fn status(&self) -> FirewallStatus {
+    fn surroundings<'a>(
+        &'a self,
+        features: FeatureSet,
+        attached: Option<&'a Attached>,
+        hooks: TcHooks,
+    ) -> Surroundings<'a> {
         let inner = &self.inner;
-        let hooks = *lock(&inner.hooks);
-        let around = Surroundings {
+        Surroundings {
             settings: &inner.settings,
             sizes: &inner.settings.sizes,
-            attached: inner.attached.as_ref(),
-            running: self.running(),
+            attached,
+            running: attached.is_some(),
             hooks,
-            features: inner.features,
+            features,
             counters: inner.events.counters(),
             queue_depth: inner.events.pending(),
             events_ended: inner.events.ended(),
+        }
+    }
+
+    pub fn status(&self) -> FirewallStatus {
+        let hooks = *lock(&self.inner.hooks);
+        let mut status = match lock(&self.inner.up).as_mut() {
+            Some(up) => {
+                let around = self.surroundings(up.features, up.attached.as_ref(), hooks);
+                status_report::report(&mut up.dataplane, &around, &up.usage, Now::read())
+            }
+            None => status_report::stopped(&self.surroundings(FeatureSet::default(), None, hooks)),
         };
-        let mut dataplane = lock(&inner.dataplane);
-        let usage = lock(&inner.usage);
-        status_report::report(&mut dataplane, &around, &usage, Now::read())
+        if let Some(down) = lock(&self.inner.down).as_ref() {
+            let interface = &self.inner.settings.interface;
+            let up = self.is_running();
+            status_report::add_down(&mut status, &down.reason, down.next_try, interface, up);
+        }
+        status
     }
 
     /// The last reading of the job, or the counters as they are now.
@@ -446,7 +417,7 @@ impl Firewall {
         if let Some(reading) = lock(&self.inner.readings).latest() {
             return Ok(reading);
         }
-        let mut reading = metrics::read(&lock(&self.inner.dataplane).maps)?;
+        let mut reading = self.read(|dataplane| metrics::read(&dataplane.maps))?;
         reading.timestamp = Now::read().wall;
         Ok(reading)
     }
@@ -465,20 +436,20 @@ impl Firewall {
 
     /// At most `limit` open flows (0 is 100).
     pub fn connections(&self, limit: usize) -> Result<Vec<Connection>, MapError> {
-        let dataplane = lock(&self.inner.dataplane);
-        let limit = or_default(limit, DEFAULT_ROWS);
-        listing::connections(&dataplane.maps, Now::read(), limit)
+        self.read(|dataplane| {
+            let limit = or_default(limit, DEFAULT_ROWS);
+            listing::connections(&dataplane.maps, Now::read(), limit)
+        })
     }
 
     /// At most `limit` sources (0 is 100).
     pub fn bandwidth(&self, limit: usize) -> Result<Vec<BandwidthRow>, MapError> {
-        let dataplane = lock(&self.inner.dataplane);
-        listing::bandwidth(&dataplane.maps, or_default(limit, DEFAULT_ROWS))
+        self.read(|dataplane| listing::bandwidth(&dataplane.maps, or_default(limit, DEFAULT_ROWS)))
     }
 
     pub fn rule_hits(&self) -> RuleHits {
-        let mut dataplane = lock(&self.inner.dataplane);
-        listing::rule_hits(&mut dataplane.maps, Now::read())
+        self.with_up(|up| listing::rule_hits(&mut up.dataplane.maps, Now::read()))
+            .unwrap_or_default()
     }
 
     /// Takes events from the send queue, oldest first.
@@ -499,47 +470,30 @@ impl Firewall {
         self.inner.events.pending()
     }
 
-    /// The names the host info announces, such as `geo_allow`.
+    /// The names the host info announces, such as `geo_allow`; none while down.
     pub fn features(&self) -> Vec<&'static str> {
-        let features = self.inner.features;
-        let mut names = Vec::new();
-        if features.geo_allow && self.inner.geo.is_some() {
-            names.push("geo_allow");
-        }
-        if features.allowlist_ports {
-            names.push("allowlist_ports");
-        }
-        names
+        let Some(features) = self.with_up(|up| up.features) else {
+            return Vec::new();
+        };
+        let announced = [
+            (features.geo_allow && self.inner.geo.is_some(), "geo_allow"),
+            (features.allowlist_ports, "allowlist_ports"),
+            (features.other_protocols, "other_protocols"),
+            (features.control_plane_egress, "control_plane_egress"),
+        ];
+        announced
+            .into_iter()
+            .filter_map(|(there, name)| there.then_some(name))
+            .collect()
     }
 
     /// Empty when no listener of sshd was found.
     pub fn ssh_ports(&self) -> Vec<u16> {
         self.inner.ssh.get()
     }
-
-    /// Detaches the programs. Other clones keep their reads until they drop. Call from `spawn_blocking`, never from an
-    /// async task: it waits for the jobs with `Handle::current().block_on(..)`.
-    pub fn stop(self, background: Background) -> Result<(), StopError> {
-        tracing::info!("stopping eBPF on {} …", self.inner.settings.interface);
-        let joined = background.stop();
-        self.inner.running.store(false, Ordering::Release);
-        let program = lock(&self.inner.program).take();
-        if let Some(program) = program
-            && let Err(error) = program.detach()
-        {
-            if let Err(lost) = joined {
-                tracing::warn!("{lost}");
-            }
-            return Err(error.into());
-        }
-        tracing::info!("eBPF stopped");
-        joined
-    }
 }
 
 const _: () = {
     const fn shared<T: Send + Sync>() {}
-    const fn sent<T: Send>() {}
     shared::<Firewall>();
-    sent::<Background>();
 };

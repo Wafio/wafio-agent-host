@@ -51,6 +51,51 @@ pub(crate) fn report(
     usage: &Usage,
     now: Now,
 ) -> FirewallStatus {
+    let lists_missing = dataplane.maps.allow4.is_none() || dataplane.maps.block4.is_none();
+    let mut status = without_maps(around);
+    status.allowlist_scoped_skipped = dataplane.scoped_skipped;
+    status.coverage_warnings = warnings(around, &status, lists_missing);
+    if around.running {
+        live_sections(&mut status, dataplane, around, usage, now);
+    }
+    status
+}
+
+/// The status while the firewall is down.
+pub(crate) fn stopped(around: &Surroundings<'_>) -> FirewallStatus {
+    let mut status = without_maps(around);
+    status.coverage_warnings = warnings(around, &status, true);
+    status
+}
+
+/// Says that the firewall is down, or a part of it is missing, and when it is tried again. With nothing attached the
+/// notes on what the attached objects cannot do would only hide this one.
+pub(crate) fn add_down(
+    status: &mut FirewallStatus,
+    reason: &str,
+    next_try: Timestamp,
+    interface: &str,
+    up: bool,
+) {
+    reason.clone_into(&mut status.down_reason);
+    status.next_retry_at = next_try;
+    let whole_seconds =
+        Timestamp::from_unix_nanos(next_try.unix_nanos().div_euclid(1_000_000_000) * 1_000_000_000);
+    let what = if up && status.running {
+        "kernel firewall is incomplete"
+    } else {
+        "kernel firewall is not running"
+    };
+    let note = format!("{what}: {reason}; next try at {whole_seconds}");
+    if up {
+        status.coverage_warnings.push(note);
+    } else {
+        interface.clone_into(&mut status.interface);
+        status.coverage_warnings = vec![note];
+    }
+}
+
+fn without_maps(around: &Surroundings<'_>) -> FirewallStatus {
     let Surroundings {
         settings,
         running,
@@ -75,25 +120,26 @@ pub(crate) fn report(
         lockout_exemptions: egress && features.lockout_exemptions,
         geo_allow_supported: features.geo_allow,
         allowlist_ports_supported: features.allowlist_ports,
-        allowlist_scoped_skipped: dataplane.scoped_skipped,
         ..FirewallStatus::default()
     };
     if let Some(attached) = around.attached {
         status.interface.clone_from(&settings.interface);
         status.interface_idx = attached.interface_index;
     }
-    let lists_missing = dataplane.maps.allow4.is_none() || dataplane.maps.block4.is_none();
+    status
+}
+
+fn warnings(
+    around: &Surroundings<'_>,
+    status: &FirewallStatus,
+    lists_missing: bool,
+) -> Vec<String> {
     let unfiltered = around
         .attached
         .map_or(&[][..], |attached| &attached.unfiltered);
-    status.coverage_warnings = coverage_warnings(&status, lists_missing, unfiltered);
-    status.coverage_warnings.extend(around.events_ended.clone());
-    if !running {
-        return status;
-    }
-
-    live_sections(&mut status, dataplane, around, usage, now);
-    status
+    let mut warnings = coverage_warnings(status, lists_missing, unfiltered);
+    warnings.extend(around.events_ended.clone());
+    warnings
 }
 
 /// The parts read from the maps of attached programs.
