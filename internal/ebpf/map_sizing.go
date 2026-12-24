@@ -34,8 +34,8 @@ const (
 )
 
 // ErrJailFull: the jail refused an address because every slot holds a live
-// entry. The jail never evicts one. It wraps ErrIPListCapacity, so the local
-// API answers it as IP_LIST_FULL.
+// entry that stays (PushToJail makes room among its own). It wraps
+// ErrIPListCapacity, so the local API answers it as IP_LIST_FULL.
 var ErrJailFull = fmt.Errorf("%w: the jail is full", ErrIPListCapacity)
 
 // Slots of wafio_state_full (STATE_FULL_* in wafio_xdp.c).

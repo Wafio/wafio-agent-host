@@ -3,10 +3,12 @@
 package ebpf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 
@@ -40,7 +42,8 @@ func (m *Manager) AddToJail(ipStr string, ttl time.Duration) error {
 }
 
 // PushToJail is AddToJail for the jail-push token, which a service user holds:
-// it never ends a jail earlier than it would end without the push.
+// it never ends a jail earlier than it would end without the push, and in a
+// full jail it takes the place of the entry that token pushed longest ago.
 func (m *Manager) PushToJail(ipStr string, ttl time.Duration) error {
 	return m.addToJail(ipStr, ttl, ruleJailPush)
 }
@@ -73,10 +76,13 @@ func (m *Manager) addToJail(ipStr string, ttl time.Duration, rule uint32) error 
 		}
 	}
 	err = m.jailMap.Update(key, &val, ebpf.UpdateAny)
-	if errors.Is(err, unix.E2BIG) && m.claimJailSweep(time.Now()) {
+	pushed := rule == ruleJailPush
+	if errors.Is(err, unix.E2BIG) && (m.claimJailSweep(time.Now()) || pushed && !m.jailNoneToEvict) {
 		// Full: the entries past their TTL still hold slots until XDP meets
-		// the address again. Free them and try once more.
-		m.deleteExpiredJailLocked(now)
+		// the address again. Free them, for a push older pushes too, and try once more.
+		if freed := m.freeJailLocked(now, pushed); pushed {
+			m.jailNoneToEvict = freed == 0 // then only as often as a sweep may run
+		}
 		err = m.jailMap.Update(key, &val, ebpf.UpdateAny)
 	}
 	if errors.Is(err, unix.E2BIG) {
@@ -98,23 +104,42 @@ func (m *Manager) claimJailSweep(now time.Time) bool {
 	return now.UnixNano()-last >= int64(jailSweepEvery) && m.jailSweptAt.CompareAndSwap(last, now.UnixNano())
 }
 
-// deleteExpiredJailLocked removes the jail entries whose TTL ended before now
-// (bpf_ktime_get_ns() nanoseconds). The caller holds m.mu.
-func (m *Manager) deleteExpiredJailLocked(now uint64) {
-	var expired []IPKey
+// freeJailLocked removes the jail entries whose TTL ended before now
+// (bpf_ktime_get_ns() nanoseconds). With evict it goes on with the entries
+// pushed longest ago with the jail token until a 64th of the jail is free, so
+// that the next pushes into a full jail do not each read every entry. Entries
+// of the full token stay. It returns how many it removed. The caller holds m.mu
+// and m.jailMu.
+func (m *Manager) freeJailLocked(now uint64, evict bool) int {
+	type push struct {
+		key IPKey
+		at  uint64
+	}
+	var gone []IPKey
+	var pushes []push
 	var key IPKey
 	var val IPListVal
 	iter := m.jailMap.Iterate()
 	for iter.Next(&key, &val) {
-		if val.ExpiresNs != 0 && val.ExpiresNs <= now {
-			expired = append(expired, key)
+		switch {
+		case val.ExpiresNs != 0 && val.ExpiresNs <= now:
+			gone = append(gone, key)
+		case evict && val.RuleType == ruleJailPush:
+			pushes = append(pushes, push{key, val.AddedNs})
 		}
 	}
-	for _, k := range expired {
+	if n := max(1, int(m.jailMap.MaxEntries()/64)) - len(gone); n > 0 {
+		slices.SortFunc(pushes, func(a, b push) int { return cmp.Compare(a.at, b.at) })
+		for _, p := range pushes[:min(n, len(pushes))] {
+			gone = append(gone, p.key)
+		}
+	}
+	for i, k := range gone {
 		if err := m.jailMap.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-			return
+			return i
 		}
 	}
+	return len(gone)
 }
 
 // listJailLocked returns up to limit live jail entries (latest expiry first)
