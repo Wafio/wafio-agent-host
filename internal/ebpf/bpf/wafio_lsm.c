@@ -574,7 +574,8 @@ static __always_inline int lsm_event_file(struct file *file)
 SEC("lsm/file_open")
 int BPF_PROG(wafio_lsm_open, struct file *file)
 {
-    /* The open of a binary for exec is the exec hook's, not an openat. */
+    /* The kernel keeps the flag of an exec's open in f_flags, not in f_mode, so this test
+     * passes no open over: an openat policy also refuses an exec of a file it names. */
     if (file->f_mode & FMODE_EXEC_BIT)
         return lsm_allow();
     if (lsm_event_file(file))
