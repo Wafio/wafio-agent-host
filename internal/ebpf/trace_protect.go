@@ -361,6 +361,9 @@ type procIdentity struct {
 	unsettled bool
 	// loading: unsettled because the kernel is still loading the program.
 	loading bool
+	// loaderNote: a loader variable found in the environment of another user's
+	// process that stays protected.
+	loaderNote string
 	// kthread: /proc/<pid>/stat flags carry PF_KTHREAD. Read only when exe is
 	// unreadable: a kernel thread has no exe, but neither has a zombie leader
 	// whose live threads renamed themselves.
@@ -630,22 +633,36 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	}
 	// The environment is read last, and only for a process that passes every
 	// other check: the read waits on the process's memory lock.
-	if ok, _ := s.matchIdentity(id); ok {
-		injected, size, err := loaderInjection(filepath.Join(dir, "environ"))
-		id.preload = injected
-		// The shipped unit may not read every process's environment: the other
-		// checks decide for one it cannot.
-		if !injected && !errors.Is(err, fs.ErrPermission) {
-			// A match stands only when everything above was read of one program,
-			// loaded to the end: an exec replaces the memory the environment is
-			// read from, which then reads empty or short.
-			after := programAt(dir)
-			now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
-			id.unsettled = err != nil || linkErr != nil || now != link ||
-				after != before || !after.whole(size)
-			// The start of the code is set last.
-			id.loading = id.unsettled && linkErr == nil && now == link && after.startCode == 0
-		}
+	if ok, _ := s.matchIdentity(id); !ok {
+		return id, link
+	}
+	env, err := os.ReadFile(filepath.Join(dir, "environ"))
+	// The shipped unit may not open the environment of another user's process:
+	// its memory is read instead.
+	other := errors.Is(err, fs.ErrPermission)
+	if other {
+		env, err = readEnvMemory(pid, before.envStart, before.envEnd)
+	}
+	found := loaderVar(env)
+	switch {
+	case other && s.units[exe] == "":
+		// Such a process was protected before the agent could see its
+		// environment: a variable there is only reported.
+		id.loaderNote = found
+	case other && errors.Is(err, fs.ErrPermission):
+		// kernel.yama.ptrace_scope=3: the other checks decide.
+	case found != "":
+		id.preload = true
+	default:
+		// A match stands only when everything above was read of one program,
+		// loaded to the end: an exec replaces the memory the environment is
+		// read from, which then reads empty or short.
+		after := programAt(dir)
+		now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
+		id.unsettled = err != nil || linkErr != nil || now != link ||
+			after != before || !after.whole(len(env))
+		// The start of the code is set last.
+		id.loading = id.unsettled && linkErr == nil && now == link && after.startCode == 0
 	}
 	return id, link
 }
@@ -941,24 +958,23 @@ func untraced(statusPath string) tri {
 // code it did not ship with.
 var loaderInjectionVars = []string{"LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH="}
 
-// loaderInjection reports whether the process's initial environment carries a
-// non-empty loader injection variable, and how many bytes of it were read. (A
-// process can overwrite its own environ block after start, so this is defense in
-// depth, not proof.)
-func loaderInjection(environPath string) (injected bool, size int, err error) {
-	data, err := os.ReadFile(environPath)
-	if err != nil {
-		return false, 0, err
-	}
-	for _, kv := range bytes.Split(data, []byte{0}) {
+// loaderVar is the first loader injection variable with a value in an
+// environment block, "" when there is none. (A process can overwrite its own
+// block after start, so this is defense in depth, not proof.)
+func loaderVar(env []byte) string {
+	for kv := range bytes.SplitSeq(env, []byte{0}) {
 		for _, v := range loaderInjectionVars {
 			if len(kv) > len(v) && bytes.HasPrefix(kv, []byte(v)) {
-				return true, len(data), nil
+				return strings.TrimSuffix(v, "=")
 			}
 		}
 	}
-	return false, len(data), nil
+	return ""
 }
+
+// readEnvMemory reads the environment of a process from its memory, between the
+// two addresses of its stat record. A variable for the tests.
+var readEnvMemory = readRemoteEnv
 
 // protectedTGID is one kernel-map entry: a protected process and its start
 // time in USER_HZ ticks (the /proc/<pid>/stat unit), so a PID reused by an
@@ -1005,6 +1021,9 @@ type scanNotes struct {
 	// unsettled lists the processes that could not be read to the end: whether
 	// they are protected is not known.
 	unsettled []uint32
+	// loader names, for each protected program that runs with a loader variable
+	// set all the same (procIdentity.loaderNote), that variable.
+	loader map[string]string
 }
 
 // scanProtectedTGIDs walks procRoot and returns the protected processes
@@ -1053,6 +1072,12 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 			continue
 		}
 		exe, _ := protectedExeCandidate(id.exe)
+		if id.loaderNote != "" {
+			if notes.loader == nil {
+				notes.loader = make(map[string]string)
+			}
+			notes.loader[exe] = id.loaderNote
+		}
 		_, configured := s.exes[exe]
 		p := protectedTGID{tgid: uint32(pid), startTicks: ticks, configured: configured, unit: s.units[exe], file: id.exeFile}
 		if configured {

@@ -518,6 +518,14 @@ up and the logins that follow still get their mark. When the budget does run out
 the children are marked at the next refresh and the agent logs how many were
 refused.
 
+A process that was started with `LD_PRELOAD`, `LD_AUDIT` or `LD_LIBRARY_PATH`
+set to something does not count. For a process of a user other than root under a
+plain path the agent logs the variable once for each program and counts the
+process as before; under `<path>@<name>.service` it does not count. To read such
+an environment the agent needs ptrace access, which the shipped unit has
+(`CAP_SYS_PTRACE`). With `kernel.yama.ptrace_scope=3` nobody has it, and the
+other checks decide.
+
 Add daemons with `WAFIO_PROTECTED_PROCESSES` (basenames) and
 `WAFIO_PROTECTED_EXE_PATHS` (absolute paths). An exe path written
 `<path>@<name>.service` protects that binary only inside the cgroup
