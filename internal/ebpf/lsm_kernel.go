@@ -23,8 +23,12 @@ const (
 	// LSMStateUnverified: the programs are attached but the kernel's LSM list
 	// could not be read, so whether the kernel calls them is unknown.
 	LSMStateUnverified = "unverified"
+	// LSMStateKernelUnsupported: the kernel was built without BPF-LSM, so no boot
+	// parameter brings it.
+	LSMStateKernelUnsupported = "kernel_unsupported"
 	// LSMStateOff: the kernel runs BPF-LSM (or its list is unreadable) but
-	// denial is not switched on for this host (--lsm-deny, WAFIO_LSM_DENY).
+	// denial is not switched on for this host (the control plane, --lsm-deny,
+	// WAFIO_LSM_DENY).
 	LSMStateOff = "off"
 	// LSMStateMissing: no wafio_lsm.o next to the trace object.
 	LSMStateMissing = "missing_object"
@@ -32,7 +36,7 @@ const (
 	LSMStateFailed = "failed"
 )
 
-// lsmPlan is what the agent does about BPF-LSM at start.
+// lsmPlan is what the running kernel allows the agent to do about BPF-LSM.
 type lsmPlan struct {
 	Attach bool
 	// State is the LSMState to report: why nothing is attached, or the state
@@ -41,6 +45,14 @@ type lsmPlan struct {
 	State string
 	// Note is the reason to log. Empty when there is nothing to say.
 	Note string
+}
+
+// idle is the state while blocking is not wanted: what keeps the kernel from it, or off.
+func (p lsmPlan) idle() string {
+	if p.Attach {
+		return LSMStateOff
+	}
+	return p.State
 }
 
 // parseKernelLSMList splits the content of kernelLSMListPath.

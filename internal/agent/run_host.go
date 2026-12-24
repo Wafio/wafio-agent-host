@@ -37,8 +37,11 @@ type HostConfig struct {
 	TraceEnabled    bool
 	TraceObjectPath string
 	// LSMDeny: Kill policies also deny the operation through BPF-LSM where
-	// the kernel runs it. Off unless set (--lsm-deny or WAFIO_LSM_DENY).
-	LSMDeny bool
+	// the kernel runs it. Off unless set (--lsm-deny or WAFIO_LSM_DENY) or
+	// chosen in the dashboard. LSMHostOff: set off here, which wins over an
+	// "on" from the dashboard.
+	LSMDeny    bool
+	LSMHostOff bool
 	// Protected processes: never targeted by Kill enforcement. Added
 	// to the built-in list unless ProtectedReplaceDefaults; see
 	// wafebpf.ProtectedProcessConfig and host_protect_config.go.
@@ -268,6 +271,21 @@ func startHostGeoEnricher(ctx context.Context, cfg HostConfig, ebpfMgr *wafebpf.
 	log.Printf("eBPF GeoIP enricher active (MaxMind db: %s)", dbPath)
 }
 
+// hostTraceConfig is what cfg gives the trace manager.
+func hostTraceConfig(cfg HostConfig, mapSizes wafebpf.MapSizes) wafebpf.TraceManagerConfig {
+	return wafebpf.TraceManagerConfig{
+		ObjectPath: cfg.TraceObjectPath,
+		LSMDeny:    cfg.LSMDeny,
+		LSMHostOff: cfg.LSMHostOff,
+
+		ProtectedProcessNames:    cfg.ProtectedProcessNames,
+		ProtectedExePaths:        cfg.ProtectedExePaths,
+		ProtectedReplaceDefaults: cfg.ProtectedReplaceDefaults,
+
+		MapSizes: mapSizes,
+	}
+}
+
 // startHostTracing starts the eBPF runtime security tracing (Linux only). Nil
 // when it is off or cannot start.
 func startHostTracing(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapSizes) *wafebpf.TraceManager {
@@ -278,16 +296,7 @@ func startHostTracing(ctx context.Context, cfg HostConfig, mapSizes wafebpf.MapS
 		log.Printf("trace requested but not supported on %s", runtime.GOOS)
 		return nil
 	}
-	tmgr := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{
-		ObjectPath: cfg.TraceObjectPath,
-		LSMDeny:    cfg.LSMDeny,
-
-		ProtectedProcessNames:    cfg.ProtectedProcessNames,
-		ProtectedExePaths:        cfg.ProtectedExePaths,
-		ProtectedReplaceDefaults: cfg.ProtectedReplaceDefaults,
-
-		MapSizes: mapSizes,
-	}, nil)
+	tmgr := wafebpf.NewTraceManager(hostTraceConfig(cfg, mapSizes), nil)
 	if err := tmgr.Start(ctx); err != nil {
 		log.Printf("trace start failed: %v (continuing without runtime tracing)", err)
 		return nil

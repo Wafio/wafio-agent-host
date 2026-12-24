@@ -130,10 +130,15 @@ type TraceManager struct {
 	correlationRules  atomic.Int32
 	correlationKilled atomic.Uint64
 	correlationArmed  atomic.Uint64
-	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached;
-	// lsmState is the LSMState* value Status reports.
-	lsm              atomic.Pointer[lsmMaps]
-	lsmState         string
+	// lsm: the BPF-LSM object (lsm_linux.go), nil when not attached; stored and closed
+	// with mu held for writing. lsmState is the LSMState* value Status reports, lsmPlan
+	// what the kernel allows, killBlocking the control plane's choice (nil: none).
+	lsm          atomic.Pointer[lsmMaps]
+	lsmState     string
+	lsmPlan      lsmPlan
+	killBlocking *bool
+	// lsmCandidates: the Kill policies the LSM tables can hold (writeKillRoutes).
+	lsmCandidates    atomic.Pointer[[]uint32]
 	priorityNameKeys map[uint64]uint8
 	// keepNameKeys: trace_keep_names as last written (key → TRACE_KEEP_*
 	// bits); owned by the same callback. keepMap is trace_keep_names itself,
@@ -254,9 +259,10 @@ func (tm *TraceManager) Start(ctx context.Context) error {
 	tm.armOpenResult()
 
 	// BPF-LSM denial, before the first kill-route write fills its tables.
-	tm.startLSM(coll.Maps[traceMapProtected], coll.Maps[traceMapConfig])
+	tm.startLSM()
 
 	tm.startPriorityRing(coll)
+	tm.dropUnwrittenLSM(tm.lsm.Load())
 	tm.logProtectedSelfCheck()
 	tm.startLoops(ctx)
 	return nil
@@ -953,6 +959,10 @@ func (tm *TraceManager) Status() TraceStatus {
 	}
 	s.OpenResultKnown, s.OpenResultUnknown = readOpenResultCounters(tm.openStatsMap)
 	s.LSMState = tm.lsmState
+	s.LSMHostOff = tm.cfg.LSMHostOff
+	if ids := tm.lsmCandidates.Load(); ids != nil {
+		s.LSMCandidateIDs = *ids
+	}
 	s.LSMPolicyIDs, s.LSMDenied, s.LSMDeniedKilled, s.LSMDeniedArmed = tm.lsmStatus()
 	if l := tm.lsm.Load(); l != nil {
 		s.LSMUnsure = sumPerCPU(l.stats, lsmStatUnsure)

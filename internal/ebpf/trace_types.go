@@ -11,9 +11,12 @@ import (
 
 type TraceManagerConfig struct {
 	ObjectPath string // path to compiled wafio_trace.o
-	// LSMDeny: load wafio_lsm.o (next to ObjectPath) so Kill policies deny
-	// the operation where the kernel runs BPF-LSM. Off: Kill only kills.
+	// LSMDeny: the host's own setting for Kill blocking, in force while the control plane
+	// sent no choice. Blocking loads wafio_lsm.o (next to ObjectPath), so Kill policies
+	// deny the operation where the kernel runs BPF-LSM. Off: Kill only kills.
 	LSMDeny bool
+	// LSMHostOff: the host set blocking off, so the control plane cannot turn it on.
+	LSMHostOff bool
 
 	// Protected processes are never killed by enforcement. Names are added to
 	// DefaultProtectedProcessNames and match the executable basename in a
@@ -28,6 +31,16 @@ type TraceManagerConfig struct {
 	// ComputeMapSizes). The zero value leaves them at the sizes the object
 	// declares.
 	MapSizes MapSizes
+}
+
+// KillBlockingWanted reports whether Kill policies are to deny on this host: by the
+// choice of the control plane, or by the host's own setting while nobody chose (nil). A
+// host set to off takes no "on".
+func (c TraceManagerConfig) KillBlockingWanted(choice *bool) bool {
+	if choice == nil {
+		return c.LSMDeny
+	}
+	return *choice && !c.LSMHostOff
 }
 
 // ProtectedConfig returns the protected-process part of the configuration.
@@ -680,6 +693,12 @@ type TraceStatus struct {
 	LSMDeniedKilled uint64 `json:"lsm_denied_killed"`
 	// LSMPolicyIDs: the Kill policies that deny on this host (the rest kill only).
 	LSMPolicyIDs []uint32 `json:"lsm_policy_ids,omitempty"`
+	// LSMCandidateIDs: the enabled Kill policies the kernel tables can hold, also while
+	// blocking is off. A kernel can still lack a program for some of their operations.
+	LSMCandidateIDs []uint32 `json:"lsm_candidate_ids,omitempty"`
+	// LSMHostOff: the host set blocking off (WAFIO_LSM_DENY=0), so it cannot be turned
+	// on from the control plane.
+	LSMHostOff bool `json:"lsm_host_off,omitempty"`
 	// LSMDeniedArmed: operations denied by the arm of a correlation chain.
 	LSMDeniedArmed uint64 `json:"lsm_denied_armed"`
 	// LSMUnsure: operations a Kill policy may have named, not denied because a

@@ -13,7 +13,8 @@ import (
 	"strings"
 )
 
-// LSMBoot switches BPF-LSM denial of Kill policies on or off for this host. Two
+// LSMBoot switches BPF-LSM denial of Kill policies on or off for this host, the
+// part of it that needs root here (the dashboard switches a running agent). Two
 // settings take part: the kernel's LSM list, which only the boot command line
 // sets (a GRUB drop-in, then a reboot), and WAFIO_LSM_DENY in the agent's env
 // file (read at agent start). The drop-in repeats the list the kernel runs and
@@ -90,17 +91,37 @@ func (b LSMBoot) Enable(w io.Writer) error {
 	} else {
 		fmt.Fprintf(w, "Reboot to start the kernel with BPF-LSM. Until then Kill policies only kill.\n")
 	}
+	fmt.Fprintf(w, "If blocking was turned off in the dashboard, turn it on there.\n")
 	return nil
 }
 
-// Disable switches denial off in the env file and removes the drop-in. The
-// kernel keeps BPF-LSM until the next reboot, which does nothing while denial
-// is off.
+// Disable switches denial off in the env file, restarts the agent so that it
+// stops denying at once, also when it hangs or the control plane is away, and
+// removes the drop-in. The kernel keeps BPF-LSM until the next reboot, which
+// does nothing while denial is off.
 func (b LSMBoot) Disable(w io.Writer) error {
 	if err := setEnvValue(b.EnvFile, EnvLSMDeny, "0"); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Denial is off in %s (%s=0). Restart the agent to apply it: systemctl restart %s\n", b.EnvFile, EnvLSMDeny, b.Unit)
+	fmt.Fprintf(w, "Denial is off in %s (%s=0).\n", b.EnvFile, EnvLSMDeny)
+	// The restart first: update-grub can take long or fail.
+	return errors.Join(b.restartAgent(w), b.removeDropIn(w))
+}
+
+func (b LSMBoot) restartAgent(w io.Writer) error {
+	systemctl, err := b.LookPath("systemctl")
+	if err != nil {
+		fmt.Fprintf(w, "systemctl was not found: restart the agent yourself to stop denying now.\n")
+		return nil
+	}
+	fmt.Fprintf(w, "Restarting %s, if it runs, to stop denying now. Kills pause for the seconds this takes.\n", b.Unit)
+	if err := b.Run(systemctl, "try-restart", b.Unit); err != nil {
+		return fmt.Errorf("systemctl try-restart %s failed (%w): the agent may still deny, restart it yourself", b.Unit, err)
+	}
+	return nil
+}
+
+func (b LSMBoot) removeDropIn(w io.Writer) error {
 	switch err := os.Remove(b.dropIn()); {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
@@ -141,7 +162,7 @@ func (b LSMBoot) Status(w io.Writer) error {
 	case err != nil:
 		fmt.Fprintf(w, "%s: unknown (%v)\n", EnvLSMDeny, err)
 	case v == "":
-		fmt.Fprintf(w, "%s: not set in %s (denial off)\n", EnvLSMDeny, b.EnvFile)
+		fmt.Fprintf(w, "%s: not set in %s (off unless turned on in the dashboard)\n", EnvLSMDeny, b.EnvFile)
 	default:
 		fmt.Fprintf(w, "%s=%s in %s\n", EnvLSMDeny, v, b.EnvFile)
 	}

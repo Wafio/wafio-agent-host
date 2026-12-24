@@ -51,6 +51,7 @@ type priorityMaps struct {
 // before that. Called by the PolicyEngine under its lock (which also
 // serializes priorityNameKeys and keepNameKeys); it must not take tm.mu.
 func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
+	tm.lsmCandidates.Store(&routes.LSM.Policies)
 	tm.writeLSM(routes.LSM)
 	if err := tm.acceptProbe.need(routes.Accept); err != nil {
 		tm.log.Printf("accept() probe not attached: %v", err)
