@@ -427,7 +427,7 @@ func (tm *TraceManager) attachProbes(coll *ebpf.Collection, kprobeSyms, droppedR
 
 		if probe.onDemand {
 			tm.probesAbsent++
-			if probe.group == "fentry" {
+			if probe.name == "security_file_open" {
 				tm.openFileProbe.ready(probe, coll.Programs, coll.Maps[traceMapOpenCtl])
 			} else {
 				tm.acceptProbe.ready(probe, coll.Programs, nil)
@@ -963,6 +963,13 @@ func (tm *TraceManager) Status() TraceStatus {
 	copy(s.ProbeNames, tm.linkNames)
 	for name, reason := range tm.probeFailures {
 		s.MissingProbes[name] = reason
+	}
+	if tm.coll != nil {
+		for _, prog := range tm.coll.Programs {
+			if stats, err := prog.Stats(); err == nil {
+				s.KernelRunsSkipped += stats.RecursionMisses
+			}
+		}
 	}
 	tm.acceptProbe.report(&s)
 	tm.openFileProbe.report(&s)

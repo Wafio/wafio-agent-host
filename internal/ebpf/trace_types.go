@@ -716,6 +716,11 @@ type TraceStatus struct {
 	// 7/8 full (any type); deliberate, unlike kernel_events_dropped. 0 with
 	// an object without trace_shed_stats.
 	KernelEventsShed uint64 `json:"kernel_events_shed"`
+	// KernelRunsSkipped: runs of the trace programs that the kernel left out
+	// since they were loaded, because a thread on that CPU waited inside an
+	// update of a BPF map, of any program. The event of such a run is lost.
+	// Linux counts them from 6.7 on.
+	KernelRunsSkipped uint64 `json:"kernel_runs_skipped"`
 	// Forwarding filter, set by the host agent's telemetry
 	// stream. ForwardFilter: "off" (no filter on the current stream: every
 	// event is sent), "active", "revision_mismatch" (built for other ingest

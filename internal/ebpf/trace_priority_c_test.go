@@ -135,8 +135,8 @@ static int dir_calls, tail_calls;
 static int trace_record_dir(__u32 dirfd, __u32 first) { (void)dirfd; (void)first; dir_calls++; return 0; }
 static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
 /* The kernel scans an entry of trace_scratch; here that is the caller's event. */
-#define trace_open_scan_candidate(entry) trace_open_name_candidate(evt)
-#define trace_open_scan_keep(entry) trace_open_keep(evt)
+#define trace_open_scan_candidate() trace_open_name_candidate(evt)
+#define trace_open_scan_keep() trace_open_keep(evt)
 static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 ` + bpfSourceHelper(t, "wafio_trace.c", "trace_prio_stat") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_rate_over") +

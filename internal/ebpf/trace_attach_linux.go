@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 )
 
@@ -115,13 +114,9 @@ func (d *demandProbe) need(needed bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
-	case !needed && d.link != nil && !attachesAgain(d.progs[d.probe.funcName]):
-		d.err = d.turn(0)
 	case !needed:
 		d.detachLocked()
-	case d.link != nil:
-		d.err = d.turn(traceOpenFile)
-	case d.progs != nil:
+	case d.link == nil && d.progs != nil:
 		if d.link, d.err = attachProbe(d.probe, d.progs); d.err == nil {
 			if err := d.turn(traceOpenFile); err != nil {
 				d.detachLocked()
@@ -130,13 +125,6 @@ func (d *demandProbe) need(needed bool) error {
 		}
 	}
 	return d.err
-}
-
-// attachesAgain reports whether the kernel attaches the program a second time after its
-// link is closed: an fentry program only from Linux 5.13 on.
-func attachesAgain(prog *ebpf.Program) bool {
-	version, err := features.LinuxVersionCode()
-	return prog.Type() != ebpf.Tracing || err == nil && version >= 5<<16|13<<8
 }
 
 // turn sets the switch of the probe for the file of an open. Without open results no

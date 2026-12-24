@@ -16,12 +16,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 )
@@ -39,6 +41,8 @@ func TestKernelOpenedFile(t *testing.T) {
 	// An overlay with the watched path in a layer, as a container has it: what the overlay
 	// opens below its own file is no open of the program.
 	layer, over := filepath.Join(dir, "layer"), filepath.Join(dir, "watched", "over")
+	long := filepath.Join(filepath.Dir(file), strings.Repeat("n", 255))
+	writeFile(t, long, "", 0o644)
 	writeFile(t, filepath.Join(layer, file), "", 0o644)
 	writeFile(t, filepath.Join(layer, dir, "watched", "sub", "f"), "", 0o644)
 	if err := errors.Join(os.Mkdir(over, 0o755), unix.Mount("overlay", over, "overlay", unix.MS_RDONLY, "lowerdir="+layer+":"+dir+"/link")); err != nil {
@@ -58,6 +62,9 @@ func TestKernelOpenedFile(t *testing.T) {
 		"fanotify": unasked,
 		"scanner":  unasked,
 		"exec":     "",
+		"pipe":     "",
+		"chroot":   "Opened /f (read)" + reached,
+		"long":     "Opened " + long[:255] + " (read) [seen when the kernel opened the file]",
 		"late":     "Opened /dev/null (read) [path read at exit] [reached " + filepath.Join(dir, "watched", "fifo") + "]",
 	}
 	policy := EnforcementPolicy{ID: 7, Name: "watched", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: filepath.Dir(file) + "/"}
@@ -128,10 +135,15 @@ func TestKernelOpenedFile(t *testing.T) {
 	// A handle opens a file whose name is not in memory, and its descriptor opens it again.
 	got := entries("nameless")
 	slices.Sort(got)
-	const nameless = " [the kernel has no path of the file]"
+	const nameless = " [the path of the file is not known]"
 	if len(got) != 2 || !strings.HasPrefix(got[1], "Opened /proc/self/fd/") || !strings.HasSuffix(got[1], " (read)"+nameless) ||
 		got[0] != "Opened  (read) [seen when the kernel opened the file]"+nameless {
 		t.Errorf("a file without a path: %q", got)
+	}
+	deep := filepath.Join(dir, strings.Repeat("d/", 70), "f")
+	writeFile(t, deep, "", 0o644)
+	if got, want := entries("deep"), "Opened "+deep+" (read)"+nameless; !slices.Equal(got, []string{want}) {
+		t.Errorf("a file below 70 directories: %q, want %q", got, want)
 	}
 
 	// Every place of the waiting opens is taken.
@@ -241,6 +253,45 @@ func TestKernelOpenedFileFromAnyDirectory(t *testing.T) {
 	}
 }
 
+// The path of the file is right for a directory name of every length: the kernel keeps a
+// short one in the directory entry and a long one elsewhere.
+func TestKernelOpenedFileNames(t *testing.T) {
+	tm, dir := openedFileLab(t, TraceManagerConfig{})
+	names := filepath.Join(dir, "names")
+	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "names", Enabled: true, Action: "alert", EventTypes: []string{"openat"},
+		MatchFilename: names + "/", EnforcementCoverage: "full"}}); err != nil {
+		t.Fatal(err)
+	}
+	var directories strings.Builder
+	var got, want []string
+	for length := 1; length <= 255; length++ {
+		from, file := filepath.Join(dir, "from", strconv.Itoa(length)), filepath.Join(names, strings.Repeat("abcdefghijklmnopqrstuvwxyz", 10)[:length], "f")
+		writeFile(t, file, "", 0o644)
+		writeFile(t, filepath.Join(from, "own"), "", 0o644)
+		if err := os.Symlink(filepath.Dir(file), filepath.Join(from, "link")); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&directories, from)
+		want = append(want, "Opened link/f (read) [reached "+file[:min(len(file), 255)]+"]")
+	}
+	cmd := openedFileCommand(testBinary(t), dir, "directories")
+	cmd.Stdin = strings.NewReader(directories.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(got) < len(want) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		got = nil
+		for _, e := range tm.GetEnforcementLog(2 * len(want)) {
+			got = append(got, e.Event.Description)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%d entries, want %d: %q", len(got), len(want), got)
+	}
+}
+
 // A Kill policy with full coverage kills for a file behind a link, also while the open of
 // a FIFO still waits, and for one opened by a handle. It does not kill a protected process,
 // and not one that a fanotify event brings the file to.
@@ -328,6 +379,93 @@ func TestKernelOpenedFileKills(t *testing.T) {
 				t.Errorf("%s, %s: log entry %+v", severity, tc.how, e)
 			}
 		}
+	}
+
+	// After the last such policy a Kill policy does not wait for the file again.
+	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "link", Enabled: true, Action: "kill", KillAcknowledged: true,
+		EventTypes: []string{"openat"}, MatchFilename: filepath.Join(dir, "link") + "/"}}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := openedFileCommand(testBinary(t), dir, "fifo")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	late := time.AfterFunc(10*time.Second, func() { _ = cmd.Process.Kill() })
+	_ = cmd.Wait()
+	if !late.Stop() {
+		t.Error("standard coverage: the process still waits in its open")
+	}
+}
+
+// TestKernelProbesUnderLoad opens files in more threads than the host has CPUs, on a kernel
+// that lets them take the CPU from each other anywhere. Every open reaches the probe for
+// its file. The kernel runs no probe on a CPU where a thread waits inside an update of a BPF
+// map: the status counts those runs, from the Linux version on that does.
+func TestKernelProbesUnderLoad(t *testing.T) {
+	tm, dir := openedFileLab(t, TraceManagerConfig{})
+	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "watched", Enabled: true, Action: "alert", EventTypes: []string{"openat"},
+		MatchFilename: filepath.Join(dir, "watched") + "/", EnforcementCoverage: "full"}}); err != nil {
+		t.Fatal(err)
+	}
+	const preemption = "/sys/kernel/debug/sched/preempt" // as "none voluntary (full)"
+	modes, _ := os.ReadFile(preemption)
+	_, mode, _ := strings.Cut(string(modes), "(")
+	mode, _, preempts := strings.Cut(mode, ")")
+	if preempts {
+		if err := os.WriteFile(preemption, []byte("full"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(preemption, []byte(mode), 0) })
+	}
+	skippedUnderLoad := func() uint64 {
+		t.Helper()
+		before := tm.Status().KernelRunsSkipped
+		var helpers []*exec.Cmd
+		for range 3 {
+			helpers = append(helpers, openedFileCommand(testBinary(t), dir, "load"))
+			if err := helpers[len(helpers)-1].Start(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, h := range helpers {
+			if err := h.Wait(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return tm.Status().KernelRunsSkipped - before
+	}
+	// The agent updates maps too, so a few runs may be missing.
+	if skipped := skippedUnderLoad(); skipped > 1000 {
+		t.Errorf("the kernel skipped %d runs of the probes while threads opened files", skipped)
+	}
+	other, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Hash, KeySize: 4, ValueSize: 4, MaxEntries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updates sync.WaitGroup
+	done := make(chan struct{})
+	for range 4 {
+		updates.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = other.Put(uint32(0), uint32(0))
+				}
+			}
+		})
+	}
+	skipped := skippedUnderLoad()
+	close(done)
+	updates.Wait()
+	_ = other.Close()
+	version, err := features.LinuxVersionCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t.Logf("preemption %t, %d runs skipped beside map updates", preempts, skipped); preempts && version >= 6<<16|7<<8 && skipped == 0 {
+		t.Error("the status counts no skipped run")
 	}
 }
 
@@ -437,11 +575,17 @@ func TestOpenedFileHelper(t *testing.T) {
 		if err = errors.Join(nameErr, mountErr); err == nil {
 			_, err = unix.OpenByHandleAt(mount, handle, unix.O_RDONLY)
 		}
+	case "long":
+		if path, err = unix.BytePtrFromString(filepath.Join(dir, "watched", strings.Repeat("n", 255))); err == nil {
+			err = uringCall(18, false, cwd, unsafe.Pointer(path), 0)
+		}
 	case "uring", "worker":
 		const openat = 18
 		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
 	case "late":
 		err = lateOpen(t, dir)
+	case "deep":
+		err = open(filepath.Join(dir, strings.Repeat("d/", 70), "f"))
 	case "nameless": // the root directory of the lab stays in memory, an ext4 file does not
 		stored := filepath.Join(imageTestDir(t), "f")
 		writeFile(t, stored, "", 0o644)
@@ -454,6 +598,24 @@ func TestOpenedFileHelper(t *testing.T) {
 				err = open("/proc/self/fd/" + strconv.Itoa(fd))
 			}
 		}
+	case "chroot":
+		err = errors.Join(unix.Chroot(filepath.Dir(file)), open("/f"))
+	case "pipe": // as a program opens /dev/stdin
+		var ends [2]int
+		if err = unix.Pipe(ends[:]); err == nil {
+			err = open("/proc/self/fd/" + strconv.Itoa(ends[0]))
+		}
+	case "load":
+		var threads sync.WaitGroup
+		for range 4 {
+			threads.Go(func() {
+				runtime.LockOSThread()
+				for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+					_ = open(file)
+				}
+			})
+		}
+		threads.Wait()
 	case "acct":
 		err = unix.Acct(file)
 		_, _, _ = unix.Syscall(unix.SYS_ACCT, 0, 0, 0) // off again

@@ -116,7 +116,7 @@ var traceProbes = []traceProbe{
 
 	// The path of the file an open reached, behind a symbolic link too, and the opens
 	// that no probe above sees. Every open of the host passes it, so it waits for a policy.
-	{funcName: "trace_opened_file", group: "fentry", name: "security_file_open", onDemand: true, optional: true},
+	{funcName: "trace_opened_file", group: "kprobe", name: "security_file_open", kprobe: true, onDemand: true, optional: true},
 
 	// The result of an open: the exit side of the four open syscalls. Each adds
 	// ret_val to the open event the entry probe recorded; the kernel holds the

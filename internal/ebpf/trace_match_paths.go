@@ -35,7 +35,7 @@ type fullReading struct {
 	certain  bool     // a match on evt may kill
 	names    []string // other names of the same file, as certain
 	ran      string   // the joined path of a relative exec, "" when not known
-	nameless bool     // the kernel has no path of the file
+	nameless bool     // the path of the file is not known
 }
 
 func readFully(evt, standard *TraceEvent, marks recordMarks) *fullReading {

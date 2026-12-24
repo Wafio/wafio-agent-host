@@ -117,7 +117,7 @@ func attachOpenedFile(t *testing.T, coll *cebpf.Collection) {
 func attachTraceProbes(t *testing.T, coll *cebpf.Collection) {
 	t.Helper()
 	for _, p := range traceProbes {
-		if p.group == "fentry" {
+		if p.name == "security_file_open" {
 			continue
 		}
 		var l link.Link
@@ -234,6 +234,10 @@ func costCases(t *testing.T) []costCase {
 	if err := os.Symlink(file, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
+	deep := filepath.Join(dir, "1/2/3/4/5/6/7/8")
+	if err := errors.Join(os.MkdirAll(deep, 0o700), os.Link(file, filepath.Join(deep, "f"))); err != nil {
+		t.Fatal(err)
+	}
 	abs, rel, linked, missing := cstr(file), cstr("f"), cstr(filepath.Join(dir, "link")), cstr(filepath.Join(dir, "missing"))
 	cwd := unix.AT_FDCWD
 	open := func(path uintptr) func() {
@@ -262,6 +266,7 @@ func costCases(t *testing.T) []costCase {
 		{"open absolute + close", open(abs)},
 		{"open relative + close", open(rel)},
 		{"open by link + close", open(linked)},
+		{"open 12 names deep", open(cstr(filepath.Join(deep, "f")))},
 		{"unlinkat missing", func() { _, _, _ = unix.Syscall(unix.SYS_UNLINKAT, uintptr(cwd), missing, 0) }},
 		{"fchmod", func() { _ = unix.Fchmod(fd, 0o600) }},
 		{"dup2 high fd", func() { _, _, _ = unix.Syscall(unix.SYS_DUP2, uintptr(fd), 200, 0) }},

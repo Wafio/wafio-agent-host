@@ -334,8 +334,8 @@ struct wafio_event {
 /* open events: trace_opened_file saw the file the open reached. When its path is another
  * than filename, the record goes on with it (struct trace_held). */
 #define TRACE_EVT_FILE            (1u << 15)
-/* open events: the file has no path. A handle opened it while the kernel had its name not
- * in memory, and it was opened from there. */
+/* open events: the path of the file is not known. A handle opened it while its directory
+ * was not in memory, or the path is longer than trace_file_path records. */
 #define TRACE_EVT_NAMELESS        (1u << 16)
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy

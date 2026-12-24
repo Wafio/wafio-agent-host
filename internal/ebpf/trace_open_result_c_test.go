@@ -284,6 +284,23 @@ int main(void) {
   reach("/lower/shadow");
   EXPECT(shared->n + priority->n == 0 && pending[0].held.evt.args[0] == 0, "a second file replaced the first, which had the path of the call");
 
+  /* What was in the place of the open before is not its file. */
+  setup();
+  enter("/srv/data", 0, 1);
+  strcpy(pending[0].held.file, "/old");
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+  EXPECT(shared->n == 1 && !shared->file[0][0], "an open left with the file of another");
+
+  /* Paths are the same when they are up to their end, whatever follows it. */
+  for (int end = 0; end < 40; end++) {
+    for (int other = 0; other < 40; other++) {
+      __u64 a[TRACE_FILENAME_LEN / 8], b[TRACE_FILENAME_LEN / 8];
+      memset(a, 'x', sizeof a); ((char *)a)[end] = 0;
+      memcpy(b, a, sizeof b); ((char *)b)[other] = 'y';
+      EXPECT(trace_same_path((char *)a, (char *)b) == (other > end), "paths compared wrong");
+    }
+  }
+
   /* The directory of a relative path fills args, whole or not. */
   for (int whole = 0; whole < 2; whole++) {
     char args[1024];

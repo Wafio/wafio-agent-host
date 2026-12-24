@@ -20,8 +20,8 @@ import (
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
 //   - traceEvtFile (TRACE_EVT_FILE): the kernel named the file an open reached. A path
 //     other than the one in Filename follows the event (openedFile).
-//   - traceEvtNameless (TRACE_EVT_NAMELESS): the kernel has no path of that file. A handle
-//     opened it.
+//   - traceEvtNameless (TRACE_EVT_NAMELESS): the path of that file is not known. A handle
+//     opened it, or the path is longer than the kernel records.
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
@@ -228,7 +228,7 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 		te.Description += " [new path cut]"
 	}
 	if r.ProcFlags&traceEvtNameless != 0 {
-		te.Description += " [the kernel has no path of the file]"
+		te.Description += " [the path of the file is not known]"
 	}
 }
 
