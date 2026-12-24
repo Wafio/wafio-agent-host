@@ -132,3 +132,26 @@ fn hits_are_sorted_and_a_list_that_cannot_be_read_is_left_out() {
     assert!(!snapshot.policies[0].added_at.is_empty());
     assert!(without_stamps(snapshot).policies[0].added_at.is_empty());
 }
+
+#[test]
+fn either_flow_table_fills_at_most_half_of_the_rows_while_the_other_has_more() {
+    let mut maps = firewall_maps();
+    for last in 1..=6 {
+        maps.conntrack
+            .insert(&key(last, PROTO_TCP), &seen(1, abi::CONN_ESTABLISHED))
+            .unwrap();
+    }
+    let inbound = maps.conntrack_in.as_mut().unwrap();
+    for last in 1..=2 {
+        inbound.insert(&key(last, PROTO_UDP), &seen(1, 0)).unwrap();
+    }
+    let rows = |limit| {
+        let flows = connections(&maps, now(), limit).unwrap();
+        let udp = flows.iter().filter(|flow| flow.proto == "UDP").count();
+        (flows.len(), udp)
+    };
+    assert_eq!(rows(4), (4, 2));
+    assert_eq!(rows(2), (2, 1));
+    assert_eq!(rows(7), (7, 2));
+    assert_eq!(rows(10), (8, 2));
+}

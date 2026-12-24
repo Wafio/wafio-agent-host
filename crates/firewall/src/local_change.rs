@@ -57,6 +57,7 @@ pub(crate) fn change(
         }
         ListChange::SetPortPolicyConfig(policy) => {
             port_rules::check_policy(policy, host.egress_hook).map_err(LocalError::Invalid)?;
+            port_rules::warn_ignored(policy, host.features);
             port_rules::write_policy(maps, policy).map_err(LocalError::Write)?;
             Ok(done(1))
         }

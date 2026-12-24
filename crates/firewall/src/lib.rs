@@ -21,6 +21,7 @@ mod ip_lists;
 mod jail;
 mod keys;
 mod lifecycle;
+mod link_stack;
 mod list_maps;
 mod listing;
 mod local_change;

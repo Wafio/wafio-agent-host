@@ -6,7 +6,8 @@ use wafio_host_bpf::{FirewallMaps, MapError, abi};
 use wafio_host_model::{
     Timestamp,
     firewall::{
-        ControlPlaneEgress, GuardCode, GuardFinding, OtherProtocols, PortPolicy, PortPolicyConfig,
+        ControlPlaneEgress, FeatureSet, GuardCode, GuardFinding, OtherProtocols, PortPolicy,
+        PortPolicyConfig,
     },
 };
 
@@ -318,6 +319,26 @@ pub(crate) fn check_policy(policy: &PortPolicyConfig, egress_hook: bool) -> Resu
         return Err(refused.to_owned());
     }
     Ok(())
+}
+
+/// Says what the loaded objects will not do with a policy they take.
+pub(crate) fn warn_ignored(policy: &PortPolicyConfig, features: FeatureSet) {
+    let other = other_protocols_mode(&policy.other_protocols_ingress)
+        | other_protocols_mode(&policy.other_protocols_egress);
+    if other != 0 && !features.other_protocols {
+        tracing::warn!(
+            "WARN: the loaded eBPF objects do not apply the mode for protocols without ports: a default deny passes \
+             them all (update the objects with the agent)"
+        );
+    }
+    let agents_only = ControlPlaneEgress::parse(&policy.control_plane_egress)
+        == Some(ControlPlaneEgress::AgentsOnly);
+    if agents_only && !features.control_plane_egress {
+        tracing::warn!(
+            "WARN: the loaded eBPF objects let every process reach the control plane, the policy only the agents \
+             (update the objects with the agent)"
+        );
+    }
 }
 
 pub(crate) fn write_policy(
