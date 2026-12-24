@@ -17,6 +17,7 @@ import (
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 	"golang.org/x/sys/unix"
 
 	"github.com/wafio/wafio-agent-host/internal/ebpf"
@@ -108,13 +109,10 @@ func controlPlaneLab(t *testing.T, n *labNet) (m *ebpf.Manager, addr string) {
 	return m, addr
 }
 
-// Who opens connections to the control plane past the policy; 0 is every process.
-const labAgentsOnly, labLaterValue = 1, 2
-
-func allowControlPlane(t *testing.T, who uint32) {
+func agentsOnly(t *testing.T, m *ebpf.Manager) {
 	t.Helper()
-	cfg := ebpf.PortPolicyConfig{Enabled: 1, DefaultEgress: 1, Pad: who << 16}
-	if err := newestMap(t, "wafio_port_policy_config", cebpf.Array).Put(uint32(0), &cfg); err != nil {
+	cfg := ebpf.PortPolicyConfigAPI{Enabled: true, DefaultEgress: "deny", ControlPlaneEgress: hostpolicy.ControlPlaneEgressAgentsOnly}
+	if err := m.UpdatePortPolicyConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -150,7 +148,7 @@ func TestVMScenarioControlPlaneForAgents(t *testing.T) {
 		t.Fatalf("connection before the change: %s", result)
 	}
 	defer open.Close()
-	allowControlPlane(t, labAgentsOnly)
+	agentsOnly(t, m)
 	expect("agents only", map[int]string{root: "ok", waf: "ok", other: "timeout"})
 	if !delivered(t, open.(*net.TCPConn)) {
 		t.Error("a connection from before the change ended")
@@ -168,9 +166,12 @@ func TestVMScenarioControlPlaneForAgents(t *testing.T) {
 	time.Sleep(labUIDRead)
 	expect("under another user", map[int]string{root: "ok", moved: "ok", waf: "timeout"})
 
-	allowControlPlane(t, labLaterValue)
+	later := ebpf.PortPolicyConfig{Enabled: 1, DefaultEgress: 1, Pad: 2 << 16}
+	if err := newestMap(t, "wafio_port_policy_config", cebpf.Array).Put(uint32(0), &later); err != nil {
+		t.Fatal(err)
+	}
 	expect("a value of a later version", map[int]string{other: "ok"})
-	allowControlPlane(t, labAgentsOnly)
+	agentsOnly(t, m)
 	if err := m.AddPortPolicy(ebpf.PortPolicyAPI{Port: 9090, Proto: "tcp", Direction: "egress", Action: "allow"}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,7 @@ func TestVMScenarioControlPlaneForContainers(t *testing.T) {
 		t.Run(tc.network, func(t *testing.T) {
 			n := newLabNet(t)
 			container := tc.join(t, n)
-			_, cp := controlPlaneLab(t, n)
+			m, cp := controlPlaneLab(t, n)
 			dial := func(when string, want map[int]string) {
 				t.Helper()
 				for uid, result := range want {
@@ -221,7 +222,7 @@ func TestVMScenarioControlPlaneForContainers(t *testing.T) {
 				}
 			}
 			dial("any process may", map[int]string{root: "ok", other: "ok"})
-			allowControlPlane(t, labAgentsOnly)
+			agentsOnly(t, m)
 			dial("agents only", map[int]string{root: "ok", other: tc.other})
 		})
 	}

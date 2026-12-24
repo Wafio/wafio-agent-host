@@ -993,6 +993,18 @@ too. So does the reset the host sends for a connection it does not know, for exa
 after a reboot, and the peer's reset of a connection the host opened. A connection
 the host opens from a service port meets the egress policy like any other.
 
+`control_plane_egress` in the policy says who opens connections to the control plane's
+address and port past the egress policy. `any_process`, or a policy without it, means
+every process. With `agents_only` these are root and the user of the running service
+`wafio-waf-agent.service`; every other process needs a rule, as for any other address.
+The agent reads that user from the cgroup of the service every minute. While it cannot,
+the last one counts, at first the system user `wafio`, and the log says so once. Only
+the first packet of a connection is checked, so open ones stay. A routed container's
+packets carry no process and pass. One on the bridge of the protected interface, or
+with a macvlan of it, counts by its numeric user inside the container, so root passes
+there, in an unprivileged container too. The agent announces the firewall feature
+`control_plane_egress` when the loaded TC object has `wafio_agent_uids`.
+
 Protocols without ports have a mode of their own for each direction: the policy names
 it in `other_protocols_ingress` and `other_protocols_egress`, and the objects read it
 from `other_proto` in `struct port_policy_config`. A policy without it means allow.
