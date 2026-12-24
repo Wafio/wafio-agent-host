@@ -530,7 +530,7 @@ func TestKernelRateExemptionNeedsHostSegment(t *testing.T) {
 	if d := flood(); d == 0 {
 		t.Fatal("ACK flood after a handshake the host never spoke on was not limited")
 	}
-	if got := runTC(t, tc, append(tcp4(self, peer, 8443, 40001, 0x18), 0)); got != tcOK {
+	if got := runTC(t, tc, withData(tcp4(self, peer, 8443, 40001, 0x18), 1)); got != tcOK {
 		t.Fatalf("host data verdict %d", got)
 	}
 	var cv ConnVal

@@ -967,12 +967,17 @@ tc_adopt_inbound(struct __sk_buff *skb, struct adopt_buf *b, struct conn_key *ck
  * read-modify-write, as elsewhere. Out of line, returning nothing the caller
  * reads, so its branches do not multiply the egress program's verifier states. */
 static __noinline int
-tc_host_segment(struct __sk_buff *skb, struct conn_val *iv, __u32 l4_offset, __u32 tcp_flags) {
+tc_host_segment(struct __sk_buff *skb, struct conn_val *iv, __u32 network_offset, __u32 l4_offset,
+                __u32 tcp_flags) {
     struct {
         __be32 ack_seq;
         __u8 doff, flags;
         __be16 window;
     } h;
+    struct {
+        __u8 version, tos;
+        __be16 tot_len;
+    } ip;
     if (tcp_flags & 0x04) {
         iv->tcp_state = 3;
         return 0;
@@ -992,11 +997,22 @@ tc_host_segment(struct __sk_buff *skb, struct conn_val *iv, __u32 l4_offset, __u
     if (bpf_skb_load_bytes(skb, l4_offset + 8, &h, sizeof(h)))
         return 0;
     __u32 acked = (bpf_ntohl(h.ack_seq) << 8) & CONN_SYN_ACKED;
-    if (tcp_flags & 0x02)
+    if (tcp_flags & 0x02) {
         iv->flags_seen |= acked;
-    else if ((tcp_flags & 0x01) || acked != (iv->flags_seen & CONN_SYN_ACKED) ||
-             skb->len > l4_offset + (h.doff >> 4) * 4)
-        iv->flags_seen |= CONN_HOST_ACKED;
+        return 0;
+    }
+    if (!(tcp_flags & 0x01) && acked == (iv->flags_seen & CONN_SYN_ACKED)) {
+        /* A bridged guest's short IPv4 frame can end with padding, which is no
+         * data. A total length of 0 is a packet too long for the field. */
+        if (bpf_skb_load_bytes(skb, network_offset, &ip, sizeof(ip)))
+            return 0;
+        __u32 end = skb->len;
+        if (ip.version >> 4 == 4 && ip.tot_len)
+            end = network_offset + bpf_ntohs(ip.tot_len);
+        if (end <= l4_offset + (h.doff >> 4) * 4)
+            return 0;
+    }
+    iv->flags_seen |= CONN_HOST_ACKED;
     return 0;
 }
 
@@ -1373,7 +1389,7 @@ int wafio_tc_egress(struct __sk_buff *skb) {
     if (inbound_reply && iv && headers.proto == IPPROTO_TCP && iv->tcp_state == 1)
         iv->last_seen_ns = now_ns;
     if (iv && headers.proto == IPPROTO_TCP)
-        tc_host_segment(skb, iv, headers.l4_offset, tcp_flags);
+        tc_host_segment(skb, iv, headers.network_offset, headers.l4_offset, tcp_flags);
     /* A SYN-ACK needs the tracked inbound SYN like any reply (XDP tracks
      * allowlisted sources even under SYN pressure). DHCP client requests
      * keep the lease, within tc_dhcp_client's bounds. */
