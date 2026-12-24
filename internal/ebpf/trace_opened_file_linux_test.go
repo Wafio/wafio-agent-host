@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -124,6 +125,15 @@ func TestKernelOpenedFile(t *testing.T) {
 		t.Errorf("core dump: %q", core)
 	}
 
+	// A handle opens a file whose name is not in memory, and its descriptor opens it again.
+	got := entries("nameless")
+	slices.Sort(got)
+	const nameless = " [the kernel has no path of the file]"
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Opened /proc/self/fd/") || !strings.HasSuffix(got[1], " (read)"+nameless) ||
+		got[0] != "Opened  (read) [seen when the kernel opened the file]"+nameless {
+		t.Errorf("a file without a path: %q", got)
+	}
+
 	// Every place of the waiting opens is taken.
 	value := make([]byte, tm.openPendingMap.ValueSize())
 	var taken []uint64
@@ -133,7 +143,7 @@ func TestKernelOpenedFile(t *testing.T) {
 		}
 		taken = append(taken, key)
 	}
-	got := entries("link")
+	got = entries("link")
 	for _, key := range taken {
 		_ = tm.openPendingMap.Delete(key)
 	}
@@ -432,6 +442,18 @@ func TestOpenedFileHelper(t *testing.T) {
 		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
 	case "late":
 		err = lateOpen(t, dir)
+	case "nameless": // the root directory of the lab stays in memory, an ext4 file does not
+		stored := filepath.Join(imageTestDir(t), "f")
+		writeFile(t, stored, "", 0o644)
+		handle, _, nameErr := unix.NameToHandleAt(cwd, stored, 0)
+		mount, mountErr := unix.Open(filepath.Dir(stored), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		unix.Sync()
+		if err = errors.Join(nameErr, mountErr, os.WriteFile("/proc/sys/vm/drop_caches", []byte("3"), 0)); err == nil {
+			var fd int
+			if fd, err = unix.OpenByHandleAt(mount, handle, unix.O_RDONLY); err == nil {
+				err = open("/proc/self/fd/" + strconv.Itoa(fd))
+			}
+		}
 	case "acct":
 		err = unix.Acct(file)
 		_, _, _ = unix.Syscall(unix.SYS_ACCT, 0, 0, 0) // off again

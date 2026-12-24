@@ -1717,11 +1717,12 @@ static __always_inline int trace_same_path(const char *a, const char *b)
 /* The waiting open of this thread takes the path of its file from the scratch event
  * and leaves when it is a kill candidate: the open itself may not return. The first
  * file is the one of the call: a file system may open others below it. */
-static __always_inline void trace_open_take_file(struct wafio_event *pend, struct wafio_event *evt)
+static __always_inline void
+trace_open_take_file(struct wafio_event *pend, struct wafio_event *evt, __u32 nameless)
 {
     if (pend->proc_flags & TRACE_EVT_FILE)
         return;
-    pend->proc_flags |= TRACE_EVT_FILE;
+    pend->proc_flags |= TRACE_EVT_FILE | nameless;
     char *file = ((struct trace_held *)pend)->file;
     file[0] = 0;
     if (!trace_same_path(pend->filename, evt->filename)) {
@@ -1772,8 +1773,14 @@ int trace_opened_file(__u64 *ctx)
     if (bpf_d_path(&file->f_path, evt->args, sizeof(evt->args)) < 0 || evt->args[0] != '/')
         return 0; /* a pipe or a socket */
     bpf_probe_read_kernel_str(evt->filename, sizeof(evt->filename), evt->args);
+    /* A file without a path reads as "/", like the root of a mount. */
+    struct dentry *d = BPF_CORE_READ(file, f_path.dentry);
+    __u32 nameless = !evt->args[1] && d == BPF_CORE_READ(d, d_parent) &&
+                             d != BPF_CORE_READ(file, f_path.mnt, mnt_root) ? TRACE_EVT_NAMELESS : 0;
+    if (nameless)
+        evt->filename[0] = 0;
     if (pend) {
-        trace_open_take_file(pend, evt);
+        trace_open_take_file(pend, evt, nameless);
         return 0;
     }
     evt->event_type = TRACE_EVENT_OPEN;
@@ -1785,7 +1792,8 @@ int trace_opened_file(__u64 *ctx)
     if (trace_config_drops(evt))
         return 0;
     init_event(evt, TRACE_EVENT_OPEN, evt->severity);
-    evt->filename[0] = '/'; /* init_event empties the path, in this byte */
+    evt->filename[0] = nameless ? 0 : '/'; /* init_event empties the path, in this byte */
+    evt->proc_flags |= nameless;
     evt->flags = file->f_flags;
     evt->detail = TRACE_AT_FDCWD;
     trace_mark_call(evt, trace_open_asked() ? TRACE_CALL_OPENED : TRACE_CALL_UNASKED);

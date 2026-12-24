@@ -20,6 +20,8 @@ import (
 //   - traceEvtArgsCut (TRACE_EVT_ARGS_CUT): the new path of a rename did not fit.
 //   - traceEvtFile (TRACE_EVT_FILE): the kernel named the file an open reached. A path
 //     other than the one in Filename follows the event (openedFile).
+//   - traceEvtNameless (TRACE_EVT_NAMELESS): the kernel has no path of that file. A handle
+//     opened it.
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
@@ -27,6 +29,7 @@ const (
 	traceEvtDir       uint32 = 1 << 13
 	traceEvtArgsCut   uint32 = 1 << 14
 	traceEvtFile      uint32 = 1 << 15
+	traceEvtNameless  uint32 = 1 << 16
 	traceEvtCallShift        = 24
 
 	traceFilenameOff = 96  // struct wafio_event.filename
@@ -223,6 +226,9 @@ func describeMarks(r *RawTraceEvent, te *TraceEvent) {
 	}
 	if r.ProcFlags&traceEvtArgsCut != 0 {
 		te.Description += " [new path cut]"
+	}
+	if r.ProcFlags&traceEvtNameless != 0 {
+		te.Description += " [the kernel has no path of the file]"
 	}
 }
 

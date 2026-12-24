@@ -241,7 +241,7 @@ static void reach(const char *path) {
   strncpy(file.filename, path, TRACE_FILENAME_LEN - 1);
   __u64 key = current_tid;
   struct wafio_event *pend = bpf_map_lookup_elem(&trace_open_pending, &key);
-  if (pend) trace_open_take_file(pend, &file);
+  if (pend) trace_open_take_file(pend, &file, path[0] ? 0 : TRACE_EVT_NAMELESS);
 }
 int main(void) {
   struct ring *shared = &trace_events, *priority = &trace_priority_events;
@@ -296,6 +296,12 @@ int main(void) {
     trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
     EXPECT(shared->n == 1 && !strcmp(shared->file[0], "/srv/data"), "no file behind a directory");
   }
+
+  setup();
+  enter("/proc/self/fd/9", 0, 1);
+  reach("");
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, 5);
+  EXPECT(shared->n == 1 && (shared->flags[0] & TRACE_EVT_NAMELESS) && !shared->file[0][0], "a file without a path is not marked");
 
   /* The path was unreadable at entry: the open waits for its exit, on the ring its file
    * asks for. */
