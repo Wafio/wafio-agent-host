@@ -2982,8 +2982,12 @@ int trace_sys_enter_fchmod(struct syscall_enter_ctx *ctx)
     struct wafio_event *evt = new_event(TRACE_EVENT_CHMOD, SEV_LOW);
     if (!evt) return 0;
 
-    /* A package manager sets the set-ID bits it unpacks this way, as root. */
-    if ((mode & 06000) && trace_in_host_ns() && !trace_is_pts(file))
+    /* A package manager sets the set-ID bits it unpacks this way, as root. In another user
+     * namespace a gained bit counts on a file of host root's, or of its group. */
+    __u32 gained = mode & ~BPF_CORE_READ(file, f_inode, i_mode);
+    if ((mode & 06000) && !trace_is_pts(file) &&
+        (trace_in_host_ns() || ((gained & 04000) && !BPF_CORE_READ(file, f_inode, i_uid.val)) ||
+         ((gained & 02000) && !BPF_CORE_READ(file, f_inode, i_gid.val))))
         evt->severity = evt->uid ? SEV_HIGH : SEV_MEDIUM;
     evt->detail = (__u32)ctx->args[0];
     evt->flags  = mode;

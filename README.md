@@ -638,7 +638,9 @@ A container can have a user namespace of its own (LXC, rootless Podman, Docker w
 `userns-remap`). Its root is an ordinary user of the host, so what the calls of the
 second column do there to an owner, a mode or an ID has severity low. So has a new
 owner or mode of a pseudo terminal (`/dev/pts/<number>`) anywhere: `sudo`, `sshd`
-and `login` give a terminal to its user that way.
+and `login` give a terminal to its user that way. `fchmod` keeps its severity in such
+a container for a set-user-ID bit that a file of host root gains, or a set-group-ID
+bit on a file of its group, as on an idmapped volume.
 
 `setuid(0)`, `setgid(0)` and `fchownat` to root are reported with severity low there
 too, when that ID 0 is not the host's root. Policies and kill chains judge these calls

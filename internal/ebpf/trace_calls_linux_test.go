@@ -806,8 +806,9 @@ func TestKernelTraceUserNamespacePackage(t *testing.T) {
 	}
 }
 
-// In a user namespace a chown to root is reported LOW and the set-ID chmod after it HIGH,
-// with an idmapped mount where the kernel has them and without one elsewhere.
+// In a user namespace a chown to root is reported LOW, and a set-ID bit that a file of
+// host root gains after it HIGH, by chmod and by fchmod. On the files of the namespace's
+// root, also through overlayfs over an idmapped lower layer, fchmod is LOW.
 func TestKernelTraceUserNamespaceSetID(t *testing.T) {
 	images := os.Getenv("WAFIO_TEST_IMAGE_DIR")
 	if images == "" {
@@ -823,48 +824,89 @@ func TestKernelTraceUserNamespaceSetID(t *testing.T) {
 			GidMappingsEnableSetgroups: true, Credential: &syscall.Credential{}}
 		return cmd
 	}
+	// check runs the helper call on file as root of a user namespace and compares the
+	// reported events.
+	check := func(call, file string, want ...string) {
+		t.Helper()
+		cmd := inNamespace(exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1"))
+		cmd.Env = append(os.Environ(), execHelperEnv+"="+call+" "+file)
+		var got []string
+		for _, sample := range ringSamples(t, events, cmd) {
+			r, err := ParseRawTraceEvent(sample)
+			if err != nil || int(r.PID) != cmd.Process.Pid || r.EventType != TraceChown && r.EventType != TraceChmod {
+				continue
+			}
+			evt, err := decodeTraceRecord(sample, 0, "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var effects recordedEffects
+			tm.applyStored(sample, &evt, effects.effects())
+			got = append(got, evt.EventName+" "+evt.SeverityName)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s %s: events %v, want %v", call, file, got, want)
+		}
+	}
+
 	base, err := os.MkdirTemp(images, "userns")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	data, view := filepath.Join(base, "data"), filepath.Join(base, "view")
-	if err := errors.Join(os.Chmod(base, 0o755), os.Mkdir(data, 0o755), os.Mkdir(view, 0o755),
-		os.WriteFile(filepath.Join(data, "f"), nil, 0o644)); err != nil {
-		t.Fatal(err)
-	}
-	if idmapped(t, data, view, inNamespace(exec.Command("sleep", "60"))) {
-		var st unix.Stat_t
-		if err := unix.Stat(filepath.Join(view, "f"), &st); err != nil || st.Uid != root {
-			t.Fatalf("the idmapped mount shows uid %d: %v", st.Uid, err)
-		}
-	} else {
-		t.Log("no mount_setattr: without an idmapped mount")
-		view = data
-		if err := errors.Join(os.Chown(data, root, root), os.Chown(filepath.Join(data, "f"), root, root)); err != nil {
+	// data and lower hold files of host root, own, upper and work are the namespace root's.
+	path := func(name string) string { return filepath.Join(base, name) }
+	for _, name := range []string{"", "data", "view", "own", "lower", "upper", "work", "mapped", "merged"} {
+		if err := errors.Join(os.MkdirAll(path(name), 0o755), os.Chmod(path(name), 0o755)); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"data/f", "data/g", "own/f", "own/g", "lower/g"} {
+		if err := os.WriteFile(path(name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"own", "own/f", "own/g", "upper", "work"} {
+		if err := os.Chown(path(name), root, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mappedRoot := func(file string) {
+		t.Helper()
+		var st unix.Stat_t
+		if err := unix.Stat(file, &st); err != nil || st.Uid != root {
+			t.Fatalf("%s: uid %d through the idmapped mount: %v", file, st.Uid, err)
 		}
 	}
 
-	cmd := inNamespace(exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1"))
-	cmd.Env = append(os.Environ(), execHelperEnv+"=setid "+filepath.Join(view, "f"))
-	var got []string
-	for _, sample := range ringSamples(t, events, cmd) {
-		r, err := ParseRawTraceEvent(sample)
-		if err != nil || int(r.PID) != cmd.Process.Pid || r.EventType != TraceChown && r.EventType != TraceChmod {
-			continue
-		}
-		evt, err := decodeTraceRecord(sample, 0, "t")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var effects recordedEffects
-		tm.applyStored(sample, &evt, effects.effects())
-		got = append(got, evt.EventName+" "+evt.SeverityName)
+	check("fsetid", path("own/g"), "chmod low", "chmod low")
+	if !idmapped(t, path("data"), path("view"), inNamespace(exec.Command("sleep", "60"))) {
+		t.Log("no mount_setattr: without an idmapped mount")
+		check("setid", path("own/f"), "chown low", "chmod high")
+		return
 	}
-	if want := []string{"chown low", "chmod high"}; !slices.Equal(got, want) {
-		t.Errorf("events %v, want %v", got, want)
+	mappedRoot(path("view/g"))
+	check("setid", path("view/f"), "chown low", "chmod high")
+	check("fsetid", path("view/g"), "chmod high", "chmod high")
+
+	// An image layer behind an idmapped mount under a writable layer of the namespace's
+	// root, as a container engine stacks them.
+	if !idmapped(t, path("lower"), path("mapped"), inNamespace(exec.Command("sleep", "60"))) {
+		t.Fatal("mount_setattr went away")
 	}
+	err = unix.Mount("overlay", path("merged"), "overlay", 0,
+		"lowerdir="+path("mapped")+",upperdir="+path("upper")+",workdir="+path("work"))
+	if errors.Is(err, unix.EINVAL) {
+		t.Log("overlayfs takes no idmapped layers here (before 5.19)")
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(path("merged"), unix.MNT_DETACH) })
+	mappedRoot(path("merged/g"))
+	check("fsetid", path("merged/g"), "chmod low", "chmod low")   // a file of the image
+	check("fsetid", path("merged/new"), "chmod low", "chmod low") // one the container makes
 }
 
 // idmapped mounts src on dst with the IDs of the user namespace that holder starts its
@@ -1339,6 +1381,12 @@ func TestTraceExecHelper(t *testing.T) {
 		return
 	case "setid": // chown to root, then set-ID
 		if err := errors.Join(unix.Fchownat(unix.AT_FDCWD, file, 0, 0, 0), unix.Chmod(file, 0o4755)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "fsetid": // set-user-ID, then set-group-ID, by descriptor
+		fd, err := unix.Open(file, unix.O_RDWR|unix.O_CREAT, 0o644)
+		if err := errors.Join(err, unix.Fchmod(fd, 0o4755), unix.Fchmod(fd, 0o6755)); err != nil {
 			t.Fatal(err)
 		}
 		return
