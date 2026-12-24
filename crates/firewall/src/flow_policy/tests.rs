@@ -1,3 +1,4 @@
+use wafio_host_bpf::MapError;
 use wafio_host_bpf::{
     BoxMap,
     abi::{

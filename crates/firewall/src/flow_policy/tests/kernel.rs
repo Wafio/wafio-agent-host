@@ -324,7 +324,13 @@ fn the_flow_policy_decides_as_the_programs_do() {
                 proto,
                 ..ConnKey::default()
             };
-            let by_program = passes(&program, outbound, (src, source_port), (dst, port), proto);
+            let by_program = passes(
+                &program,
+                outbound,
+                (src, source_port),
+                (dst, port),
+                (proto, 0x02),
+            );
             maps.conntrack.remove(&key).unwrap();
             assert_eq!(
                 policy.admits(&maps, &key, outbound),

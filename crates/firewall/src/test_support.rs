@@ -102,13 +102,13 @@ pub(crate) fn lab_programs(pins: &Path) -> Option<(FirewallProgram, FirewallMaps
     Some((program, maps))
 }
 
-/// Whether the program of the direction lets a TCP SYN, or a UDP packet of the same bytes, pass.
+/// Whether the program of the direction lets a TCP packet with these flags pass, or a UDP packet of the same bytes.
 pub(crate) fn passes(
     program: &FirewallProgram,
     outbound: bool,
     (src, src_port): (IpAddr, u16),
     (dst, dst_port): (IpAddr, u16),
-    proto: u8,
+    (proto, tcp_flags): (u8, u8),
 ) -> bool {
     let mut frame = vec![2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2];
     match (src, dst) {
@@ -124,8 +124,10 @@ pub(crate) fn passes(
     }
     frame.extend(src_port.to_be_bytes());
     frame.extend(dst_port.to_be_bytes());
-    // Sequence, acknowledgement, header length, SYN, window, checksum and urgent pointer.
-    frame.extend([0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x02, 0xff, 0xff, 0, 0, 0, 0]);
+    // Sequence, acknowledgement, header length, flags, window, checksum and urgent pointer.
+    frame.extend([
+        0, 0, 0, 1, 0, 0, 0, 0, 0x50, tcp_flags, 0xff, 0xff, 0, 0, 0, 0,
+    ]);
     // XDP_PASS and TC_ACT_OK.
     let (hook, passing) = if outbound {
         (FirewallHook::TcEgress, 0)

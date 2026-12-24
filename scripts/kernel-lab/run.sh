@@ -43,8 +43,11 @@ scripts/build-ebpf.sh >/dev/null
 CGO_ENABLED=0 go test -c -o build/ebpf-kernel.test ./internal/ebpf/
 CGO_ENABLED=0 go test -c -o build/ebpf-vm-scenarios.test ./internal/ebpf/integration/
 CGO_ENABLED=0 go build -o build/wafio-host-agent ./cmd/wafio-host-agent
-built=$(cargo test --locked -p wafio-host-bpf -p wafio-host-firewall --lib --test lab \
-  --target x86_64-unknown-linux-musl --no-run --message-format=json-render-diagnostics)
+built=$(cargo test --locked -p wafio-host-bpf --lib --test lab --target x86_64-unknown-linux-musl --no-run \
+  --message-format=json-render-diagnostics)
+# The firewall crate builds C code, which needs a musl compiler for that target: its test binary links glibc statically.
+built+=$'\n'$(RUSTFLAGS='-C target-feature=+crt-static' cargo test --locked -p wafio-host-firewall --lib \
+  --target x86_64-unknown-linux-gnu --no-run --message-format=json-render-diagnostics)
 binary() { sed -n 's/.*"executable":"\([^"]*\/'"$1"'-[^"]*\)".*/\1/p' <<<"$built"; }
 rust_test=$(binary lab)
 rust_unit=$(binary wafio_host_bpf)

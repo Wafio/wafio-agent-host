@@ -106,7 +106,7 @@ impl Firewall {
         self.with_up(|up| {
             let now = Now::read().ktime;
             let maps = &mut up.dataplane.maps;
-            let policy = FlowPolicy::read(maps, now, up.taken_over)?;
+            let policy = FlowPolicy::read(maps, now, up.taken_over).map_err(Failure::Failed)?;
             let mut errors = Vec::new();
             for inbound in [false, true] {
                 drop_refused_in(maps, inbound, &policy, now, earlier, &mut errors);
@@ -221,7 +221,7 @@ impl Firewall {
         self.with_up(|up| {
             let now = Now::read().ktime;
             let maps = &mut up.dataplane.maps;
-            let policy = FlowPolicy::read(maps, now, up.taken_over)?;
+            let policy = FlowPolicy::read(maps, now, up.taken_over).map_err(Failure::Failed)?;
             judge(maps, &policy, now, entry, closing, earlier, count);
             Ok(())
         })

@@ -10,6 +10,8 @@ use wafio_host_bpf::{
 
 use super::*;
 
+mod kernel;
+
 /// A `/proc` with a systemd unit whose processes have the given `Uid` lines; `""` is one that has ended.
 fn tree(root: &Path, hierarchy: &str, unit: &str, processes: Option<&[(u32, &str)]>) {
     let cgroup = root

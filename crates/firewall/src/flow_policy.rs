@@ -5,7 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use wafio_host_bpf::{
-    FirewallMaps, Map, MapError,
+    FirewallMaps, Map,
     abi::{
         ACTION_DROP, ALLOW_FLAG_ALL, AllowVal, CONN_OUTBOUND, CONN_REPLY, CONN_VERIFIED, ConnKey,
         ConnVal, FAMILY_ANY_IPV4, FAMILY_ANY_IPV6, GEO_CIDR_ALLOWED, GEO_CIDR_BLOCKED,
@@ -57,9 +57,13 @@ struct End {
 
 impl FlowPolicy {
     /// `now` is the clock of the programs. `taken_over` says that the connection table holds what was there at a start.
-    pub fn read(maps: &FirewallMaps, now: u64, taken_over: bool) -> Result<Self, MapError> {
-        let config = maps.config.get(&0)?.unwrap_or_default();
-        let ports = maps.port_policy_config.get(&0)?.unwrap_or_default();
+    pub fn read(maps: &FirewallMaps, now: u64, taken_over: bool) -> Result<Self, String> {
+        let config = maps.config.get(&0);
+        let config = config.map_err(|error| format!("read the firewall config: {error}"))?;
+        let config = config.unwrap_or_default();
+        let ports = maps.port_policy_config.get(&0);
+        let ports = ports.map_err(|error| format!("read the port policy config: {error}"))?;
+        let ports = ports.unwrap_or_default();
         let record = read_record(maps).ok().flatten().unwrap_or_default();
         let geo_allow = record.mode == GEO_MODE_ALLOW;
         Ok(Self {
