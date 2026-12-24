@@ -10,6 +10,7 @@
 #   scripts/kernel-lab/run.sh                      debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604
 #   scripts/kernel-lab/run.sh debian11 debian13    some of them
 #   LAB_TESTS='^TestKernelLSMDenies$' LAB_SCENARIOS='^$' scripts/kernel-lab/run.sh
+#   LAB_LSM=lockdown,yama LAB_TESTS=none LAB_SCENARIOS=AgentLSMDeny scripts/kernel-lab/run.sh debian13
 #
 # Needs Linux, Docker, Go and /dev/kvm (without it QEMU runs in TCG, many times
 # slower). The kernels come from the distribution archives once and are kept in
@@ -24,7 +25,7 @@ lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
 tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelAnsweredCalls|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace|TestKernelAcceptProbeFollowsThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad)$'}
-scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AgentKills|AcceptedConnections|ControlPlaneFor(Agents|Containers))$'}
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AgentKills|AgentLSMDeny|AcceptedConnections|ControlPlaneFor(Agents|Containers))$'}
 image=wafio-kernel-lab:4
 mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4 overlay dm_delay'
 kernels=("$@")
@@ -142,7 +143,7 @@ for k in "${kernels[@]}"; do
     timeout 1800 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
       -display none -monitor none -serial stdio -no-reboot \
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
-      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=lockdown,yama,bpf lab=$k" > "$log" 2>&1 || true
+      -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=${LAB_LSM:-lockdown,yama,bpf} lab=$k" > "$log" 2>&1 || true
   echo "== $k: $(tr '\n' ' ' < "$cache/$k/package.txt")"
   grep -E '^(LAB-BEGIN|LAB-NO-RESULT|--- )' "$log" || true
   if ! grep -q '^LAB-END' "$log" || ! grep -q '^LAB-RESULTS [1-9]' "$log" || grep -qE '^(--- FAIL|LAB-NO-RESULT| *--- SKIP: TestVMScenario)' "$log"; then
