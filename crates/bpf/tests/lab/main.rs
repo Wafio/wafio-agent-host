@@ -25,8 +25,9 @@ use std::{
 use aya::programs::{SchedClassifier, links::LinkType, loaded_links, loaded_programs};
 use rustix::process::{Resource, Rlimit, setrlimit};
 use wafio_host_bpf::{
-    FirewallAttachReport, FirewallHook, FirewallProgram, HostMemory, KprobeTwins, MapScale, MapSizes,
-    MemorySource, PerfReader, RingReader, Stop, TcAttachment, TcHooks, TraceProgram, XdpMode,
+    FirewallAttachReport, FirewallHook, FirewallProgram, HostMemory, KprobeTwins, MapScale,
+    MapSizes, MemorySource, PerfReader, RingReader, Stop, TcAttachment, TcHooks, TraceProgram,
+    XdpMode,
     abi::{
         BlockVal, ConnKey, ConnVal, GlobalConfig, PerfEventData, Prefix4Key, REASON_BLOCKLIST,
         TraceConfig, WafioEvent,
@@ -307,7 +308,11 @@ fn a_detached_hook_is_seen_and_put_back(lab: &Lab, lo: &mut tc::Lo) {
     lab.attach(&mut firewall);
     assert_eq!(firewall.lost_hooks().unwrap(), []);
     let held = FirewallProgram::preflight(&xdp, &tc, "lo", &lab.pins).unwrap_err();
-    assert!(held.to_string().starts_with("XDP on lo is held by program "), "{held}");
+    assert!(
+        held.to_string()
+            .starts_with("XDP on lo is held by program "),
+        "{held}"
+    );
 
     assert_eq!(links::detach(LinkType::Xdp), 1);
     if lab.tcx() {
