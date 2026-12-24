@@ -1,7 +1,7 @@
 //! The bounded queue of events to send. It drops noise first, then watched events, then significant ones.
 //!
-//! Among the significant ones those an operator acts on at once are dropped last, so that a flood of ordinary process
-//! events cannot push out a kill.
+//! Among the significant ones those an operator acts on at once are dropped later, and kills last of all, so that a flood
+//! of ordinary process events, or of high ones, cannot push out a kill.
 
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
@@ -19,10 +19,11 @@ const MAX_BYTES: usize = 16 << 20;
 const KEPT_CAPACITY: usize = 1024;
 
 /// Queues by the order they are dropped in, the last one first.
-const URGENT: usize = 0;
-const SIGNIFICANT: usize = 1;
-const WATCHED: usize = 2;
-const NOISE: usize = 3;
+const KILL: usize = 0;
+const URGENT: usize = 1;
+const SIGNIFICANT: usize = 2;
+const WATCHED: usize = 3;
+const NOISE: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct QueuedEvent {
@@ -46,7 +47,7 @@ struct Entry {
 }
 
 pub(crate) struct SendQueue {
-    queues: [VecDeque<Entry>; 4],
+    queues: [VecDeque<Entry>; 5],
     max_events: usize,
     max_bytes: usize,
     length: usize,
@@ -79,8 +80,9 @@ impl SendQueue {
     /// An event waits that should not wait for the next batch: high or worse, enforced, or the result of a kill.
     pub(crate) fn urgent(&self) -> bool {
         self.queues
-            .get(URGENT)
-            .is_some_and(|queue| !queue.is_empty())
+            .iter()
+            .take(URGENT + 1)
+            .any(|queue| !queue.is_empty())
     }
 
     pub(crate) fn lost(&self) -> ClassCounts {
@@ -143,6 +145,7 @@ fn rank(item: &QueuedEvent) -> usize {
     let urgent =
         event.severity >= Severity::High || event.action != Action::Monitor || event.outcome_update;
     match item.class {
+        QueueClass::Significant if event.action == Action::Kill || event.outcome_update => KILL,
         QueueClass::Significant if urgent => URGENT,
         QueueClass::Significant => SIGNIFICANT,
         QueueClass::Watched => WATCHED,

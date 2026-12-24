@@ -148,6 +148,23 @@ fn urgent_events_are_counted_and_dropped_last() {
 }
 
 #[test]
+fn a_flood_of_high_events_does_not_push_out_a_kill() {
+    let mut queue = SendQueue::bounded(3, MAX_BYTES);
+    let mut killed = kept(1);
+    killed.action = Action::Kill;
+    push(&mut queue, killed);
+    let mut outcome = kept(2);
+    outcome.outcome_update = true;
+    push(&mut queue, outcome);
+    for tid in 3..10 {
+        push(&mut queue, event(tid, Category::PROCESS, Severity::High));
+    }
+    assert!(queue.urgent());
+    assert_eq!(pop(&mut queue, usize::MAX), [1, 2, 9]);
+    assert_eq!(lost(&queue), (6, 0, 0));
+}
+
+#[test]
 fn long_strings_count_against_the_bytes_of_the_queue() {
     let long = |tid| {
         let mut event = kept(tid);
