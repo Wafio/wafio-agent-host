@@ -599,7 +599,7 @@ for example `setuid(0) requested [setresuid]`:
 | `mprotect` | `mmap`, `pkey_mprotect` | `mmap`: the memory is writable and executable at once |
 | `dup3` | `dup2` | a network connection becomes a standard stream of a process outside the protected set |
 | `sendto` | `sendmsg`, `sendmmsg` and other sends | a UDP, raw or ping message names its destination; 32 a second for each process |
-| `connect` | a send with `MSG_FASTOPEN`; a TCP connection of a 32-bit program, through io_uring or made for a mount (`mount.cifs`) | always |
+| `connect` | a send with `MSG_FASTOPEN`; a TCP connection of a 32-bit program, through io_uring or made for a mount (`mount.cifs`); the address that the kernel took, when a program changes the one of a `connect` while it starts | always |
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
 | `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; the event has only the path of the file, or none when that is not known |

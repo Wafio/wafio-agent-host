@@ -19,13 +19,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/features"
+	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 )
@@ -119,6 +122,7 @@ func TestKernelTraceCalls(t *testing.T) {
 	there := &unix.SockaddrInet4{Port: bound.(*unix.SockaddrInet4).Port, Addr: to.Addr}
 	// The second message of a sendmmsg names an address, the first does not.
 	payload, sa := [1]byte{1}, unix.RawSockaddrInet4{Family: unix.AF_INET, Port: bits.ReverseBytes16(uint16(to.Port)), Addr: to.Addr}
+	sa6 := unix.RawSockaddrInet6{Family: unix.AF_INET6, Port: sa.Port, Addr: to6.Addr}
 	iov := unix.Iovec{Base: &payload[0], Len: 1}
 	messages := [2]struct {
 		hdr unix.Msghdr
@@ -248,6 +252,9 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "connect is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 24, none: true},
 		{name: "connect over IPv6 is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), to6) }, typ: TraceConnect, call: 24, none: true},
 		{name: "connect of an IPv6 socket to an IPv4 address is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET6, unix.SOCK_STREAM, 0), mapped) }, typ: TraceConnect, call: 24, none: true},
+		{name: "connect to an address on an untouched page", do: sys(unix.SYS_CONNECT, uintptr(socket(unix.AF_INET, unix.SOCK_DGRAM, 0)), page("connect", string(unsafe.Slice((*byte)(unsafe.Pointer(&sa)), unix.SizeofSockaddrInet4))), unix.SizeofSockaddrInet4), typ: TraceConnect, call: 24},
+		{name: "connect to an IPv6 address on an untouched page", do: sys(unix.SYS_CONNECT, uintptr(socket(unix.AF_INET6, unix.SOCK_DGRAM, 0)), page("connect6", string(unsafe.Slice((*byte)(unsafe.Pointer(&sa6)), unix.SizeofSockaddrInet6))), unix.SizeofSockaddrInet6), typ: TraceConnect, call: 24},
+		{name: "connect with half an address, which the kernel refuses", do: sys(unix.SYS_CONNECT, uintptr(tcp), uintptr(unsafe.Pointer(&sa)), 4), typ: TraceConnect, call: 24, none: true},
 		{name: "connect through io_uring", do: func() {
 			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
@@ -939,6 +946,143 @@ func TestKernelAnsweredCalls(t *testing.T) {
 			t.Errorf("%s: %d events of %d requests, %d with a descriptor", tc.name, seen, rounds, named)
 		}
 	}
+}
+
+// A connect whose address changes while it starts leaves a second event, with the address
+// that the kernel took.
+func TestKernelConnectRace(t *testing.T) {
+	_, events := attachedTrace(t)
+	sa := unix.RawSockaddrInet4{Family: unix.AF_INET, Port: 1, Addr: [4]byte{127, 0, 0, 1}}
+	port := (*uint32)(unsafe.Pointer(&sa)) // with the family, which stays
+	first := atomic.LoadUint32(port)
+	var stop atomic.Bool
+	go func() {
+		for !stop.Load() {
+			atomic.StoreUint32(port, first^2<<16)
+			atomic.StoreUint32(port, first)
+		}
+	}()
+	defer stop.Store(true)
+	const rounds = 300
+	var want, got []uint16
+	drainEvents(events)
+	for range rounds {
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unix.SizeofSockaddrInet4)
+		peer, err := unix.Getpeername(fd)
+		if errno != 0 || err != nil {
+			t.Fatal(errno, err)
+		}
+		_ = unix.Close(fd)
+		want = append(want, uint16(peer.(*unix.SockaddrInet4).Port))
+	}
+	changed := 0
+	for _, e := range processEvents(events, os.Getpid()) {
+		switch {
+		case e.EventType != TraceConnect:
+		case e.call() == 0:
+			got = append(got, e.Port)
+		case e.call() == 24 && len(got) > 0 && got[len(got)-1] != e.Port:
+			got[len(got)-1] = e.Port
+			changed++
+		default:
+			t.Errorf("event of call %d to port %d", e.call(), e.Port)
+		}
+	}
+	if !slices.Equal(got, want) || changed == 0 {
+		t.Errorf("%d connects to %v, %d of them changed; the events name %v", len(want), want, changed, got)
+	}
+}
+
+// On a host where cgroup programs send every connection and message elsewhere, each
+// leaves one event, with the address that the program asked for.
+func TestKernelConnectRewritten(t *testing.T) {
+	_, events := attachedTrace(t)
+	const root, asked, used = "/sys/fs/cgroup", 9, 10
+	group, err := os.MkdirTemp(root, "wafio-itest-")
+	if err != nil {
+		t.Skipf("no cgroup v2: %v", err)
+	}
+	enter := func(group string) error {
+		return os.WriteFile(filepath.Join(group, "cgroup.procs"), []byte("0"), 0)
+	}
+	if err := enter(group); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(enter(root), os.Remove(group)); err != nil {
+			t.Error(err)
+		}
+	})
+	const userPort = 24 // in struct bpf_sock_addr
+	for _, at := range []cebpf.AttachType{cebpf.AttachCGroupInet4Connect, cebpf.AttachCGroupInet6Connect, cebpf.AttachCGroupUDP4Sendmsg} {
+		prog, err := cebpf.NewProgram(&cebpf.ProgramSpec{Type: cebpf.CGroupSockAddr, AttachType: at, License: "GPL", Instructions: asm.Instructions{
+			asm.Mov.Imm(asm.R2, int32(bits.ReverseBytes16(used))),
+			asm.StoreMem(asm.R1, userPort, asm.R2, asm.Word),
+			asm.Mov.Imm(asm.R0, 1),
+			asm.Return(),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = prog.Close() })
+		l, err := link.AttachCgroup(link.CgroupOptions{Path: group, Attach: at, Program: prog})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+	}
+	v4, v6 := &unix.SockaddrInet4{Port: asked, Addr: [4]byte{127, 0, 0, 1}}, &unix.SockaddrInet6{Port: asked, Addr: [16]byte{15: 1}}
+	for _, tc := range []struct {
+		name         string
+		family, kind int
+		to           unix.Sockaddr
+		send         bool
+	}{
+		{"TCP", unix.AF_INET, unix.SOCK_STREAM, v4, false},
+		{"TCP over IPv6", unix.AF_INET6, unix.SOCK_STREAM, v6, false},
+		{"UDP", unix.AF_INET, unix.SOCK_DGRAM, v4, false},
+		{"UDP over IPv6", unix.AF_INET6, unix.SOCK_DGRAM, v6, false},
+		{"message", unix.AF_INET, unix.SOCK_DGRAM, v4, true},
+	} {
+		fd, err := unix.Socket(tc.family, tc.kind|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drainEvents(events)
+		if tc.send {
+			err = unix.Sendto(fd, []byte{1}, 0, tc.to)
+		} else if err = unix.Connect(fd, tc.to); tc.kind == unix.SOCK_DGRAM && err == nil {
+			// The program is at work: the kernel used the other port.
+			var peer unix.Sockaddr
+			if peer, err = unix.Getpeername(fd); err == nil && sockaddrPort(peer) != used {
+				t.Errorf("%s: connected to port %d", tc.name, sockaddrPort(peer))
+			}
+		}
+		if err != nil && err != unix.ECONNREFUSED {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		_ = unix.Close(fd)
+		var seen []string
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == TraceConnect || e.EventType == TraceSendto {
+				seen = append(seen, fmt.Sprintf("call %d port %d", e.call(), e.Port))
+			}
+		}
+		if want := []string{fmt.Sprintf("call 0 port %d", asked)}; !slices.Equal(seen, want) {
+			t.Errorf("%s: events %v, want %v", tc.name, seen, want)
+		}
+	}
+}
+
+func sockaddrPort(sa unix.Sockaddr) int {
+	if v4, ok := sa.(*unix.SockaddrInet4); ok {
+		return v4.Port
+	}
+	return sa.(*unix.SockaddrInet6).Port
 }
 
 // The functions are found by their names: the agent sees no address.
