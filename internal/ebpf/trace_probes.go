@@ -122,6 +122,13 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_opened_file", group: "kprobe", name: "security_file_open", kprobe: true, onDemand: true, optional: true},
 	{funcName: "trace_refused_create", group: "fexit", name: "security_path_mknod", optional: true},
 
+	// An unlink, a rename and a link through io_uring, which no system call asks for.
+	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_unlink", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_rmdir", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_rename", group: "kprobe", name: "security_path_rename", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_link", group: "kprobe", name: "security_path_link", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_symlink", group: "kprobe", name: "security_path_symlink", kprobe: true, optional: true, mayBeAbsent: true},
+
 	// The result of an open: the exit side of the four open syscalls. Each adds
 	// ret_val to the open event the entry probe recorded; the kernel holds the
 	// events for it only once all of them are attached (armOpenResult). All

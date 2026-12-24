@@ -239,7 +239,8 @@ name, so a file cannot be moved over a path it names, and `chmod` and `chown`
 policies also cover `fchmod()` and `fchown()`. With full coverage a `rename` policy
 also denies `link()`, by the name of the file and of the link, and `symlink()`, by the
 name of the link, and a path of more than 255 bytes is matched by its first 255 bytes.
-A refused call leaves its event like
+What io_uring or a 32-bit program does is denied for every policy, and killed for one
+with full coverage (see "Coverage of a policy"). A refused call leaves its event like
 one that succeeds, except those that the trace does not record at all (see "What the
 trace records"). A connection by a send with `MSG_FASTOPEN` is a send here: a `sendto`
 policy denies it, and a `connect` policy only kills for it.
@@ -667,7 +668,8 @@ for example `setuid(0) requested [setresuid]`:
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
 | `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
-| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
+| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
+| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]`, and its `link` and `symlink` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with
@@ -690,11 +692,10 @@ works on the operation itself, whichever call asks for it (see "Kill with BPF-LS
 
 The trace does not record:
 
-- the calls of a 32-bit program that the table does not name, `chmod`, `chown`, `setuid`
-  and `link` among them, and the file calls of an x32 program;
+- the calls of a 32-bit program that the table does not name, `chmod`, `chown` and
+  `setuid` among them, and the file calls of an x32 program;
 - the calls of 32-bit programs in the last two rows on a kernel that has no function for
   them to probe, such as Debian 11's 5.10;
-- an unlink, a rename or a link through io_uring;
 - a `socket`, `bind` or `listen` through io_uring (kernel 5.19 and later);
 - a message that a security module refuses while Kill blocking is off, except one of
   `sendto()`;

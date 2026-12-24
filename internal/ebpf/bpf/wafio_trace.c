@@ -2861,6 +2861,74 @@ int trace_ksys_symlinkat(struct pt_regs *ctx)
     TRACE_KSYSCALL_ARGS(a, ctx);
     return sys_enter_symlinkat_args(a);
 }
+
+/* ── Unlink, rename and link through io_uring ──────────────────────────────
+ * io_uring always leaves these to a worker, which no system call of the program runs.
+ * The security functions have the directory and the names there, before the security
+ * modules decide. */
+static __always_inline int
+trace_uring_path(__u32 type, __u32 call, const struct path *dir, __u64 name, __u64 to, const char *text)
+{
+    struct trace_running running;
+    __u32 zero = 0;
+    if (!trace_running_call(&running) || running.nr != TRACE_NO_CALL || !should_trace(type, SEV_LOW))
+        return 0;
+    struct trace_held *held = bpf_map_lookup_elem(&trace_scratch, &zero);
+    if (!held)
+        return 0;
+    struct wafio_event *evt = &held->evt;
+    __u64 mnt = (__u64)trace_mount(BPF_CORE_READ(dir, mnt)); /* both names are on it */
+    init_event(evt, type, SEV_LOW);
+    evt->detail = TRACE_AT_FDCWD;
+    evt->aux = TRACE_AT_FDCWD;
+    trace_mark_call(evt, call);
+    if (text)
+        bpf_probe_read_kernel_str(evt->filename, sizeof(evt->filename), text);
+    else
+        evt->proc_flags |= trace_name_file(evt, trace_file_path(name, mnt, zero));
+    if (to) {
+        int start = trace_file_path(to, mnt, zero);
+        __u32 size = start > 0 ? sizeof(evt->args) - start : 0;
+        evt->args[0] = 0;
+        if (size) /* towards the start, so the path may overlap itself */
+            bpf_probe_read_kernel(evt->args, size & (sizeof(evt->args) - 1), &evt->args[start & (sizeof(evt->args) - 1)]);
+        else
+            evt->proc_flags |= TRACE_EVT_ARGS_CUT;
+        evt->filename[sizeof(evt->filename) - 1] = 0; /* trace_file_path may write there */
+    }
+    bump_stat(type);
+    submit_event(evt);
+    return 0;
+}
+
+/* security_path_unlink and security_path_rmdir(directory, name) */
+SEC("kprobe/security_path_unlink")
+int trace_uring_unlink(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_UNLINK, TRACE_CALL_URING, (const struct path *)ctx->di, ctx->si, 0, 0);
+}
+
+/* security_path_rename(directory, name, new directory, new name, flags) */
+SEC("kprobe/security_path_rename")
+int trace_uring_rename(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_URING, (const struct path *)ctx->di, ctx->si, ctx->cx, 0);
+}
+
+/* security_path_link(file, directory of the link, its name) */
+SEC("kprobe/security_path_link")
+int trace_uring_link(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_LINK, (const struct path *)ctx->si, ctx->di, ctx->dx, 0);
+}
+
+/* security_path_symlink(directory, name, text) */
+SEC("kprobe/security_path_symlink")
+int trace_uring_symlink(struct pt_regs *ctx)
+{
+    return trace_uring_path(TRACE_EVENT_RENAME, TRACE_CALL_SYMLINK, (const struct path *)ctx->di, 0, ctx->si,
+                            (const char *)ctx->dx);
+}
 #endif
 
 /* Whether the caller is in the user namespace of the host. In any other one root is an
@@ -4314,7 +4382,7 @@ static __always_inline int trace_abi32(struct pt_regs *ctx)
     return 0;
 }
 
-/* The calls of a 32-bit program that run, delete or rename a file, by their i386 number.
+/* The calls of a 32-bit program that run, delete, rename or link a file, by their i386 number.
  * The kernel takes the lower half of each register. */
 static __always_inline int trace_ia32(struct pt_regs *ctx)
 {
@@ -4341,6 +4409,14 @@ static __always_inline int trace_ia32(struct pt_regs *ctx)
     case 353: /* renameat2 */
         return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], a[4],
                                   TRACE_CALL_IA32);
+    case 9: /* link */
+        return sys_enter_link_args(a);
+    case 303: /* linkat */
+        return sys_enter_linkat_args(a);
+    case 83: /* symlink */
+        return sys_enter_symlink_args(a);
+    case 304: /* symlinkat */
+        return sys_enter_symlinkat_args(a);
     }
     return 0;
 }

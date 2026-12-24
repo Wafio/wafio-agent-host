@@ -66,6 +66,7 @@ var traceCallNames = map[uint32]string{
 	17: "sendmsg", 18: "accept", traceCallLink: "link", traceCallSymlink: "symlink",
 	21: "send with MSG_FASTOPEN", traceCallABI32: "32-bit call", 23: "seen when the kernel opened the file",
 	24: "seen when the kernel connected", 25: "32-bit call", traceCallUnasked: "opened by the kernel, no call named the file",
+	27: "io_uring",
 }
 
 func (r *RawTraceEvent) call() uint32 { return r.ProcFlags >> traceEvtCallShift }

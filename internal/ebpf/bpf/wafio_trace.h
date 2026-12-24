@@ -371,6 +371,7 @@ struct wafio_event {
 #define TRACE_CALL_CONNECTED    24  /* connect event without connect(), or with an address changed during one */
 #define TRACE_CALL_IA32         25  /* exec, unlink or rename event of a 32-bit call */
 #define TRACE_CALL_UNASKED      26  /* as TRACE_CALL_OPENED, for a file no call named */
+#define TRACE_CALL_URING        27  /* unlink or rename event of io_uring, but TRACE_CALL_LINK or _SYMLINK of a link */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

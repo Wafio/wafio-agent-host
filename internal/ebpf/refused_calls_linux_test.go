@@ -80,10 +80,18 @@ var refusedCalls = []refusedCall{
 	{how: "32-bit create", typ: TraceOpen, call: 23},
 
 	{how: "unlink", typ: TraceUnlink},
+	{how: "unlink through io_uring", typ: TraceUnlink, call: 27},
+	{how: "removal of a directory through io_uring", typ: TraceUnlink, call: 27},
 	{how: "32-bit unlink", typ: TraceUnlink, call: 25},
 	{how: "rename", typ: TraceRename},
+	{how: "rename through io_uring", typ: TraceRename, call: 27},
+	{how: "rename into the directory through io_uring", typ: TraceRename, call: 27},
 	{how: "32-bit rename", typ: TraceRename, call: 25},
 	{how: "link", typ: TraceRename, call: traceCallLink},
+	{how: "link through io_uring", typ: TraceRename, call: traceCallLink},
+	{how: "32-bit link", typ: TraceRename, call: traceCallLink},
+	{how: "symlink through io_uring", typ: TraceRename, call: traceCallSymlink},
+	{how: "32-bit symlink", typ: TraceRename, call: traceCallSymlink},
 }
 
 // A call leaves one event, and one kill where a policy names it, whether the kernel lets it
