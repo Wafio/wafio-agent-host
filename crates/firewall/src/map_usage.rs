@@ -28,8 +28,9 @@ enum Signal {
 }
 
 /// The sized firewall maps.
-const MAPS: [(&str, Signal); 7] = [
+const MAPS: [(&str, Signal); 8] = [
     ("wafio_conntrack", Signal::FreshFlows),
+    ("wafio_conntrack_in", Signal::FreshFlows),
     ("wafio_syn_state", Signal::Refused(STATE_FULL_SYN)),
     ("wafio_rate_state", Signal::Refused(STATE_FULL_RATE)),
     ("wafio_portscan", Signal::Refused(STATE_FULL_PORT_SCAN)),
@@ -58,6 +59,9 @@ fn entries(maps: &FirewallMaps, name: &str, now: Now) -> Option<u64> {
         "wafio_conntrack" => count(maps.conntrack.as_ref(), |key, value| {
             is_fresh(key.proto, value.last_seen_ns, now.ktime)
         }),
+        "wafio_conntrack_in" => count(maps.conntrack_in.as_ref()?.as_ref(), |key, value| {
+            is_fresh(key.proto, value.last_seen_ns, now.ktime)
+        }),
         "wafio_syn_state" => count(maps.syn_state.as_ref(), |_, _| true),
         "wafio_rate_state" => count(maps.rate_state.as_ref(), |_, _| true),
         "wafio_portscan" => count(maps.port_scan.as_ref(), |_, _| true),
@@ -71,6 +75,7 @@ fn entries(maps: &FirewallMaps, name: &str, now: Now) -> Option<u64> {
 fn capacity(maps: &FirewallMaps, name: &str) -> u32 {
     match name {
         "wafio_conntrack" => maps.conntrack.capacity(),
+        "wafio_conntrack_in" => maps.conntrack_in.as_ref().map_or(0, |map| map.capacity()),
         "wafio_syn_state" => maps.syn_state.capacity(),
         "wafio_rate_state" => maps.rate_state.capacity(),
         "wafio_portscan" => maps.port_scan.capacity(),

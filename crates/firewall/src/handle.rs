@@ -107,7 +107,7 @@ impl Firewall {
         }
     }
 
-    fn with_up<T>(&self, work: impl FnOnce(&mut Up) -> T) -> Option<T> {
+    pub(crate) fn with_up<T>(&self, work: impl FnOnce(&mut Up) -> T) -> Option<T> {
         lock(&self.inner.up).as_mut().map(work)
     }
 
@@ -226,7 +226,7 @@ impl Firewall {
     }
 
     /// The TC hooks as the kernel has them now; a failed lookup counts as gone. It blocks on netlink.
-    fn read_hooks(&self) -> TcHooks {
+    pub(crate) fn read_hooks(&self) -> TcHooks {
         let read = lock(&self.inner.program)
             .as_ref()
             .map(FirewallProgram::tc_hooks);
@@ -241,7 +241,7 @@ impl Firewall {
     }
 
     /// `None` while the firewall is down.
-    fn host(&self) -> Option<Host<'_>> {
+    pub(crate) fn host(&self) -> Option<Host<'_>> {
         let (attached, mut features) = self.with_up(|up| (up.attached.is_some(), up.features))?;
         let egress_hook = attached && self.read_hooks().egress;
         // Both need the egress program on its hook.
@@ -280,8 +280,13 @@ impl Firewall {
         let down = || ApplyError::Invalid(NOT_RUNNING.to_owned());
         let host = self.host().ok_or_else(down)?;
         let countries = apply::countries(&host, state, self.inner.geo.as_ref());
-        self.with_up(|up| apply::apply(&mut up.dataplane, &host, state, countries))
-            .unwrap_or_else(|| Err(down()))
+        let applied = self
+            .with_up(|up| apply::apply(&mut up.dataplane, &host, state, countries))
+            .unwrap_or_else(|| Err(down()));
+        if applied.is_ok() {
+            self.rearm_xdp();
+        }
+        applied
     }
 
     /// A local change made between this and a [`Firewall::restore`] of it is undone by the restore.
@@ -315,10 +320,6 @@ impl Firewall {
         self.with_up(|up| local_change::push_jail(&mut up.dataplane, entries))
             .unwrap_or_else(|| Err(LocalError::Map(not_running())))
     }
-
-    /// Copies the connections the host forwards into the connection table, until `deadline`.
-    // shortcut: copies nothing yet, so a restart drops what the policy does not let open anew.
-    pub fn take_over_forwarded(&self, _deadline: Instant) {}
 
     pub fn config(&self) -> Result<FullConfig, MapError> {
         self.read(|dataplane| config::read(&dataplane.maps))

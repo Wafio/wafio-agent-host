@@ -165,6 +165,7 @@ fn resolve(
     }
     if let Some(policy) = &state.port_policy_config {
         port_rules::check_policy(policy, host.egress_hook).map_err(ApplyError::Invalid)?;
+        port_rules::warn_ignored(policy, host.features);
     }
     Ok(Writes { lists, ports })
 }

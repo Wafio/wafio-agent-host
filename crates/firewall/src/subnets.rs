@@ -1,10 +1,12 @@
-//! The subnets of one interface, over netlink.
+//! The subnets of one interface and of those above it, over netlink.
 
 use std::{io, net::IpAddr, pin::pin, time::Duration};
 
 use netlink_packet_route::address::{AddressAttribute, AddressMessage};
 use tokio_stream::StreamExt;
 use wafio_host_model::ip::IpPrefix;
+
+use crate::link_stack;
 
 #[cfg(test)]
 mod tests;
@@ -23,23 +25,23 @@ pub(crate) fn of_interface(name: &str) -> io::Result<Vec<IpPrefix>> {
     })
 }
 
+/// Of the interface and of the ones above it, which answer its packets.
 async fn addresses(name: &str) -> io::Result<Vec<IpPrefix>> {
     let (connection, handle, _) = rtnetlink::new_connection()?;
     tokio::spawn(connection);
-    let mut links = pin!(handle.link().get().match_name(name.to_owned()).execute());
-    let link = links
-        .next()
-        .await
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
-        .map_err(io::Error::other)?;
-    let request = handle
-        .address()
-        .get()
-        .set_link_index_filter(link.header.index);
-    let mut messages = pin!(request.execute());
+    let links = link_stack::links(&handle).await?;
+    let attached = links
+        .iter()
+        .find(|link| link.name == name)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let stack = link_stack::stack(attached.index, &links);
+    let mut messages = pin!(handle.address().get().execute());
     let mut subnets = Vec::new();
     while let Some(message) = messages.next().await {
-        subnets.extend(subnet_of(&message.map_err(io::Error::other)?));
+        let message = message.map_err(io::Error::other)?;
+        if stack.contains(&message.header.index) {
+            subnets.extend(subnet_of(&message));
+        }
     }
     Ok(subnets)
 }

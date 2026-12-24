@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use wafio_host_bpf::{MapSizes, TcHooks, UnfilteredFamily};
+use wafio_host_bpf::{MapSizes, TcHooks, UnfilteredFamily, XdpMode};
 use wafio_host_model::{
     Timestamp,
     firewall::{BASELINE_COVERAGE_NOTES, FeatureSet},
@@ -24,6 +24,10 @@ const JAIL_ROWS: usize = 100;
 pub(crate) struct Attached {
     pub interface_index: u32,
     pub started_at: Timestamp,
+    /// The mode XDP is in.
+    pub xdp_mode: XdpMode,
+    /// XDP was detached from the running firewall and is not back.
+    pub xdp_lost: bool,
     /// The address families XDP passes without a look.
     pub unfiltered: Vec<UnfilteredFamily>,
 }
@@ -104,17 +108,22 @@ fn without_maps(around: &Surroundings<'_>) -> FirewallStatus {
         ..
     } = *around;
     let egress = running && hooks.egress;
+    let xdp_lost = running && around.attached.is_some_and(|attached| attached.xdp_lost);
+    let mode = match around.attached {
+        Some(attached) if running => attached.xdp_mode,
+        _ => settings.xdp_mode,
+    };
     let mut status = FirewallStatus {
         perf_lost_samples: around.counters.lost,
         decode_failures: around.counters.decode_failures,
         queue_dropped: around.counters.dropped,
         queue_depth: around.queue_depth,
         egress_ipv6_supported: egress && features.egress_ipv6,
-        running,
-        xdp_attached: running,
+        running: running && !xdp_lost,
+        xdp_attached: running && !xdp_lost,
         tc_ingress_attached: running && hooks.ingress,
         tc_egress_attached: egress,
-        xdp_mode: xdp_mode_name(settings.xdp_mode),
+        xdp_mode: xdp_mode_name(mode),
         pin_path: settings.pin_dir.display().to_string(),
         kernel_version: kernel_version().unwrap_or_default(),
         lockout_exemptions: egress && features.lockout_exemptions,

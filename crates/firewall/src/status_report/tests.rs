@@ -121,6 +121,8 @@ fn a_running_firewall_reports_its_maps() {
     let attached = Attached {
         interface_index: 2,
         started_at: now().wall,
+        xdp_mode: XdpMode::Driver,
+        xdp_lost: false,
         unfiltered: Vec::new(),
     };
     let around = around(&settings, Some(&attached), every_feature());
@@ -150,6 +152,8 @@ fn a_family_that_xdp_passes_unfiltered_is_a_coverage_warning() {
     let attached = Attached {
         interface_index: 2,
         started_at: now().wall,
+        xdp_mode: XdpMode::Driver,
+        xdp_lost: false,
         unfiltered: vec![UnfilteredFamily {
             family: "IPv6",
             program: "wafio_xdp_ipv6",
@@ -172,6 +176,8 @@ fn an_egress_hook_that_is_gone_takes_with_it_what_needs_it() {
     let attached = Attached {
         interface_index: 2,
         started_at: Timestamp::ZERO,
+        xdp_mode: XdpMode::Driver,
+        xdp_lost: false,
         unfiltered: Vec::new(),
     };
     let mut around = around(&settings, Some(&attached), every_feature());
@@ -185,4 +191,21 @@ fn an_egress_hook_that_is_gone_takes_with_it_what_needs_it() {
             "{warning}"
         );
     }
+}
+
+/// XDP off its interface filters nothing, whatever TC still does.
+#[test]
+fn a_firewall_that_lost_xdp_is_not_running() {
+    let settings = settings();
+    let attached = Attached {
+        interface_index: 2,
+        started_at: now().wall,
+        xdp_mode: XdpMode::Driver,
+        xdp_lost: true,
+        unfiltered: Vec::new(),
+    };
+    let around = around(&settings, Some(&attached), every_feature());
+    let status = report(&mut dataplane(), &around, &Usage::default(), now());
+    assert!(!status.running && !status.xdp_attached && status.tc_egress_attached);
+    assert_eq!(status.xdp_mode, "driver");
 }

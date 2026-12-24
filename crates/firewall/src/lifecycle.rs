@@ -42,6 +42,8 @@ pub(crate) struct Up {
     pub attached: Option<Attached>,
     pub usage: Usage,
     pub looked: Looked,
+    /// The connection table holds what was there at a start, so geo allow mode may spare it.
+    pub taken_over: bool,
 }
 
 impl Up {
@@ -52,6 +54,7 @@ impl Up {
             attached,
             usage: Usage::default(),
             looked: Looked::default(),
+            taken_over: false,
         }
     }
 }
@@ -142,6 +145,8 @@ impl Firewall {
         let attached = Attached {
             interface_index: report.interface_index,
             started_at: Now::read().wall,
+            xdp_mode: report.xdp_mode,
+            xdp_lost: false,
             unfiltered: report.xdp_unfiltered,
         };
         *lock(&self.inner.program) = Some(program);
@@ -158,7 +163,7 @@ impl Firewall {
             "eBPF started: iface={} (idx {}) xdp={} pin={}",
             settings.interface,
             report.interface_index,
-            xdp_mode_name(settings.xdp_mode),
+            xdp_mode_name(report.xdp_mode),
             settings.pin_dir.display()
         );
         Ok(())

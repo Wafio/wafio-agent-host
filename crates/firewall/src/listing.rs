@@ -2,7 +2,10 @@
 
 use std::ops::ControlFlow;
 
-use wafio_host_bpf::{FirewallMaps, MapError, abi};
+use wafio_host_bpf::{
+    FirewallMaps, Map, MapError,
+    abi::{self, ConnKey, ConnVal},
+};
 use wafio_host_model::firewall::{AllowlistEntry, BlocklistEntry, PortPolicy, PortPolicySnapshot};
 
 use crate::{
@@ -161,14 +164,32 @@ pub(crate) fn is_fresh(proto: u8, last_seen_ns: u64, ktime: u64) -> bool {
     ktime >= last_seen_ns && ktime - last_seen_ns < ttl
 }
 
-/// At most `limit` open flows, in map order.
+/// At most `limit` open flows. Either table fills at most half of them while the other one has more.
 pub(crate) fn connections(
     maps: &FirewallMaps,
     now: Now,
     limit: usize,
 ) -> Result<Vec<Connection>, MapError> {
+    let mut rows = open_flows(maps.conntrack.as_ref(), now, limit)?;
+    if let Some(inbound) = &maps.conntrack_in {
+        let mut more = open_flows(inbound.as_ref(), now, limit)?;
+        if rows.len() + more.len() > limit {
+            rows.truncate((limit / 2).max(limit.saturating_sub(more.len())));
+            more.truncate(limit - rows.len());
+        }
+        rows.extend(more);
+    }
+    Ok(rows)
+}
+
+/// At most `limit` open flows of one table, in map order.
+fn open_flows(
+    table: &dyn Map<ConnKey, ConnVal>,
+    now: Now,
+    limit: usize,
+) -> Result<Vec<Connection>, MapError> {
     let mut rows = Vec::new();
-    maps.conntrack.walk_until(&mut |key, value| {
+    table.walk_until(&mut |key, value| {
         if rows.len() >= limit {
             return ControlFlow::Break(());
         }

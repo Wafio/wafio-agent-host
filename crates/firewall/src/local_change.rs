@@ -57,6 +57,7 @@ pub(crate) fn change(
         }
         ListChange::SetPortPolicyConfig(policy) => {
             port_rules::check_policy(policy, host.egress_hook).map_err(LocalError::Invalid)?;
+            port_rules::warn_ignored(policy, host.features);
             port_rules::write_policy(maps, policy).map_err(LocalError::Write)?;
             Ok(done(1))
         }
@@ -137,7 +138,7 @@ fn checks_lockout(change: &ListChange) -> bool {
 }
 
 /// The state the host runs now, as the lockout check reads it. Objects without the list tries have no lists.
-fn current(dataplane: &mut Dataplane, now: Now) -> Result<DesiredState, MapError> {
+pub(crate) fn current(dataplane: &mut Dataplane, now: Now) -> Result<DesiredState, MapError> {
     let maps = &mut dataplane.maps;
     let unless_missing = |result: Result<Vec<_>, ListError>| match result {
         Err(ListError::MapsMissing) => Ok(Vec::new()),
