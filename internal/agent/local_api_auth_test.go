@@ -638,3 +638,22 @@ func TestRunHostThatCannotListenWritesNoToken(t *testing.T) {
 		}
 	}
 }
+
+// The handlers can tell a push that the jail token let in.
+func TestJailTokenPushIsMarked(t *testing.T) {
+	const full, jail = "full-token", "jail-token"
+	var marked bool
+	h := withLocalAPIAuth(full, jail, "/run/x", func(ctx *fasthttp.RequestCtx) { marked = wafebpf.JailTokenPush(ctx) })
+	for token, want := range map[string]bool{jail: true, full: false} {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/api/ebpf/blocklist")
+		ctx.Request.Header.Set(fasthttp.HeaderAuthorization, "Bearer "+token)
+		ctx.Request.SetBodyString(testJailPush)
+		marked = !want
+		h(&ctx)
+		if marked != want {
+			t.Errorf("push with %s: marked %v, want %v", token, marked, want)
+		}
+	}
+}

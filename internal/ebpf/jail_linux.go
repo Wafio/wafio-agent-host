@@ -27,9 +27,25 @@ var ErrJailUnavailable = errors.New("the attached XDP object has no jail map; up
 // payload goes to the control plane every few seconds).
 const statusJailEntries = 100
 
+// The rule_type of a jail entry. XDP does not read it.
+const (
+	ruleBlocklist = 1 // RULE_BLOCKLIST
+	ruleJailPush  = 4 // RULE_JAIL_PUSH: added with the jail-push token
+)
+
 // AddToJail jails one address for ttl (> 0). Prefixes and ranges are
 // refused: the jail holds the sources the WAF agent saw, one by one.
 func (m *Manager) AddToJail(ipStr string, ttl time.Duration) error {
+	return m.addToJail(ipStr, ttl, ruleBlocklist)
+}
+
+// PushToJail is AddToJail for the jail-push token, which a service user holds:
+// it never ends a jail earlier than it would end without the push.
+func (m *Manager) PushToJail(ipStr string, ttl time.Duration) error {
+	return m.addToJail(ipStr, ttl, ruleJailPush)
+}
+
+func (m *Manager) addToJail(ipStr string, ttl time.Duration, rule uint32) error {
 	if ttl <= 0 {
 		return fmt.Errorf("a jail entry needs a TTL")
 	}
@@ -44,11 +60,17 @@ func (m *Manager) AddToJail(ipStr string, ttl time.Duration) error {
 		return ErrJailUnavailable
 	}
 	key := IPKeyFromIP(net.IP(a.AsSlice()))
+	m.jailMu.Lock() // what the lookup finds decides what is written
+	defer m.jailMu.Unlock()
 	now := m.ktimeNow()
-	val := IPListVal{AddedNs: now, ExpiresNs: now + durationNs(ttl), RuleType: 1}
+	val := IPListVal{AddedNs: now, ExpiresNs: now + durationNs(ttl), RuleType: rule}
 	var old IPListVal
 	if err := m.jailMap.Lookup(key, &old); err == nil {
 		val.HitCount = old.HitCount
+		if rule == ruleJailPush && old.ExpiresNs > now { // a live entry keeps its end and its kind
+			val.ExpiresNs = max(val.ExpiresNs, old.ExpiresNs)
+			val.RuleType = old.RuleType
+		}
 	}
 	err = m.jailMap.Update(key, &val, ebpf.UpdateAny)
 	if errors.Is(err, unix.E2BIG) && m.claimJailSweep(time.Now()) {

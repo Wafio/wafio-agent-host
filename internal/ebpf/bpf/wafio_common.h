@@ -27,6 +27,7 @@
 #define RULE_BLOCKLIST  1  /* IP is in block list → drop */
 #define RULE_ALLOWLIST  2  /* IP is in allow list → always pass */
 #define RULE_RATELIMIT  3  /* IP is being rate-limited */
+#define RULE_JAIL_PUSH  4  /* wafio_jail: added with the jail-push token */
 
 /* ── Maximum sizes ───────────────────────────────────────────────────────── */
 

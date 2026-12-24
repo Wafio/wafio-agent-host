@@ -174,6 +174,7 @@ func withLocalAPIAuth(token, jailToken, fullPath string, next fasthttp.RequestHa
 		case token != "" && wafebpf.LocalAuthorized(ctx, jailToken) && jailPush(ctx):
 			// The handlers check the full token; only the jail push gets here.
 			ctx.Request.Header.Set(fasthttp.HeaderAuthorization, "Bearer "+token)
+			wafebpf.MarkJailTokenPush(ctx)
 		case token != "" && wafebpf.LocalAuthorized(ctx, jailToken):
 			wafebpf.WriteLocalUnauthorized(ctx)
 			body, _ := json.Marshal(map[string]string{"error": "this token only adds jail entries; the full token is in " + fullPath})

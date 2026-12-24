@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/valyala/fasthttp"
 	"golang.org/x/sys/unix"
 )
 
@@ -446,6 +447,64 @@ func TestKernelTruncatedL4MeetsIPLists(t *testing.T) {
 			t.Fatalf("verdict %d want 1", got)
 		}
 	})
+}
+
+// A push with the jail token never ends a jail earlier; the full token sets
+// whatever time it says.
+func TestKernelJailPushNeverShortens(t *testing.T) {
+	c := packetTestCollection(t)
+	m := &Manager{jailMap: c.Maps[mapJail]}
+	h := &FastHTTPHandler{Manager: m}
+	push := func(ip string, ttl time.Duration) { // as the local API runs a jail-token request
+		t.Helper()
+		var ctx fasthttp.RequestCtx
+		MarkJailTokenPush(&ctx)
+		h.addJail(&ctx, []IPEntry{{IP: ip, TTLMs: ttl.Milliseconds()}})
+		if code := ctx.Response.StatusCode(); code != fasthttp.StatusOK {
+			t.Fatalf("push %s: %d %s", ip, code, ctx.Response.Body())
+		}
+	}
+	entry := func(ip string) (v IPListVal) {
+		t.Helper()
+		if err := c.Maps[mapJail].Lookup(IPKeyFromIP(net.ParseIP(ip)), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	full := func(ip string, ttl time.Duration) {
+		t.Helper()
+		if err := m.AddToJail(ip, ttl); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	push("192.0.2.1", time.Hour)
+	long := entry("192.0.2.1")
+	push("192.0.2.1", time.Millisecond)
+	if got := entry("192.0.2.1"); got.ExpiresNs != long.ExpiresNs || got.RuleType != ruleJailPush {
+		t.Errorf("after a shorter push: %+v, was %+v", got, long)
+	}
+	push("192.0.2.1", 2*time.Hour)
+	if got := entry("192.0.2.1"); got.ExpiresNs <= long.ExpiresNs {
+		t.Errorf("a longer push did not lengthen: %+v, was %+v", got, long)
+	}
+	full("192.0.2.1", time.Minute)
+	if got := entry("192.0.2.1"); got.ExpiresNs >= long.ExpiresNs || got.RuleType != ruleBlocklist {
+		t.Errorf("after the full token: %+v", got)
+	}
+
+	full("192.0.2.2", time.Hour)
+	push("192.0.2.2", 2*time.Hour)
+	if got := entry("192.0.2.2"); got.RuleType != ruleBlocklist {
+		t.Errorf("an entry of the full token became one of the jail token: %+v", got)
+	}
+
+	full("192.0.2.3", time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	push("192.0.2.3", time.Minute)
+	if got := entry("192.0.2.3"); got.RuleType != ruleJailPush {
+		t.Errorf("an entry past its time kept its kind: %+v", got)
+	}
 }
 
 // Jail entries live in wafio_jail. They drop like a specific block, the

@@ -170,6 +170,7 @@ type Manager struct {
 	// jailSweptAt is when a full jail was last swept (Unix ns, claimJailSweep).
 	jailFull    atomic.Uint64
 	jailSweptAt atomic.Int64
+	jailMu      sync.Mutex // one jail write at a time
 
 	// background goroutines
 	cancel context.CancelFunc

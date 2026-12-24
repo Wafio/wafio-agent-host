@@ -43,3 +43,11 @@ func requireLocalToken(ctx *fasthttp.RequestCtx, token string) bool {
 	WriteLocalUnauthorized(ctx)
 	return false
 }
+
+type jailTokenPush struct{}
+
+// MarkJailTokenPush marks a request that the jail-push token let in.
+func MarkJailTokenPush(ctx *fasthttp.RequestCtx) { ctx.SetUserValue(jailTokenPush{}, true) }
+
+// JailTokenPush reports that mark.
+func JailTokenPush(ctx *fasthttp.RequestCtx) bool { return ctx.UserValue(jailTokenPush{}) != nil }
