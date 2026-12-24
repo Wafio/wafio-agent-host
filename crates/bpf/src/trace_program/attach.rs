@@ -8,19 +8,48 @@ use std::{collections::BTreeMap, io};
 use aya::{
     Ebpf,
     programs::{
-        KProbe, Lsm, Program, ProgramError, RawTracePoint, TracePoint, trace_point::TracePointError,
+        FEntry, FExit, KProbe, Lsm, Program, ProgramError, RawTracePoint, TracePoint,
+        trace_point::TracePointError,
     },
 };
 
 use super::{DroppedProgram, TraceAttachReport, TraceLinks};
 use crate::{
     loader::chain,
-    probes::{self, Hook, KprobeSymbols, LSM_PROGRAMS, TRACE_PROBES, TraceProbe},
+    probes::{
+        self, Hook, IA32_PROGRAM, KprobeSymbols, LSM_PROGRAMS, TRACE_PROBES, TraceProbe,
+        ia32_functions, kernel_functions,
+    },
 };
 
 const NOT_IN_OBJECT: &str = "program missing from BPF object";
 
-/// Attaches every probe that the kernel and the object allow: a chosen kprobe twin, or else the tracepoint.
+/// Why a probe is not attached, and whether that is because the kernel has no such tracepoint or function.
+pub(super) struct Failure {
+    pub(super) reason: String,
+    pub(super) absent: bool,
+}
+
+impl Failure {
+    fn of(error: &ProgramError) -> Self {
+        Self {
+            reason: chain(error),
+            absent: is_not_found(error),
+        }
+    }
+
+    fn present(reason: String) -> Self {
+        Self {
+            reason,
+            absent: false,
+        }
+    }
+}
+
+pub(super) type Link = Box<dyn Send>;
+
+/// Attaches every probe that the kernel and the object allow: a chosen kprobe twin, or else the tracepoint. Probes on
+/// demand wait for a policy and are not expected.
 pub(super) fn probes(
     object: &mut Ebpf,
     twins: &KprobeSymbols,
@@ -35,14 +64,19 @@ pub(super) fn probes(
             run.attached(probe, link);
             continue;
         }
+        if probe.on_demand.is_some() {
+            run.absent += 1;
+            continue;
+        }
         let name = probe.program();
         let refused = why_dropped(dropped, &name);
-        match object.program_mut(&name).filter(|_| refused.is_none()) {
-            Some(program) => match attach_tracepoint(program, probe) {
-                Ok(link) => run.attached(probe, link),
-                Err(error) => run.failed(probe, &error),
-            },
-            None => run.missing_program(probe, refused),
+        if refused.is_some() || object.program(&name).is_none() {
+            run.missing_program(probe, refused);
+            continue;
+        }
+        match attach_probe(object, probe) {
+            Ok(link) => run.attached(probe, link),
+            Err(failure) => run.failed(probe, &failure),
         }
     }
     run.finish()
@@ -86,7 +120,7 @@ fn rejected(why: &str) -> String {
 /// What became of the probes.
 #[derive(Default)]
 struct Run {
-    links: Vec<Box<dyn Send>>,
+    links: Vec<Link>,
     attached: Vec<String>,
     kprobes: Vec<String>,
     missing: BTreeMap<String, String>,
@@ -95,9 +129,9 @@ struct Run {
 }
 
 impl Run {
-    fn attached(&mut self, probe: &TraceProbe, link: Box<dyn Send>) {
+    fn attached(&mut self, probe: &TraceProbe, link: Link) {
         self.links.push(link);
-        self.attached.push(probe.name.to_owned());
+        self.attached.push(probe.label().to_owned());
     }
 
     /// An object of an older release lacks the maintenance programs, which emit no event: that is no gap.
@@ -110,20 +144,21 @@ impl Run {
         }
         let reason = refused.map_or_else(|| NOT_IN_OBJECT.to_owned(), rejected);
         tracing::warn!("trace program {program:?} not available ({reason}), skipping");
-        self.missing.insert(probe.name.to_owned(), reason);
+        self.missing.insert(probe.label().to_owned(), reason);
     }
 
-    /// Some syscalls do not exist on every architecture and kernel, so neither do their tracepoints.
-    fn failed(&mut self, probe: &TraceProbe, error: &ProgramError) {
+    /// Some syscalls and functions do not exist on every architecture and kernel.
+    fn failed(&mut self, probe: &TraceProbe, failure: &Failure) {
         let (group, name) = (probe.hook.group(), probe.name);
-        if probe.may_be_absent && is_not_found(error) {
+        if probe.may_be_absent && failure.absent {
             self.absent += 1;
-            tracing::info!("tracepoint {group}/{name} absent on this kernel, skipping");
+            tracing::info!("{group}/{name} absent on this kernel, skipping");
             return;
         }
-        let reason = chain(error);
+        let reason = &failure.reason;
         tracing::warn!("attach {group}/{name} failed: {reason}, skipping");
-        self.missing.insert(name.to_owned(), reason);
+        self.missing
+            .insert(probe.label().to_owned(), reason.clone());
     }
 
     fn finish(self) -> (TraceLinks, TraceAttachReport) {
@@ -163,7 +198,7 @@ fn attach_twin(
     probe: &TraceProbe,
     symbol: &str,
     dropped: &[DroppedProgram],
-) -> Option<Box<dyn Send>> {
+) -> Option<Link> {
     let (twin, name) = (probe.twin_program(), probe.name);
     let refused = why_dropped(dropped, &twin);
     let Some(program) = object.program_mut(&twin).filter(|_| refused.is_none()) else {
@@ -181,16 +216,27 @@ fn attach_twin(
         .ok()
 }
 
-fn attach_kprobe(program: &mut Program, symbol: &str) -> Result<Box<dyn Send>, ProgramError> {
+fn attach_kprobe(program: &mut Program, symbol: &str) -> Result<Link, ProgramError> {
     let program: &mut KProbe = program.try_into()?;
     let id = program.attach(symbol, 0)?;
     Ok(Box::new(program.take_link(id)?))
 }
 
-fn attach_tracepoint(
-    program: &mut Program,
-    probe: &TraceProbe,
-) -> Result<Box<dyn Send>, ProgramError> {
+/// Attaches one probe of the table with its program, which the object has.
+pub(super) fn attach_probe(object: &mut Ebpf, probe: &TraceProbe) -> Result<Link, Failure> {
+    if probe.hook == Hook::Kprobe {
+        return attach_function(object, probe);
+    }
+    let program = program_of(object, &probe.program())?;
+    attach_to(program, probe).map_err(|error| Failure::of(&error))
+}
+
+fn program_of<'a>(object: &'a mut Ebpf, name: &str) -> Result<&'a mut Program, Failure> {
+    let missing = || Failure::present(NOT_IN_OBJECT.to_owned());
+    object.program_mut(name).ok_or_else(missing)
+}
+
+fn attach_to(program: &mut Program, probe: &TraceProbe) -> Result<Link, ProgramError> {
     match probe.hook {
         Hook::RawSched => {
             let program: &mut RawTracePoint = program.try_into()?;
@@ -202,7 +248,79 @@ fn attach_tracepoint(
             let id = program.attach(probe.hook.group(), probe.name)?;
             Ok(Box::new(program.take_link(id)?))
         }
+        Hook::Kprobe => attach_kprobe(program, probe.name),
+        Hook::Fexit => {
+            let program: &mut FExit = program.try_into()?;
+            let id = program.attach()?;
+            Ok(Box::new(program.take_link(id)?))
+        }
     }
+}
+
+/// A kprobe on the function of the probe or, where the kernel has that function and refuses the probe, the first
+/// program of `instead` that attaches: it allows none there, or a module has a function of the same name.
+fn attach_function(object: &mut Ebpf, probe: &TraceProbe) -> Result<Link, Failure> {
+    let program = program_of(object, &probe.program())?;
+    let refused = match attach_kprobe(program, probe.name) {
+        Ok(link) => return Ok(link),
+        Err(error) => chain(&error),
+    };
+    // The kernel answers a refused probe as it answers a missing function, so the symbol table decides.
+    let mut names = ia32_functions();
+    names.push(probe.name.to_owned());
+    let found = kernel_functions(&names)
+        .map_err(|error| Failure::present(format!("probe {}: {refused} ({error})", probe.name)))?;
+    if !found.contains(probe.name) {
+        return Err(Failure {
+            reason: refused,
+            absent: true,
+        });
+    }
+    let mut reason = refused;
+    for &instead in probe.instead {
+        let attached = match object.program_mut(instead) {
+            Some(program) if instead == IA32_PROGRAM => {
+                let ia32 = names.iter().filter(|name| found.contains(*name));
+                attach_each(program, ia32.filter(|name| *name != probe.name))
+            }
+            Some(program) => attach_fentry(program),
+            None => continue,
+        };
+        match attached {
+            Ok(link) => return Ok(link),
+            Err(error) => reason = format!("{reason}; {instead}: {error}"),
+        }
+    }
+    let name = probe.name;
+    Err(Failure::present(format!(
+        "the kernel has {name} and refuses a probe on it: {reason}"
+    )))
+}
+
+/// One kprobe on each function, or none of them.
+fn attach_each<'a>(
+    program: &mut Program,
+    functions: impl Iterator<Item = &'a String>,
+) -> Result<Link, String> {
+    let links: Vec<Link> = functions
+        .map(|function| {
+            attach_kprobe(program, function)
+                .map_err(|error| format!("{function}: {}", chain(&error)))
+        })
+        .collect::<Result<_, _>>()?;
+    if links.is_empty() {
+        return Err("the kernel has none of the 32-bit call functions".to_owned());
+    }
+    Ok(Box::new(links))
+}
+
+fn attach_fentry(program: &mut Program) -> Result<Link, String> {
+    let attach = |program: &mut Program| -> Result<Link, ProgramError> {
+        let program: &mut FEntry = program.try_into()?;
+        let id = program.attach()?;
+        Ok(Box::new(program.take_link(id)?))
+    };
+    attach(program).map_err(|error| chain(&error))
 }
 
 fn attach_lsm(program: &mut Program) -> Result<(), ProgramError> {

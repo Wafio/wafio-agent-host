@@ -19,6 +19,7 @@ use std::{
 use futures_core::Stream;
 use netlink_packet_route::{
     RouteNetlinkMessage,
+    link::{LinkAttribute, LinkMessage, LinkXdp},
     tc::{TcAttribute, TcBpfFlags, TcFilterBpfOption, TcHandle, TcHeader, TcMessage, TcOption},
 };
 use rtnetlink::packet_core::{
@@ -147,6 +148,35 @@ impl Netlink {
     fn change(&mut self, message: RouteNetlinkMessage, flags: u16) -> io::Result<()> {
         self.request(message, NLM_F_ACK | flags).map(drop)
     }
+
+    /// The id of the XDP program on the interface, whoever put it there.
+    pub(crate) fn xdp_program(&mut self) -> io::Result<Option<u32>> {
+        let mut message = LinkMessage::default();
+        message.header.index = u32::try_from(self.interface).map_err(io::Error::other)?;
+        let replies = self.request(RouteNetlinkMessage::GetLink(message), 0)?;
+        Ok(replies.into_iter().find_map(|reply| match reply {
+            RouteNetlinkMessage::NewLink(link) => xdp_program_of(&link),
+            _ => None,
+        }))
+    }
+}
+
+/// With programs in two modes at once the kernel names each mode and no single program.
+fn xdp_program_of(link: &LinkMessage) -> Option<u32> {
+    let attributes = link
+        .attributes
+        .iter()
+        .filter_map(|attribute| match attribute {
+            LinkAttribute::Xdp(xdp) => Some(xdp),
+            _ => None,
+        });
+    attributes.flatten().find_map(|xdp| match xdp {
+        LinkXdp::ProgId(id)
+        | LinkXdp::DrvProgId(id)
+        | LinkXdp::SkbProgId(id)
+        | LinkXdp::HwProgId(id) => Some(*id),
+        _ => None,
+    })
 }
 
 impl Clsact for Netlink {

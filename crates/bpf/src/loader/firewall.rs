@@ -1,6 +1,6 @@
 //! The XDP and TC objects: TC gets the maps both use from XDP, and the XDP entry program its tail calls.
 
-use std::path::Path;
+use std::{fs, io, os::fd::AsFd, path::Path};
 
 use aya::{
     Ebpf,
@@ -8,13 +8,16 @@ use aya::{
 };
 
 use super::{Need, Shared, chain, declares, load_programs, open};
-use crate::{DroppedProgram, LoadError, MapSizes, ObjectFeatures, UnfilteredFamily, map::map_data};
+use crate::{
+    DroppedProgram, LoadError, MapSizes, ObjectFeatures, UnfilteredFamily, errno_of,
+    firewall_program::CONNECTIONS, map::map_data,
+};
 
 /// Declared by both objects. A replacement the TC object does not declare is left out. Both objects must come from
 /// releases with the same map flags: a pinned map that differs in them is refused.
 pub(super) const SHARED: [&str; 11] = [
     "wafio_config",
-    "wafio_conntrack",
+    CONNECTIONS,
     INBOUND_FLOWS,
     "wafio_events",
     "wafio_metrics",
@@ -30,6 +33,7 @@ pub(super) const SHARED: [&str; 11] = [
 const INBOUND_FLOWS: &str = "wafio_conntrack_in";
 const INBOUND_FLOWS_SHARED: &str = "conntrack_in_shared";
 
+const SHARE_DIR: &str = "load";
 const TAIL_CALLS: &str = "wafio_xdp_progs";
 /// Each address family and its program, by slot of the tail-call array.
 const FAMILIES: [(&str, &str); 2] = [("IPv4", "wafio_xdp_v4"), ("IPv6", "wafio_xdp_v6")];
@@ -39,7 +43,11 @@ pub(crate) struct FirewallObjects {
     pub(crate) tc: Ebpf,
     /// The kernel empties the array when its last handle closes: keep it as long as the programs.
     pub(crate) tail_calls: ProgramArray<MapData>,
+    /// A handle of its own on the connection table, to pin it when the objects have given their maps away.
+    pub(crate) connections: MapData,
     pub(crate) features: ObjectFeatures,
+    /// The family programs the kernel refused.
+    pub(crate) dropped: Vec<DroppedProgram>,
     pub(crate) unfiltered: Vec<UnfilteredFamily>,
 }
 
@@ -69,22 +77,51 @@ pub(crate) fn load_firewall(
         .iter()
         .filter_map(|&name| Some((name, map_data(xdp.map(name)?)?)))
         .collect();
-    let mut tc = open(
-        tc_path,
-        &sizes.maps,
-        globals,
-        Some(Shared { maps, pin_dir }),
-    )?;
+    // A directory of their own: the pins of a load leave what a run keeps pinned in `pin_dir` alone.
+    let share = pin_dir.join(SHARE_DIR);
+    let shared = Shared {
+        maps,
+        pin_dir: &share,
+    };
+    let tc = open(tc_path, &sizes.maps, globals, Some(shared));
+    match fs::remove_dir(&share) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!("remove {}: {error}", share.display());
+        }
+        _ => {}
+    }
+    let mut tc = tc?;
     load_programs(&mut tc, None, |_| Need::Required)?;
+    let connections = handle(&xdp, xdp_path, CONNECTIONS)?;
     let (tail_calls, unfiltered) = dispatch(&mut xdp, xdp_path, &dropped)?;
     let features = features(&xdp, &tc);
     Ok(FirewallObjects {
         xdp,
         tc,
         tail_calls,
+        connections,
         features,
+        dropped,
         unfiltered,
     })
+}
+
+fn handle(object: &Ebpf, path: &Path, name: &str) -> Result<MapData, LoadError> {
+    let failed = |reason, errno| LoadError::Maps {
+        path: path.to_owned(),
+        reason,
+        errno,
+    };
+    let data = object
+        .map(name)
+        .and_then(map_data)
+        .ok_or_else(|| failed(format!("the object has no map {name}"), None))?;
+    let fd = data
+        .fd()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|error| failed(error.to_string(), error.raw_os_error()))?;
+    MapData::from_fd(fd).map_err(|error| failed(chain(&error), errno_of(&error)))
 }
 
 /// Fills the array the entry program jumps through.
@@ -93,22 +130,33 @@ fn dispatch(
     path: &Path,
     dropped: &[DroppedProgram],
 ) -> Result<(ProgramArray<MapData>, Vec<UnfilteredFamily>), LoadError> {
-    let failed = |reason| LoadError::Maps {
+    let failed = |reason, errno| LoadError::Maps {
         path: path.to_owned(),
         reason,
+        errno,
     };
     let map = xdp
         .take_map(TAIL_CALLS)
-        .ok_or_else(|| failed(format!("the object has no map {TAIL_CALLS}")))?;
-    let mut tail_calls = ProgramArray::try_from(map).map_err(|error| failed(chain(&error)))?;
-    let unfiltered = arm(dropped, |slot, name| {
+        .ok_or_else(|| failed(format!("the object has no map {TAIL_CALLS}"), None))?;
+    let mut tail_calls =
+        ProgramArray::try_from(map).map_err(|error| failed(chain(&error), errno_of(&error)))?;
+    let unfiltered = rearm(xdp, &mut tail_calls, dropped);
+    Ok((tail_calls, unfiltered))
+}
+
+/// Fills the slot of each family again, but for the refused programs, and returns those left empty.
+pub(crate) fn rearm(
+    xdp: &Ebpf,
+    tail_calls: &mut ProgramArray<MapData>,
+    dropped: &[DroppedProgram],
+) -> Vec<UnfilteredFamily> {
+    arm(dropped, |slot, name| {
         let program = xdp
             .program(name)
             .ok_or_else(|| "the object has no such program".to_owned())?;
         let fd = program.fd().map_err(|error| chain(&error))?;
         tail_calls.set(slot, fd, 0).map_err(|error| chain(&error))
-    });
-    Ok((tail_calls, unfiltered))
+    })
 }
 
 /// Fills the slot of each family with `set`. An empty slot passes every packet of its family, so each one left empty

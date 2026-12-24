@@ -7,7 +7,10 @@ mod tests;
 use std::{io, os::fd::BorrowedFd};
 
 use super::TcHooks;
-use crate::netlink::{Clsact, Filter, Hook, NewFilter, Qdisc};
+use crate::{
+    errno_of,
+    netlink::{Clsact, Filter, Hook, NewFilter, Qdisc},
+};
 
 const PRIORITY: u16 = 1;
 /// Every filter name of the agent, of any release, starts with it.
@@ -58,6 +61,19 @@ impl Side {
             .find(|filter| self.is_ours(filter, program_id)))
     }
 
+    /// What sits on our handle, which makes the kernel refuse our filter.
+    fn holder(self, netlink: &mut impl Clsact) -> Option<String> {
+        let filters = netlink.filters(self.hook).ok()?;
+        let holder = filters
+            .into_iter()
+            .find(|filter| filter.handle == self.handle)?;
+        let name = holder.name.unwrap_or_default();
+        Some(format!(
+            "filter {name:?} (program id {})",
+            holder.program_id.unwrap_or_default()
+        ))
+    }
+
     /// A failed listing or removal is left for the add to report.
     fn remove_stale(self, netlink: &mut impl Clsact) {
         let Ok(filters) = netlink.filters(self.hook) else {
@@ -71,6 +87,29 @@ impl Side {
                 ),
                 Err(error) => tracing::warn!("remove stale TC filter {name}: {error}"),
             }
+        }
+    }
+}
+
+/// Why a filter could not be added, with the errno the kernel refused it with.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Refused {
+    pub(super) reason: String,
+    pub(super) errno: Option<i32>,
+}
+
+impl Refused {
+    fn new(reason: String) -> Self {
+        Self {
+            reason,
+            errno: None,
+        }
+    }
+
+    fn of(what: &str, error: &io::Error) -> Self {
+        Self {
+            reason: format!("{what}: {error}"),
+            errno: errno_of(error),
         }
     }
 }
@@ -94,7 +133,7 @@ impl Legacy {
         side: Side,
         program: BorrowedFd<'_>,
         program_id: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), Refused> {
         self.ensure_qdisc(netlink)?;
         side.remove_stale(netlink);
         let filter = NewFilter {
@@ -103,15 +142,37 @@ impl Legacy {
             priority: PRIORITY,
             program,
         };
-        netlink
-            .add_filter(side.hook, &filter)
-            .map_err(|error| format!("add {} filter: {error}", side.name))?;
+        if let Err(error) = netlink.add_filter(side.hook, &filter) {
+            let holder = side.holder(netlink);
+            let held = holder.map_or_else(String::new, |holder| format!("held by {holder}: "));
+            return Err(Refused {
+                reason: format!("add {} filter: {held}{error}", side.name),
+                errno: errno_of(&error),
+            });
+        }
         self.added.push((side, program_id));
         match side.find(netlink, program_id) {
             Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(format!("{} filter not visible after attach", side.name)),
-            Err(error) => Err(format!("list {} filters after attach: {error}", side.name)),
+            Ok(None) => Err(Refused::new(format!(
+                "{} filter not visible after attach",
+                side.name
+            ))),
+            Err(error) => Err(Refused::of(
+                &format!("list {} filters after attach", side.name),
+                &error,
+            )),
         }
+    }
+
+    /// Whether this run added a filter to the hook and has not found it gone.
+    pub(super) fn has(&self, side: Side) -> bool {
+        self.added.iter().any(|(added, _)| *added == side)
+    }
+
+    /// Forgets the filters that are gone from the interface. A listing that fails says nothing.
+    pub(super) fn forget_gone(&mut self, netlink: &mut impl Clsact) {
+        self.added
+            .retain(|&(side, program_id)| !matches!(side.find(netlink, program_id), Ok(None)));
     }
 
     /// Whether each hook still has the filter of this run. A hook this run added no filter to has a TCX link.
@@ -129,17 +190,19 @@ impl Legacy {
         }
     }
 
-    fn ensure_qdisc(&mut self, netlink: &mut impl Clsact) -> Result<(), String> {
+    fn ensure_qdisc(&mut self, netlink: &mut impl Clsact) -> Result<(), Refused> {
         match netlink
             .qdisc()
-            .map_err(|error| format!("list qdiscs: {error}"))?
+            .map_err(|error| Refused::of("list qdiscs", &error))?
         {
             Qdisc::Clsact => Ok(()),
-            Qdisc::Other(kind) => Err(format!("existing ingress qdisc {kind:?} prevents clsact")),
+            Qdisc::Other(kind) => Err(Refused::new(format!(
+                "existing ingress qdisc {kind:?} prevents clsact"
+            ))),
             Qdisc::Absent => {
                 netlink
                     .add_qdisc()
-                    .map_err(|error| format!("add clsact: {error}"))?;
+                    .map_err(|error| Refused::of("add clsact", &error))?;
                 self.owns_qdisc = true;
                 Ok(())
             }

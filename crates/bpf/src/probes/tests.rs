@@ -51,28 +51,68 @@ fn probe_of(name: &str) -> &'static TraceProbe {
         .unwrap()
 }
 
+/// The section of the program a probe names.
+fn section_of(probe: &TraceProbe) -> String {
+    match probe.hook {
+        Hook::Syscall | Hook::Sched => format!("tracepoint/{}/{}", probe.hook.group(), probe.name),
+        Hook::RawSched => format!("raw_tracepoint/{}", probe.name),
+        Hook::Kprobe => format!("kprobe/{}", probe.name),
+        Hook::Fexit => format!("fexit/{}", probe.name),
+    }
+}
+
 #[test]
 fn every_tracepoint_program_of_the_object_has_its_probe() {
-    let in_source = programs(TRACE_C, &["tracepoint/", "raw_tracepoint/"]);
-    let in_table: BTreeMap<String, String> = TRACE_PROBES
-        .iter()
-        .map(|probe| {
-            let section = match probe.hook {
-                Hook::RawSched => format!("raw_tracepoint/{}", probe.name),
-                hook => format!("tracepoint/{}/{}", hook.group(), probe.name),
-            };
-            (probe.program(), section)
-        })
-        .collect();
-    assert_eq!(in_table.len(), TRACE_PROBES.len(), "a probe twice");
-    let in_source: BTreeMap<String, String> = in_source
-        .iter()
-        .map(|(name, section)| ((*name).to_owned(), (*section).to_owned()))
-        .collect();
-    assert_eq!(in_source, in_table);
+    let kinds = [
+        "tracepoint/",
+        "raw_tracepoint/",
+        "kprobe/",
+        "kprobe.multi",
+        "fentry/",
+        "fexit/",
+    ];
+    let mut unattached = programs(TRACE_C, &kinds);
+    // The twins have their own test.
+    unattached.retain(|name, _| !name.starts_with("trace_ksys_"));
+    let in_source = unattached.clone();
+    assert!(in_source.len() > 90, "{}", in_source.len());
+    let mut labels = BTreeSet::new();
+
     for probe in &TRACE_PROBES {
+        assert!(
+            labels.insert(probe.label()),
+            "two probes are {}",
+            probe.label()
+        );
         assert!(!probe.may_be_absent || probe.optional, "{}", probe.name);
+        assert!(
+            probe.on_demand.is_none() || probe.optional,
+            "{}",
+            probe.name
+        );
+        let program = probe.program();
+        let section = in_source
+            .get(program.as_str())
+            .unwrap_or_else(|| panic!("no program {program}"));
+        // One kprobe program may serve several functions.
+        let shared = probe.hook == Hook::Kprobe && !unattached.contains_key(program.as_str());
+        assert!(
+            shared || *section == section_of(probe),
+            "{program}: {section}"
+        );
+        unattached.remove(program.as_str());
+        for instead in probe.instead {
+            let section = in_source[instead];
+            assert!(
+                section == "kprobe.multi" || section == format!("fentry/{}", probe.name),
+                "{instead}: {section}"
+            );
+            unattached.remove(instead);
+        }
     }
+    unattached.remove(MULTI_ONLY);
+
+    assert_eq!(unattached, BTreeMap::new(), "programs never attached");
 }
 
 #[test]
@@ -152,6 +192,13 @@ fn the_twins_are_the_syscalls_with_user_strings() {
         "mount",
         "umount",
         "memfd_create",
+        "link",
+        "linkat",
+        "symlink",
+        "symlinkat",
+        "chown",
+        "lchown",
+        "move_mount",
     ];
     for probe in &TRACE_PROBES {
         let wanted = probe.name.starts_with("sys_enter_") && copies.contains(&probe.syscall_name());
@@ -161,7 +208,8 @@ fn the_twins_are_the_syscalls_with_user_strings() {
 
 #[test]
 fn twins_of_the_object_run_the_body_of_their_tracepoint() {
-    let twins = programs(TRACE_C, &["kprobe/"]);
+    let mut twins = programs(TRACE_C, &["kprobe/"]);
+    twins.retain(|name, _| name.starts_with("trace_ksys_"));
     let marked: BTreeSet<String> = TRACE_PROBES
         .iter()
         .filter(|probe| probe.kprobe_twin)
@@ -185,7 +233,7 @@ fn twins_of_the_object_run_the_body_of_their_tracepoint() {
 fn twins_are_chosen_where_the_tracepoint_copies_user_strings() {
     let all = |_: &str| true;
     let chosen = kprobe_symbols("x86_64", all, |_, name| name != "sys_enter_openat2");
-    assert_eq!(chosen.len(), 19);
+    assert_eq!(chosen.len(), 26);
     assert_eq!(chosen["sys_enter_openat"], "__x64_sys_openat");
     assert_eq!(chosen["sys_enter_umount"], "__x64_sys_umount");
     assert!(!chosen.contains_key("sys_enter_openat2"));
@@ -263,4 +311,46 @@ fn every_program_of_the_lsm_object_has_its_hook() {
     assert_eq!(in_source, in_table);
     assert_eq!(lsm_hook("wafio_lsm_create"), Some("path_mknod"));
     assert_eq!(lsm_hook("trace_sys_enter_openat"), None);
+}
+
+#[test]
+fn the_32_bit_calls_are_named_under_every_name_a_kernel_has() {
+    let names = ia32_functions();
+    for name in [
+        "__ia32_sys_brk",
+        "__ia32_compat_sys_socketcall",
+        "__ia32_sys_execve",
+        "__ia32_compat_sys_execve",
+        "__ia32_sys_setuid16",
+        "__ia32_sys_mmap",
+    ] {
+        assert!(names.iter().any(|known| known == name), "{name}");
+    }
+    // Only the entry probes have 32-bit calls.
+    assert!(!names.iter().any(|name| name.contains("exit_openat")));
+}
+
+#[test]
+fn a_symbol_table_names_its_functions_and_no_data() {
+    let table = "0000000000000000 T udp_sendmsg\n\
+        0000000000000000 t raw_sendmsg\t[ipv4]\n\
+        0000000000000000 D ping_v4_sendmsg\n\
+        ffff w inet_csk_accept\n\
+        broken line\n";
+    let names: Vec<String> = [
+        "udp_sendmsg",
+        "raw_sendmsg",
+        "ping_v4_sendmsg",
+        "inet_csk_accept",
+        "gone",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+
+    let found = functions_in(table.as_bytes(), &names).unwrap();
+
+    assert_eq!(
+        found.iter().collect::<Vec<_>>(),
+        ["inet_csk_accept", "raw_sendmsg", "udp_sendmsg"]
+    );
 }
