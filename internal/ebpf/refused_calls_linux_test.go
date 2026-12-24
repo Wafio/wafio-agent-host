@@ -116,7 +116,7 @@ func TestKernelRefusedCalls(t *testing.T) {
 	probes32 := kernelHas(t, "ia32_sys_call")
 	blocksOpens := kernelAtLeast(kernelRelease(t), 5, 11)
 
-	// Kill blocking last: the probe for refused sends stays once it is attached.
+	// Kill blocking last: some kernels keep the probe for refused sends from then on.
 	for _, mode := range []string{"let through", "another module", "Kill blocking"} {
 		t.Run(mode, func(t *testing.T) {
 			// The files are made anew without a policy that names them.
@@ -214,6 +214,40 @@ func kernelRelease(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return unix.ByteSliceToString(uts.Release[:])
+}
+
+// The probe for refused sends is attached while Kill blocking is on, however often that
+// changes. A kernel that attaches such a probe only once keeps it from the first time on.
+func TestKernelRefusedSendProbeFollowsKillBlocking(t *testing.T) {
+	tm, dir, refuse := refusedCallLab(t)
+	if !exitProbesComeBack() && kernelAtLeast(kernelRelease(t), 5, 13) {
+		t.Error("this kernel attaches the probe again, and the agent does not find that")
+	}
+	for i, on := range []bool{false, true, false, true, false, true} {
+		tm.SetKillBlocking(&on)
+		var want []uint32
+		if on || i > 0 && !exitProbesComeBack() {
+			want = []uint32{TraceSendto}
+		}
+		attached := func() bool { return slices.Contains(tm.Status().ProbeNames, "security_socket_sendmsg") }
+		for deadline := time.Now().Add(5 * time.Second); attached() != (want != nil) && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if attached() != (want != nil) {
+			t.Errorf("change %d, on %t: probe attached %t, missing %v", i, on, attached(), tm.Status().MissingProbes)
+		}
+		pid, answer, _ := refusedCallHelper(t, dir, "sendmsg", refuse, false)
+		if got, _, _ := refusedCallEvents(tm, pid, 0); answer != "EPERM" || !slices.Equal(got, want) {
+			t.Errorf("change %d, on %t: answered %q, events of type %v, want %v", i, on, answer, got, want)
+		}
+	}
+	if err := tm.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	byHost := startKillBlocking(t, os.Getenv("WAFIO_TEST_BPF_DIR"), TraceManagerConfig{LSMDeny: true})
+	if st := byHost.Status(); !slices.Contains(st.ProbeNames, "security_socket_sendmsg") {
+		t.Errorf("on by the host's own setting: missing %v", st.MissingProbes)
+	}
 }
 
 // A refused new file with a name that a Kill policy waits for goes to the ring of the kill

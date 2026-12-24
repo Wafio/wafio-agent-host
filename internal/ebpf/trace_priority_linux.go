@@ -52,13 +52,14 @@ type priorityMaps struct {
 // serializes priorityNameKeys and keepNameKeys); it must not take tm.mu.
 func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	tm.lsmCandidates.Store(&routes.LSM.Policies)
+	// Before the tables, so that the first call they refuse leaves its event.
+	routes.Blocking = tm.lsm.Load() != nil
+	for _, d := range tm.demand {
+		if err := d.need(d.probe.onDemand(routes)); err != nil {
+			tm.log.Printf("probe on %s not attached: %v", d.probe.label(), err)
+		}
+	}
 	tm.writeLSM(routes.LSM)
-	if err := tm.acceptProbe.need(routes.Accept); err != nil {
-		tm.log.Printf("accept() probe not attached: %v", err)
-	}
-	if err := tm.openFileProbe.need(routes.OpenFiles); err != nil {
-		tm.log.Printf("probe for the file of an open not attached: %v (policies with full coverage match the path in the call)", err)
-	}
 	// The push queue keeps what the kernel never sheds, and
 	// the kernel's own exemption is written whether or not the priority ring
 	// is read: neither touches the ring's maps or its attach flag.

@@ -15,9 +15,9 @@ type traceProbe struct {
 	// on it, the first that attaches: a multi-kprobe on the same function or on
 	// ia32Syscalls, or an fentry program on the same function.
 	instead []string
-	// onDemand: attached while a policy or Kill blocking needs its events (demandProbe),
-	// not at start.
-	onDemand bool
+	// onDemand: attached while this finds that the policies or Kill blocking need its
+	// events (demandProbe), not at start.
+	onDemand func(killRoutes) bool
 	as       string // name in the status, when another program has the same tracepoint
 	// optional: added after the objects were last verifier-checked on a real
 	// kernel (legacy file syscalls). A kernel that rejects it drops only this
@@ -118,16 +118,17 @@ var traceProbes = []traceProbe{
 
 	// The path of the file an open reached, behind a symbolic link too, and the opens
 	// that no probe above sees. Every open of the host passes it, so it waits for a
-	// policy, and so does what trace_refused_create records (TRACE_OPEN_FILE).
-	{funcName: "trace_opened_file", group: "kprobe", name: "security_file_open", kprobe: true, onDemand: true, optional: true},
-	{funcName: "trace_refused_create", group: "fexit", name: "security_path_mknod", optional: true},
+	// policy, and so do those that may not create their file.
+	{funcName: "trace_opened_file", group: "kprobe", name: "security_file_open", kprobe: true, onDemand: killRoutes.needOpenFiles, optional: true},
+	{funcName: "trace_refused_create", group: "fexit", name: "security_path_mknod", onDemand: killRoutes.needOpenFiles, optional: true},
 
-	// An unlink, a rename and a link through io_uring, which no system call asks for.
-	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_unlink", kprobe: true, optional: true, mayBeAbsent: true},
-	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_rmdir", kprobe: true, optional: true, mayBeAbsent: true},
-	{funcName: "trace_uring_rename", group: "kprobe", name: "security_path_rename", kprobe: true, optional: true, mayBeAbsent: true},
-	{funcName: "trace_uring_link", group: "kprobe", name: "security_path_link", kprobe: true, optional: true, mayBeAbsent: true},
-	{funcName: "trace_uring_symlink", group: "kprobe", name: "security_path_symlink", kprobe: true, optional: true, mayBeAbsent: true},
+	// An unlink, a rename and a link through io_uring, which no system call asks for. Only
+	// a policy with full coverage matches them, and every such call of the host passes here.
+	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_unlink", kprobe: true, onDemand: killRoutes.needUnlinks, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_unlink", group: "kprobe", name: "security_path_rmdir", kprobe: true, onDemand: killRoutes.needUnlinks, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_rename", group: "kprobe", name: "security_path_rename", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_link", group: "kprobe", name: "security_path_link", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_symlink", group: "kprobe", name: "security_path_symlink", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},
 
 	// The result of an open: the exit side of the four open syscalls. Each adds
 	// ret_val to the open event the entry probe recorded; the kernel holds the
@@ -146,14 +147,14 @@ var traceProbes = []traceProbe{
 	// unix sockets and open connections do not pass. IPv6 may not be loaded. Every
 	// connection of a server is an accept, so that one waits for a policy. Every write to
 	// a socket passes trace_refused_send, which waits for Kill blocking.
-	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, onDemand: true, optional: true},
+	{funcName: "trace_inet_accept", group: "kprobe", name: "inet_csk_accept", kprobe: true, onDemand: killRoutes.needAccepts, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "udp_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "raw_sendmsg", kprobe: true, instead: []string{"trace_raw_sendmsg_multi", "trace_raw_sendmsg"}, optional: true},
 	{funcName: "trace_ipv4_sendmsg", group: "kprobe", name: "ping_v4_sendmsg", kprobe: true, optional: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "udpv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "rawv6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
 	{funcName: "trace_ipv6_sendmsg", group: "kprobe", name: "ping_v6_sendmsg", kprobe: true, optional: true, mayBeAbsent: true},
-	{funcName: "trace_refused_send", group: "fexit", name: "security_socket_sendmsg", onDemand: true, optional: true},
+	{funcName: "trace_refused_send", group: "fexit", name: "security_socket_sendmsg", onDemand: killRoutes.needRefusedSends, optional: true},
 	{funcName: "trace_socket_connect", group: "kprobe", name: "security_socket_connect", kprobe: true, optional: true},
 	{funcName: "trace_ipv4_fastopen", group: "kprobe", name: "tcp_v4_connect", kprobe: true, optional: true},
 	{funcName: "trace_ipv6_fastopen", group: "kprobe", name: "tcp_v6_connect", kprobe: true, optional: true, mayBeAbsent: true},

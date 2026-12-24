@@ -1119,13 +1119,6 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 		t.Fatal("no accept4 event")
 		return 0
 	}
-	attached := func() bool {
-		st := tm.Status()
-		if st.Probes != st.ExpectedProbes {
-			t.Errorf("%d of %d probes, missing %v", st.Probes, st.ExpectedProbes, st.MissingProbes)
-		}
-		return slices.Contains(st.ProbeNames, "inet_csk_accept")
-	}
 	policy := EnforcementPolicy{ID: 7, Name: "accept", Enabled: true, Action: "alert", EventTypes: []string{TraceEventTypes[TraceAccept].Name}}
 	full := policy
 	full.EnforcementCoverage = "full"
@@ -1142,8 +1135,13 @@ func TestKernelAcceptProbeFollowsThePolicies(t *testing.T) {
 		if err := tm.ReplacePolicies(step.policies); err != nil {
 			t.Fatal(err)
 		}
-		if got := accepts(); got != step.want || attached() != (step.want > 0) {
-			t.Errorf("%s: %d events of accept, attached %t", step.name, got, attached())
+		var probes []string
+		if step.want > 0 {
+			probes = []string{"inet_csk_accept"}
+		}
+		checkProbesOnDemand(t, tm, step.name, probes)
+		if got := accepts(); got != step.want {
+			t.Errorf("%s: %d events of accept, want %d", step.name, got, step.want)
 		}
 	}
 }
@@ -1155,8 +1153,15 @@ func TestKernelAttachFunction(t *testing.T) {
 		t.Skip("attaching a kprobe needs root")
 	}
 	progs := traceObjectCollection(t).Programs
-	if _, err := attachFunction(traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function"}, progs); !errors.Is(err, os.ErrNotExist) {
+	missing := traceProbe{funcName: "trace_inet_accept", name: "wafio_no_such_function", kprobe: true}
+	if _, err := attachFunction(missing, progs); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing function: %v", err)
+	}
+	for _, missing.mayBeAbsent = range []bool{false, true} {
+		d := &demandProbe{probe: missing, progs: progs}
+		if err := d.need(true); (err == nil) != missing.mayBeAbsent || d.link != nil {
+			t.Errorf("on demand, may be absent %t: %v", missing.mayBeAbsent, err)
+		}
 	}
 	refused := traceProbe{funcName: "trace_inet_accept", name: "do_syscall_64"}
 	if _, err := attachFunction(refused, progs); err == nil || errors.Is(err, os.ErrNotExist) {

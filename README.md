@@ -251,10 +251,11 @@ only, which can lag a new process by up to 5 seconds.
 The dashboard turns it on and off while the agent runs (Runtime security, tab
 Agent, "Kill blocking"). Kills go on during the change, and nothing is refused
 before the agent has written the policies into the kernel. Turning it off detaches
-the kernel part with its counters, except the probe for refused messages, which stays
-until the agent restarts; a kill chain that waits for its last step still
-kills when it completes. The host's own setting decides until somebody used the
-switch, and a host that says off cannot be turned on from there:
+the kernel part with its counters; a kill chain that waits for its last step still
+kills when it completes. A kernel before Linux 5.13, such as Debian 11's 5.10, attaches
+the probe for refused messages only once, so there it stays until the agent restarts, and
+each write to a socket costs about 0.1 microseconds more. The host's own setting decides
+until somebody used the switch, and a host that says off cannot be turned on from there:
 
 | `WAFIO_LSM_DENY` on the host | nobody chose in the dashboard | on in the dashboard | off in the dashboard |
 |---|---|---|---|
@@ -668,7 +669,7 @@ for example `setuid(0) requested [setresuid]`:
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
 | `openat` | an open of a 32-bit program, through io_uring, by a file handle or by the kernel for a program | a policy with full coverage can match it; also when a security module refuses the file or its creation; the event has only the path of the file, or none when that is not known |
-| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
+| `unlink`, `rename` | an unlink, a rename or a link through io_uring, marked `[io_uring]` (a link says so itself) | a policy with full coverage can match it, and the kernel is built with `CONFIG_SECURITY_PATH`, as those of the distributions are |
 | `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]`, and its `link` and `symlink` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 

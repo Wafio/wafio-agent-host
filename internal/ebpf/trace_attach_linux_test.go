@@ -4,6 +4,8 @@ package ebpf
 
 import (
 	"errors"
+	"io"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/features"
@@ -64,11 +67,89 @@ func (l *countedLink) Close() error {
 
 func TestCloseLinksTakesTheDemandProbeOff(t *testing.T) {
 	started, demanded := &countedLink{}, &countedLink{}
-	tm := &TraceManager{links: []link.Link{started}}
-	tm.acceptProbe.link, tm.acceptProbe.progs = demanded, map[string]*cebpf.Program{}
+	d := &demandProbe{link: demanded, progs: map[string]*cebpf.Program{}}
+	tm := &TraceManager{links: []link.Link{started}, demand: []*demandProbe{d}}
 	tm.closeLinks()
-	if started.closed != 1 || demanded.closed != 1 || tm.acceptProbe.progs != nil {
-		t.Errorf("closed %d and %d times, programs %v", started.closed, demanded.closed, tm.acceptProbe.progs)
+	if started.closed != 1 || demanded.closed != 1 || d.progs != nil {
+		t.Errorf("closed %d and %d times, programs %v", started.closed, demanded.closed, d.progs)
+	}
+}
+
+// A probe on demand whose program the kernel rejected is missing only while it is needed.
+func TestDemandProbeWithoutItsProgram(t *testing.T) {
+	d := &demandProbe{probe: traceProbe{funcName: "trace_refused_send", name: "security_socket_sendmsg"}, progs: map[string]*cebpf.Program{}, missing: "rejected at load"}
+	for _, needed := range []bool{false, true, false} {
+		err := d.need(needed)
+		s := TraceStatus{MissingProbes: map[string]string{}}
+		d.report(&s)
+		if (err != nil) != needed || (s.MissingProbes["security_socket_sendmsg"] == "rejected at load") != needed || (s.ExpectedProbes == 1) != needed {
+			t.Errorf("needed %t: %v, %+v", needed, err, s)
+		}
+	}
+}
+
+// A probe that is needed again before it was taken off stays.
+func TestDemandProbeNeededAgainStays(t *testing.T) {
+	l := &countedLink{}
+	d := &demandProbe{link: l, needed: true}
+	d.release()
+	if l.closed != 0 || d.link == nil {
+		t.Error("taken off while it is needed")
+	}
+	d.needed = false
+	d.release()
+	if l.closed != 1 || d.link != nil {
+		t.Errorf("closed %d times when nothing needs it", l.closed)
+	}
+}
+
+// checkProbesOnDemand waits until these probes on demand are attached and no other. It
+// leaves out one that this kernel, once it is attached, keeps.
+func checkProbesOnDemand(t *testing.T, tm *TraceManager, when string, want []string) {
+	t.Helper()
+	keeps := func(label string) bool {
+		return !exitProbesComeBack() && (label == "security_path_mknod" || label == "security_socket_sendmsg")
+	}
+	want = slices.DeleteFunc(slices.Clone(want), keeps)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		st := tm.Status()
+		if st.Probes != st.ExpectedProbes {
+			t.Errorf("%d of %d probes, missing %v", st.Probes, st.ExpectedProbes, st.MissingProbes)
+		}
+		var got []string
+		for _, p := range traceProbes {
+			if p.onDemand != nil && slices.Contains(st.ProbeNames, p.label()) && !keeps(p.label()) {
+				got = append(got, p.label())
+			}
+		}
+		if slices.Equal(got, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%s: probes %v, want %v", when, got, want)
+			return
+		}
+	}
+}
+
+// Each probe on demand is attached while a policy needs it, however often that changes.
+func TestKernelDemandProbesFollowThePolicies(t *testing.T) {
+	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
+	if dir == "" || os.Geteuid() != 0 {
+		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
+	}
+	tm := NewTraceManager(TraceManagerConfig{ObjectPath: filepath.Join(dir, "wafio_trace.o")}, log.New(io.Discard, "", 0))
+	if err := tm.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tm.Stop() })
+	for range 2 {
+		for _, step := range demandSteps {
+			if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: step.name, Enabled: true, Action: "alert", EventTypes: step.types, EnforcementCoverage: step.coverage}}); err != nil {
+				t.Fatal(err)
+			}
+			checkProbesOnDemand(t, tm, step.name, step.want)
+		}
 	}
 }
 
@@ -127,11 +208,11 @@ func TestKernelUnitCapabilities(t *testing.T) {
 	if os.Getenv("WAFIO_TEST_BPF_DIR") == "" || os.Geteuid() != 0 {
 		t.Skip("needs root and WAFIO_TEST_BPF_DIR")
 	}
-	const tests = "^(TestBPFObjectsPassVerifier|TestBPFLSMObjectLoads|TestKernelAttachFunction|TestKernelAcceptProbeFollowsThePolicies)$"
+	const tests = "^(TestBPFObjectsPassVerifier|TestBPFLSMObjectLoads|TestKernelAttachFunction|TestKernelAcceptProbeFollowsThePolicies|TestKernelDemandProbesFollowThePolicies|TestKernelRefusedSendProbeFollowsKillBlocking)$"
 	cmd := exec.Command(testBinary(t), "-test.run="+tests, "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), unitCapabilitiesEnv+"=1")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestKernelAcceptProbeFollowsThePolicies") {
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestKernelDemandProbesFollowThePolicies") {
 		t.Errorf("%v\n%s", err, out)
 	}
 }
