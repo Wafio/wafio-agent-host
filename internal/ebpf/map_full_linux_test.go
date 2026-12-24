@@ -806,9 +806,10 @@ func TestKernelMapFullJailPushMakesRoom(t *testing.T) {
 		if err := mgr.PushToJail(jailed(capacity), time.Hour); !errors.Is(err, ErrJailFull) {
 			t.Fatalf("push into a jail of the full token: %v, want ErrJailFull", err)
 		}
-		swept := mgr.jailSweptAt.Load()
-		if err := mgr.PushToJail(jailed(capacity+1), time.Hour); !errors.Is(err, ErrJailFull) || mgr.jailSweptAt.Load() != swept {
-			t.Fatalf("a second push within the second: %v, swept again %v", err, mgr.jailSweptAt.Load() != swept)
+		// Within the second the next push does not sweep: a slot that a sweep would free stays taken.
+		putPacketMap(t, c, mapJail, mfKey(mfAddr(0)), IPListVal{AddedNs: 1, ExpiresNs: 1, RuleType: ruleBlocklist})
+		if err := mgr.PushToJail(jailed(capacity+1), time.Hour); !errors.Is(err, ErrJailFull) {
+			t.Fatalf("a second push within the second: %v, want ErrJailFull", err)
 		}
 	})
 }
