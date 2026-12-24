@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use wafio_host_bpf::FirewallProgram;
-use wafio_host_firewall::{Background, Firewall, Settings};
+use wafio_host_firewall::{Firewall, Settings};
 use wafio_host_geo::CountryDb;
 
 use super::part::{Started, Work};
@@ -17,12 +17,11 @@ pub(super) struct FirewallPlan {
 
 struct FirewallWork {
     firewall: Firewall,
-    background: Background,
 }
 
 impl Work for FirewallWork {
     fn stop(self: Box<Self>) -> anyhow::Result<()> {
-        Ok(self.firewall.stop(self.background)?)
+        Ok(self.firewall.take_down()?)
     }
 }
 
@@ -36,15 +35,13 @@ pub(super) fn start(plan: FirewallPlan) -> anyhow::Result<Started<Firewall>> {
         &settings.pin_dir,
     )?;
     let (countries, geo_line) = open_countries(plan.country_database.as_deref());
-    let (firewall, background) = Firewall::start(program, settings, countries)?;
+    let firewall = Firewall::new(settings, countries);
+    firewall.bring_up(program)?;
     tracing::info!("eBPF kernel firewall active on {interface}");
     tracing::info!("{geo_line}");
     Ok(Started {
         part: firewall.clone(),
-        work: Box::new(FirewallWork {
-            firewall,
-            background,
-        }),
+        work: Box::new(FirewallWork { firewall }),
     })
 }
 

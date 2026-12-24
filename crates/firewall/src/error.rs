@@ -4,6 +4,13 @@ use thiserror::Error;
 use wafio_host_bpf::{AttachError, DetachError, MapError};
 use wafio_host_model::firewall::{GuardCode, GuardFinding};
 
+/// What a call that needs the maps says while the firewall is down.
+pub(crate) const NOT_RUNNING: &str = "the firewall is not running";
+
+pub(crate) fn not_running() -> MapError {
+    MapError::Io(io::Error::other(NOT_RUNNING))
+}
+
 #[derive(Debug, Error)]
 pub enum StartError {
     #[error(transparent)]
@@ -12,6 +19,8 @@ pub enum StartError {
     Map(#[from] MapError),
     #[error("start the event reader: {0}")]
     Reader(#[from] io::Error),
+    #[error("the firewall is already running")]
+    Running,
 }
 
 #[derive(Debug, Error)]

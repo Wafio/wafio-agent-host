@@ -63,7 +63,7 @@ pub(crate) fn change(
         ListChange::UpsertPortPolicies(rules) => upsert_rules(dataplane, rules, now),
         ListChange::RemovePortPolicy(key) => remove_rule(dataplane, key),
         ListChange::SetCountries(countries) => set_countries(dataplane, countries),
-        ListChange::Jail(entries) => Ok(jail_entries(dataplane, entries, now)),
+        ListChange::Jail(entries) => Ok(jail_entries(dataplane, entries, now, false)),
         ListChange::AddBlocked(entries) => Ok(add(dataplane, host, List::Block, entries, now)),
         ListChange::AddAllowed(entries) => Ok(add(dataplane, host, List::Allow, entries, now)),
         ListChange::AddEgressBlocked(entries) => {
@@ -277,8 +277,27 @@ fn remove(dataplane: &mut Dataplane, list: List, entries: &[IpEntry]) -> ListOut
     )
 }
 
-fn jail_entries(dataplane: &mut Dataplane, entries: &[IpEntry], now: Now) -> ListOutcome {
+/// The `Jail` change of the jail token.
+pub(crate) fn push_jail(
+    dataplane: &mut Dataplane,
+    entries: Vec<IpEntry>,
+) -> Result<ListOutcome, LocalError> {
+    let change = ListChange::Jail(entries);
+    check_input(&change)?;
+    let ListChange::Jail(entries) = change else {
+        return Ok(ListOutcome::default());
+    };
+    Ok(jail_entries(dataplane, &entries, Now::read(), true))
+}
+
+fn jail_entries(
+    dataplane: &mut Dataplane,
+    entries: &[IpEntry],
+    now: Now,
+    pushed: bool,
+) -> ListOutcome {
     let (maps, state) = (&mut dataplane.maps, &mut dataplane.jail);
+    let jail = if pushed { jail::push } else { jail::add };
     each(
         entries,
         |entry| &entry.ip,
@@ -287,7 +306,7 @@ fn jail_entries(dataplane: &mut Dataplane, entries: &[IpEntry], now: Now) -> Lis
                 return Err("a jail entry needs ttl_ms".into());
             };
             let refused = state.refused;
-            jail::add(maps, state, &entry.ip, Duration::from_millis(ttl), now).map_err(|message| {
+            jail(maps, state, &entry.ip, Duration::from_millis(ttl), now).map_err(|message| {
                 EntryError {
                     message,
                     full: state.refused > refused,

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod agent_users;
 mod apply;
 mod background;
 mod clock;
@@ -19,6 +20,7 @@ mod handle;
 mod ip_lists;
 mod jail;
 mod keys;
+mod lifecycle;
 mod list_maps;
 mod listing;
 mod local_change;
@@ -37,7 +39,6 @@ mod status_report;
 mod subnets;
 mod tries;
 
-pub use background::Background;
 pub use error::{ApplyError, LocalError, StartError, StopError};
 pub use handle::Firewall;
 pub use local_change::reaches_this_host;

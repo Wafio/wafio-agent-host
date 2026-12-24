@@ -209,6 +209,11 @@ impl EventStore {
         self.held().counters
     }
 
+    /// A new reader follows the one that ended.
+    pub fn reopen(&self) {
+        self.held().ended = None;
+    }
+
     /// No record arrives any more, for this reason; the status says so.
     pub fn end(&self, reason: impl Display) {
         let text = format!("no firewall events until the agent is restarted: {reason}");

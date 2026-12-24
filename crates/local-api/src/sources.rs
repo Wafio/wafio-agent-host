@@ -41,10 +41,9 @@ pub(crate) trait HostFirewall: Send + Sync + 'static {
 }
 
 impl HostFirewall for Firewall {
-    /// The API is handed a firewall that started, and that one stops only with the agent. Asking the status instead
-    /// would walk the jail on every request.
+    /// Asking the status instead would walk the jail on every request.
     fn running(&self) -> bool {
-        true
+        self.is_running()
     }
 
     fn status(&self) -> FirewallStatus {
