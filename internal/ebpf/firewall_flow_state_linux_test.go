@@ -568,6 +568,7 @@ func TestKernelAcceptedAfterHandshake(t *testing.T) {
 			{"data", []segment{{flags: 0x18, ack: 101, data: 1}}, xdpPas},
 			{"long packet of data", []segment{{flags: 0x18, ack: 101, data: 1, long: true}}, xdpPas},
 			{"FIN", []segment{{flags: 0x11, ack: 101}}, xdpPas},
+			{"bare ACK after a second SYN-ACK", []segment{{flags: 0x12, ack: 202}, {flags: 0x10, ack: 202}}, xdpDrp},
 			{"data after a bare ACK", []segment{bare, {flags: 0x18, ack: 101, data: 1}}, xdpPas},
 		} {
 			t.Run(fam.name+", "+tc.name, func(t *testing.T) {
