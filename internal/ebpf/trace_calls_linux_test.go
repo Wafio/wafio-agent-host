@@ -103,6 +103,15 @@ func TestKernelTraceCalls(t *testing.T) {
 		unix.Bind(local, &unix.SockaddrUnix{Name: "@" + dir}), unix.Listen(local, 1)); err != nil {
 		t.Fatal(err)
 	}
+	const mptcp = 262 // IPPROTO_MPTCP, which a kernel may lack
+	paths, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, mptcp)
+	if err == nil {
+		t.Cleanup(func() { _ = unix.Close(paths) })
+		err = unix.Listen(paths, 1)
+	}
+	if err != nil {
+		t.Logf("no MPTCP: %v", err)
+	}
 	bound, err = unix.Getsockname(listener)
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +227,7 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "accept", do: sys(unix.SYS_ACCEPT, uintptr(listener)), typ: TraceAccept, call: 18},
 		{name: "accept4", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept},
 		{name: "accept4 is not an accept too", do: sys(unix.SYS_ACCEPT4, uintptr(listener)), typ: TraceAccept, call: 18, none: true},
+		{name: "accept4 on an MPTCP socket is not an accept too", do: sys(unix.SYS_ACCEPT4, uintptr(paths)), typ: TraceAccept, call: 18, none: true},
 		{name: "accept on a unix socket", do: sys(unix.SYS_ACCEPT, uintptr(local)), typ: TraceAccept, call: 18, none: true},
 		{name: "sendmsg with an address", do: func() { _ = unix.Sendmsg(udp, []byte{1}, nil, to, 0) }, typ: TraceSendto, call: 17},
 		{name: "sendmsg on a connected socket", do: func() { _ = unix.Sendmsg(connected, []byte{1}, nil, nil, 0) }, typ: TraceSendto, call: 17, none: true},
@@ -809,7 +819,7 @@ func TestKernelAttachFunction(t *testing.T) {
 	if err := features.HaveBPFLinkKprobeMulti(); err != nil {
 		t.Skipf("one link for many functions: %v", err)
 	}
-	refused.instead = "trace_ia32_sys_functions"
+	refused.instead = []string{"trace_ia32_sys_functions"}
 	l, err := attachFunction(refused, progs)
 	if err != nil {
 		t.Fatal(err)
@@ -855,7 +865,9 @@ func TestKernelAnsweredCalls(t *testing.T) {
 		return uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4}
 	}
 	accept := func() uringRequest {
-		_ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) // a connection to accept
+		connected := make(chan error) // from another thread: a connect here ends an earlier accept4
+		go func() { connected <- unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM), to) }()
+		<-connected
 		return uringRequest{op: uringAccept, fd: listener}
 	}
 	send := func() uringRequest {

@@ -55,7 +55,7 @@ int main(void) {
     { "worker of io_uring", &first, 0, 0, 0, 1 },
     { "read of a fanotify event", 0, 0, 0, -38, 0 }, { "read of one through io_uring", 0, 0, 426, -38, 0 },
     { "path of the kernel in an ioctl", &first, 0, 16, -38, 0 }, { "path below an open", &below, 0, 257, -38, 0 },
-    { "path of the kernel in io_uring_enter", &first, 0, 426, -38, 0 }, { "path of the kernel in a mount", &first, 0, 165, -38, 0 },
+    { "path of the kernel in io_uring_enter", &first, 0, 426, -38, 0 }, { "path of the kernel in a mount", &first, 0, 165, -38, 0, 0x8000 /* O_LARGEFILE */ },
     { "path of the kernel in an exec", &first, 0, 59, -38, 0 }, { "path of the kernel in finit_module", &first, 0, 313, -38, 0 },
     { "core dump", &first, 0x400, 0, 5, 0 },
   };
@@ -66,6 +66,37 @@ int main(void) {
     if (trace_open_asked(cases[i].open) != cases[i].asked)
       printf("%s: asked %d\n", cases[i].name, !cases[i].asked);
   }
+  return 0;
+}
+`)
+	if out != "" {
+		t.Error(out)
+	}
+}
+
+// trace_addr_words keeps all of a destination that tells it from another, and has an IPv4
+// address on an IPv6 socket as the IPv4 one.
+func TestTraceAddrWords(t *testing.T) {
+	out := runNativeC(t, "trace_addr_words", `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
+`+bpfSourceStruct(t, "wafio_trace.h", "trace_sockaddr_in6")+bpfSourceHelper(t, "wafio_trace.c", "trace_addr_words")+`
+int main(void) {
+  _Alignas(8) struct trace_sockaddr_in6 v6 = { .sin6_family = 10 }, mapped = v6, v4 = { .sin6_family = 2 };
+  unsigned char *a = (unsigned char *)&v6, *m = (unsigned char *)&mapped, *b = (unsigned char *)&v4;
+  __u64 whole[3], other[3];
+  for (int i = 8; i < 24; i++) a[i] = i;
+  trace_addr_words(whole, &v6);
+  for (int i = 2; i < 24; i++) {
+    if (i >= 4 && i < 8) continue; /* the flow label */
+    a[i] ^= 0x80;
+    trace_addr_words(other, &v6);
+    a[i] ^= 0x80;
+    if (!memcmp(whole, other, sizeof whole)) printf("byte %d of an IPv6 address is not told\n", i);
+  }
+  m[2] = b[2] = 53; m[18] = m[19] = 0xff;
+  for (int i = 0; i < 4; i++) m[20 + i] = b[4 + i] = 10 + i;
+  trace_addr_words(whole, &mapped);
+  trace_addr_words(other, &v4);
+  if (memcmp(whole, other, sizeof whole)) printf("a mapped address differs from the IPv4 one\n");
   return 0;
 }
 `)

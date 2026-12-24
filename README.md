@@ -711,10 +711,16 @@ then significant. Within significant, HIGH and alerted events go after the
 others, and kills and kill outcomes last. The trace status
 counts the drops by class (`queue_dropped_*`).
 
-The kernel runs no probe on a CPU where a thread, of any program, waits inside an update
-of a BPF map, and the events of that moment are lost. This takes a host that updates BPF
-maps all the time and a kernel with full preemption (`preempt=full`). The trace status
-counts the runs left out (`kernel_runs_skipped`), from Linux 6.7 on.
+A kernel with full preemption (`preempt=full`) can lose events in two ways:
+
+- It runs no probe on a CPU where a thread, of any program, waits inside an update of a
+  BPF map. This takes a host that updates BPF maps all the time.
+- It skips the probe for raw messages, as `ping` sends them, on a CPU where another thread
+  waits inside that probe. This takes a loaded `can_raw` module and a kernel without
+  multi-kprobes: before Linux 5.18, or Debian 12.
+
+The trace status counts the runs left out (`kernel_runs_skipped`): the first kind from
+Linux 6.7 on, the second from 5.12 on.
 
 The telemetry loop sends at most 4 batches of 500 events every 250 ms while a
 burst keeps them full, about 8,000 events a second.

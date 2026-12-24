@@ -52,18 +52,25 @@ func attachFunction(probe traceProbe, progs map[string]*ebpf.Program) (link.Link
 	if !found[probe.name] {
 		return nil, err
 	}
-	if prog := progs[probe.instead]; prog != nil {
+	for _, instead := range probe.instead {
+		prog := progs[instead]
+		if prog == nil {
+			continue
+		}
 		var insteadErr error
 		if prog.Type() == ebpf.Tracing {
 			l, insteadErr = link.AttachTracing(link.TracingOptions{Program: prog})
 		} else {
-			twins = slices.DeleteFunc(twins, func(name string) bool { return !found[name] })
-			l, insteadErr = link.KprobeMulti(prog, link.KprobeMultiOptions{Symbols: twins})
+			functions := []string{probe.name}
+			if instead == "trace_ia32_sys_functions" {
+				functions = slices.DeleteFunc(twins, func(name string) bool { return !found[name] })
+			}
+			l, insteadErr = link.KprobeMulti(prog, link.KprobeMultiOptions{Symbols: functions})
 		}
 		if insteadErr == nil {
 			return l, nil
 		}
-		err = fmt.Errorf("%v; %s: %v", err, probe.instead, insteadErr)
+		err = fmt.Errorf("%v; %s: %v", err, instead, insteadErr)
 	}
 	return nil, fmt.Errorf("the kernel has %s and refuses a probe on it: %v", probe.name, err)
 }

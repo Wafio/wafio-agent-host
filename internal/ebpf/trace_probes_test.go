@@ -64,11 +64,11 @@ func TestTraceProbesMatchObjectSource(t *testing.T) {
 			t.Errorf("program %s listed twice", p.funcName)
 		}
 		seen[p.funcName] = true
-		if p.instead != "" {
-			if got := inSource[p.instead]; got != "instead" && got != "fentry/"+p.name {
-				t.Errorf("probe %s: program %s is SEC %q", p.name, p.instead, inSource[p.instead])
+		for _, instead := range p.instead {
+			if got := inSource[instead]; got != "instead" && got != "fentry/"+p.name {
+				t.Errorf("probe %s: program %s is SEC %q", p.name, instead, got)
 			}
-			seen[p.instead] = true
+			seen[instead] = true
 		}
 		if p.mayBeAbsent && !p.optional {
 			t.Errorf("probe %s may be absent but its program is not optional", p.name)

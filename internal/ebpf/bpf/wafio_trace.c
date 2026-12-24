@@ -591,10 +591,9 @@ struct {
 } trace_send_rates SEC(".maps");
 
 /* The connect, the accept4 or the sendto with an address that a thread is in, from its
- * entry probe to the function of the protocol, which leaves out the call that has an event
- * already. The saved registers do not tell: a filter of the program can answer a call with
- * the error that they hold while one runs, and io_uring reaches the same functions then.
- * Threads whose IDs share a slot at that moment cost one more event. */
+ * entry probe to the function of the protocol. The probe there leaves out this one call,
+ * which has its event, and records all else that arrives, as from io_uring. Threads whose
+ * IDs share a slot at that moment cost one more event. */
 struct trace_called {
     __u64 thread;
     __u64 nr;
@@ -3445,7 +3444,15 @@ int trace_ipv4_sendmsg(struct pt_regs *ctx)
 }
 
 /* raw_sendmsg on a kernel that refuses the kprobe because a module has a function of
- * that name too (can_raw). This program names the kernel's own by its type. */
+ * that name too (can_raw). This link takes the kernel's own. */
+SEC("kprobe.multi")
+int trace_raw_sendmsg_multi(struct pt_regs *ctx)
+{
+    return trace_proto_send((const struct sock *)ctx->di, (const struct msghdr *)ctx->si, (__u32)ctx->dx, 2, 0);
+}
+
+/* The same on a kernel without that link: before 5.18, or built without fprobe. With full
+ * preemption the kernel skips it on a CPU where another thread was stopped inside it. */
 SEC("fentry/raw_sendmsg")
 int trace_raw_sendmsg(__u64 *ctx)
 {

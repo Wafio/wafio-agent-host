@@ -403,9 +403,9 @@ func TestKernelOpenedFileKills(t *testing.T) {
 	}
 }
 
-// TestKernelProbesUnderLoad opens files in more threads than the host has CPUs, on a kernel
-// that lets them take the CPU from each other anywhere. Every open reaches the probe for
-// its file. The kernel runs no probe on a CPU where a thread waits inside an update of a BPF
+// TestKernelProbesUnderLoad opens files and sends raw messages in more threads than the host
+// has CPUs, on a kernel that lets them take the CPU from each other anywhere. Every open
+// reaches its probe, and every message where that is a kprobe (trace_raw_sendmsg). The kernel runs no probe on a CPU where a thread waits inside an update of a BPF
 // map: the status counts those runs, from the Linux version on that does.
 func TestKernelProbesUnderLoad(t *testing.T) {
 	tm, dir := openedFileLab(t, TraceManagerConfig{})
@@ -423,12 +423,12 @@ func TestKernelProbesUnderLoad(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.WriteFile(preemption, []byte(mode), 0) })
 	}
-	skippedUnderLoad := func() uint64 {
+	skippedUnderLoad := func(load string) uint64 {
 		t.Helper()
 		before := tm.Status().KernelRunsSkipped
 		var helpers []*exec.Cmd
 		for range 3 {
-			helpers = append(helpers, openedFileCommand(testBinary(t), dir, "load"))
+			helpers = append(helpers, openedFileCommand(testBinary(t), dir, load))
 			if err := helpers[len(helpers)-1].Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -441,8 +441,15 @@ func TestKernelProbesUnderLoad(t *testing.T) {
 		return tm.Status().KernelRunsSkipped - before
 	}
 	// The agent updates maps too, so a few runs may be missing.
-	if skipped := skippedUnderLoad(); skipped > 1000 {
+	if skipped := skippedUnderLoad("load"); skipped > 1000 {
 		t.Errorf("the kernel skipped %d runs of the probes while threads opened files", skipped)
+	}
+	noMulti := features.HaveBPFLinkKprobeMulti()
+	switch skipped := skippedUnderLoad("messages"); {
+	case noMulti == nil && skipped > 1000:
+		t.Errorf("the kernel skipped %d runs of the probes while threads sent raw messages", skipped)
+	case noMulti != nil:
+		t.Logf("%d runs skipped while threads sent raw messages: %v", skipped, noMulti)
 	}
 	other, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Hash, KeySize: 4, ValueSize: 4, MaxEntries: 1})
 	if err != nil {
@@ -462,7 +469,7 @@ func TestKernelProbesUnderLoad(t *testing.T) {
 			}
 		})
 	}
-	skipped := skippedUnderLoad()
+	skipped := skippedUnderLoad("load")
 	close(done)
 	updates.Wait()
 	_ = other.Close()
@@ -614,13 +621,21 @@ func TestOpenedFileHelper(t *testing.T) {
 		if err = unix.Pipe(ends[:]); err == nil {
 			err = open("/proc/self/fd/" + strconv.Itoa(ends[0]))
 		}
-	case "load":
+	case "load", "messages":
+		raw, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_NONBLOCK, unix.IPPROTO_ICMP)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var threads sync.WaitGroup
 		for range 4 {
 			threads.Go(func() {
 				runtime.LockOSThread()
 				for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
-					_ = open(file)
+					if how == "load" {
+						_ = open(file)
+					} else {
+						_ = unix.Sendmsg(raw, make([]byte, 8), nil, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}, 0)
+					}
 				}
 			})
 		}
