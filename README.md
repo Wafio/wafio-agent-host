@@ -288,8 +288,8 @@ well:
 A Kill policy kills for these, and for what `standard` matches as before. For what
 follows it only records an alert, and the log entry says so:
 
-- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and a
-  32-bit system call: ordinary programs make them;
+- a writable and executable `mmap`, a `dup2` of a socket onto standard input, and the
+  first 32-bit system call of a program: ordinary programs make them;
 - `tkill`, which names a thread that can be the caller's own;
 - a path whose directory is not known: a relative path of a process that has exited,
   or a path below `/proc/self/cwd` or `/proc/self/fd`;
@@ -591,6 +591,7 @@ for example `setuid(0) requested [setresuid]`:
 | `mount` | `move_mount` | always |
 | `accept4` | `accept` | a policy with full coverage can match it |
 | `openat` | an open of a 32-bit program, through io_uring or by a file handle | a policy with full coverage can match it; the event has the path of the file only |
+| `execve`, `execveat`, `unlink`, `rename` | the same calls of a 32-bit program, marked `[32-bit call]` | as for the next row |
 | `prctl` | the first 32-bit or x32 system call of a program | the kernel has a function for these calls to probe |
 
 A container can have a user namespace of its own (LXC, rootless Podman, Docker with

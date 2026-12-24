@@ -1142,11 +1142,11 @@ static __always_inline int trace_fd_is_inet(__u32 fd)
  * A NULL pointer ends the list. What follows it is other memory of the
  * process, its environment on a fresh stack, and must not be reported. An exec
  * with an empty list has that NULL in argv[0]. A pointer or string that cannot
- * be read marks the event TRACE_EVT_ARGS_UNREADABLE. */
+ * be read marks the event TRACE_EVT_ARGS_UNREADABLE. width: the bytes of a pointer. */
 #define READ_ARG_SLOT(N)                                                       \
 	do {                                                                   \
 		arg = NULL;                                                    \
-		if (bpf_probe_read_user(&arg, sizeof(arg), &argv[N]))          \
+		if (bpf_probe_read_user(&arg, width, argv + (N) * width))      \
 			goto unreadable;                                       \
 		if (!arg)                                                      \
 			return;                                                \
@@ -1157,11 +1157,11 @@ static __always_inline int trace_fd_is_inet(__u32 fd)
 	} while (0)
 
 static __always_inline void
-read_argv_into(struct wafio_event *evt, const char * const *argv)
+read_argv_into(struct wafio_event *evt, const char *argv, __u32 width)
 {
 	const char *arg = NULL;
 
-	if (bpf_probe_read_user(&arg, sizeof(arg), &argv[0]))
+	if (bpf_probe_read_user(&arg, width, argv))
 		goto unreadable;
 	if (!arg)
 		return;
@@ -1305,8 +1305,8 @@ static __always_inline void trace_read_args(struct wafio_event *evt, const char 
 /* Hold an event whose path was unreadable at entry for the exit probe of its
  * call. 0: the agent did not arm it or the map is full, and the event leaves now,
  * marked.
- * shortcut: an x32 call through a kprobe twin has no exit probe, its event leaves
- * when the thread exits; tell the twins' x32 calls apart if that matters. */
+ * shortcut: a 32-bit exec that fails and an x32 call through a kprobe twin have no exit
+ * probe, their event leaves when the thread exits; tell them apart if that matters. */
 static __always_inline int trace_late_hold(struct wafio_event *evt, const void *path, const void *args)
 {
     __u32 zero = 0;
@@ -1334,7 +1334,7 @@ static __always_inline int trace_late_exit(__u32 type)
                                     (const char *)held->path) >= TRACE_FILENAME_LEN)
             held->evt.proc_flags |= TRACE_EVT_PATH_CUT;
         if (held->args && (type == TRACE_EVENT_EXECVE || type == TRACE_EVENT_EXECVEAT))
-            read_argv_into(&held->evt, (const char * const *)held->args);
+            read_argv_into(&held->evt, (const char *)held->args, 8);
         else if (held->args)
             bpf_probe_read_user_str(held->evt.args, sizeof(held->evt.args), (const char *)held->args);
     }
@@ -1791,7 +1791,7 @@ static __always_inline __u32 trace_ksyscall_open_kind(struct pt_regs *ctx, __u32
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* ── execve(): command execution ─────────────────────────────────────────── */
-static __always_inline int sys_enter_execve_args(const __u64 *a)
+static __always_inline int sys_enter_execve_args(const __u64 *a, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_EXECVE, SEV_INFO))
         return 0;
@@ -1804,9 +1804,10 @@ static __always_inline int sys_enter_execve_args(const __u64 *a)
 
     /* Read argv[1..TRACE_MAX_ARGS-1] into evt->args as NUL-separated strings
      * (see read_argv_into for the extraction and verifier-safety notes). */
-    const char * const *argv = (const char * const *)a[1];
+    const char *argv = (const char *)a[1];
+    trace_mark_call(evt, call);
     if (argv)
-        read_argv_into(evt, argv);
+        read_argv_into(evt, argv, call == TRACE_CALL_IA32 ? 4 : 8);
     trace_read_exec_path(evt, TRACE_AT_FDCWD, fn);
 
     /* Bump severity for suspicious executables */
@@ -1821,7 +1822,7 @@ SEC("tracepoint/syscalls/sys_enter_execve")
 int trace_sys_enter_execve(struct syscall_enter_ctx *ctx)
 {
     TRACE_TP_ARGS(a, ctx);
-    return sys_enter_execve_args(a);
+    return sys_enter_execve_args(a, 0);
 }
 
 #if TRACE_KSYSCALL
@@ -1829,12 +1830,12 @@ SEC("kprobe/sys_execve")
 int trace_ksys_execve(struct pt_regs *ctx)
 {
     TRACE_KSYSCALL_ARGS(a, ctx);
-    return sys_enter_execve_args(a);
+    return sys_enter_execve_args(a, 0);
 }
 #endif
 
 /* ── execveat(): command execution (alternate) ───────────────────────────── */
-static __always_inline int sys_enter_execveat_args(const __u64 *a)
+static __always_inline int sys_enter_execveat_args(const __u64 *a, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_EXECVEAT, SEV_INFO))
         return 0;
@@ -1848,9 +1849,10 @@ static __always_inline int sys_enter_execveat_args(const __u64 *a)
     const char *fn = (const char *)a[1];
 
     /* Capture argv[1..] the same way as execve (see read_argv_into). */
-    const char * const *argv = (const char * const *)a[2];
+    const char *argv = (const char *)a[2];
+    trace_mark_call(evt, call);
     if (argv)
-        read_argv_into(evt, argv);
+        read_argv_into(evt, argv, call == TRACE_CALL_IA32 ? 4 : 8);
     trace_read_exec_path(evt, evt->detail, fn);
 
     bump_stat(TRACE_EVENT_EXECVEAT);
@@ -1861,7 +1863,7 @@ SEC("tracepoint/syscalls/sys_enter_execveat")
 int trace_sys_enter_execveat(struct syscall_enter_ctx *ctx)
 {
     TRACE_TP_ARGS(a, ctx);
-    return sys_enter_execveat_args(a);
+    return sys_enter_execveat_args(a, 0);
 }
 
 #if TRACE_KSYSCALL
@@ -1869,7 +1871,7 @@ SEC("kprobe/sys_execveat")
 int trace_ksys_execveat(struct pt_regs *ctx)
 {
     TRACE_KSYSCALL_ARGS(a, ctx);
-    return sys_enter_execveat_args(a);
+    return sys_enter_execveat_args(a, 0);
 }
 #endif
 
@@ -2273,7 +2275,7 @@ int trace_sys_exit_creat(struct syscall_exit_ctx *ctx)
 
 /* ── unlink event: unlinkat() and unlink() ───────────────────────────────── */
 static __always_inline int
-trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
+trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags, __u32 call)
 {
     if (!should_trace(TRACE_EVENT_UNLINK, SEV_LOW))
         return 0;
@@ -2284,10 +2286,15 @@ trace_unlink_path(__u32 dirfd, const char *fn, __u32 flags)
     evt->detail = dirfd;
     evt->flags  = flags;
 
+    trace_mark_call(evt, call);
     trace_read_path(evt, dirfd, fn);
 
     bump_stat(TRACE_EVENT_UNLINK);
-    return trace_path_submit(evt, fn, 0);
+    if (!call)
+        return trace_path_submit(evt, fn, 0);
+    enforce_check(evt); /* a 32-bit call has no exit probe to wait for */
+    submit_event(evt);
+    return 0;
 }
 
 /* The exit side of the path calls: a path the entry probe could not read
@@ -2367,7 +2374,7 @@ int trace_sys_exit_lchown(void *ctx)
 static __always_inline int sys_enter_unlinkat_args(const __u64 *a)
 {
     /* args[0]=dfd, args[1]=pathname, args[2]=flags */
-    return trace_unlink_path((__u32)a[0], (const char *)a[1], (__u32)a[2]);
+    return trace_unlink_path((__u32)a[0], (const char *)a[1], (__u32)a[2], 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_unlinkat")
@@ -2389,7 +2396,7 @@ int trace_ksys_unlinkat(struct pt_regs *ctx)
 static __always_inline int sys_enter_unlink_args(const __u64 *a)
 {
     /* args[0]=pathname */
-    return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0);
+    return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0, 0);
 }
 
 SEC("tracepoint/syscalls/sys_enter_unlink")
@@ -2458,7 +2465,7 @@ trace_rename_paths(__u32 old_dirfd, const char *old_name, __u32 new_dirfd,
     bump_stat(TRACE_EVENT_RENAME);
     if (!call)
         return trace_path_submit(evt, old_name, new_name);
-    enforce_check(evt); /* a link has no exit probe to wait for */
+    enforce_check(evt); /* a link and a 32-bit call have no exit probe to wait for */
     submit_event(evt);
     return 0;
 }
@@ -3912,10 +3919,41 @@ static __always_inline int trace_abi32(struct pt_regs *ctx)
     return 0;
 }
 
+/* The calls of a 32-bit program that run, delete or rename a file, by their i386 number.
+ * The kernel takes the lower half of each register. */
+static __always_inline int trace_ia32(struct pt_regs *ctx)
+{
+    struct pt_regs *regs = (struct pt_regs *)ctx->di;
+    __u64 a[5] = { (__u32)BPF_CORE_READ(regs, bx), (__u32)BPF_CORE_READ(regs, cx),
+                   (__u32)BPF_CORE_READ(regs, dx), (__u32)BPF_CORE_READ(regs, si),
+                   (__u32)BPF_CORE_READ(regs, di) };
+    trace_abi32(ctx);
+    switch ((__u32)BPF_CORE_READ(regs, orig_ax)) {
+    case 11: /* execve */
+        return sys_enter_execve_args(a, TRACE_CALL_IA32);
+    case 358: /* execveat */
+        return sys_enter_execveat_args(a, TRACE_CALL_IA32);
+    case 10: /* unlink */
+        return trace_unlink_path(TRACE_AT_FDCWD, (const char *)a[0], 0, TRACE_CALL_IA32);
+    case 301: /* unlinkat */
+        return trace_unlink_path(a[0], (const char *)a[1], a[2], TRACE_CALL_IA32);
+    case 38: /* rename */
+        return trace_rename_paths(TRACE_AT_FDCWD, (const char *)a[0], TRACE_AT_FDCWD,
+                                  (const char *)a[1], 0, TRACE_CALL_IA32);
+    case 302: /* renameat */
+        return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], 0,
+                                  TRACE_CALL_IA32);
+    case 353: /* renameat2 */
+        return trace_rename_paths(a[0], (const char *)a[1], a[2], (const char *)a[3], a[4],
+                                  TRACE_CALL_IA32);
+    }
+    return 0;
+}
+
 SEC("kprobe/ia32_sys_call")
 int trace_ia32_sys_call(struct pt_regs *ctx)
 {
-    return trace_abi32(ctx);
+    return trace_ia32(ctx);
 }
 
 /* The 32-bit functions of the traced calls (ia32Syscalls), for a kernel that allows no
@@ -3923,7 +3961,7 @@ int trace_ia32_sys_call(struct pt_regs *ctx)
 SEC("kprobe.multi")
 int trace_ia32_sys_functions(struct pt_regs *ctx)
 {
-    return trace_abi32(ctx);
+    return trace_ia32(ctx);
 }
 
 SEC("kprobe/x32_sys_call")

@@ -397,6 +397,7 @@ func TestKernelTraceTerminalOwner(t *testing.T) {
 // for a 64-bit program, in either code segment, LOW for a 32-bit one.
 func TestKernelTraceForeignCalls(t *testing.T) {
 	coll, events := attachedTrace(t)
+	setTraceCtl(t, coll, traceOpenCtl{Late: 1})
 	table, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		t.Fatal(err)
@@ -487,6 +488,79 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 			}
 			if len(got) != 1 || !strings.HasSuffix(got[0], ":9 [seen when the kernel connected]") {
 				t.Errorf("family %d: %q", family, got)
+			}
+		}
+	})
+
+	t.Run("32-bit calls on files", func(t *testing.T) {
+		if !functions["ia32_sys_call"] {
+			t.Skip("this kernel has no ia32_sys_call")
+		}
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		below := filepath.Join(dir, "below")
+		if err := os.Mkdir(below, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirfd, err := unix.Open(below, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = unix.Close(dirfd) }()
+		const at = ^uint32(99) // AT_FDCWD
+		fd := uint32(dirfd)
+		type memory struct {
+			text func(string) uint32    // the address of a string
+			list func(...uint32) uint32 // of an array of 32-bit pointers
+		}
+		argv := func(m memory) uint32 { return m.list(m.text("x"), m.text("one"), m.text("two")) }
+		for _, tc := range []struct {
+			tracedCall
+			number uint32
+			args   func(m memory) []uint32
+		}{
+			{tracedCall{name: "execve", typ: TraceExecve, sev: SevLow, path: "/no-such-file", args: "one two"}, 11,
+				func(m memory) []uint32 { return []uint32{m.text("/no-such-file"), argv(m)} }},
+			{tracedCall{name: "execveat", typ: TraceExecveat, sev: SevLow, path: "/no-such-file", args: "one two"}, 358,
+				func(m memory) []uint32 { return []uint32{at, m.text("/no-such-file"), argv(m), 0, 0} }},
+			{tracedCall{name: "unlink", typ: TraceUnlink, sev: SevLow, path: dir + "/no-such-file"}, 10,
+				func(m memory) []uint32 { return []uint32{m.text("no-such-file")} }},
+			{tracedCall{name: "unlinkat", typ: TraceUnlink, sev: SevLow, path: below + "/no-such-file"}, 301,
+				func(m memory) []uint32 { return []uint32{fd, m.text("no-such-file"), 0} }},
+			{tracedCall{name: "rename", typ: TraceRename, sev: SevLow, path: dir + "/old", args: "/new"}, 38,
+				func(m memory) []uint32 { return []uint32{m.text("old"), m.text("/new")} }},
+			{tracedCall{name: "renameat", typ: TraceRename, sev: SevLow, path: "/old", args: below + "/new"}, 302,
+				func(m memory) []uint32 { return []uint32{at, m.text("/old"), fd, m.text("new")} }},
+			{tracedCall{name: "renameat2", typ: TraceRename, sev: SevLow, path: "/old", args: "/new"}, 353,
+				func(m memory) []uint32 { return []uint32{at, m.text("/old"), at, m.text("/new"), 0} }},
+			{tracedCall{name: "path not in memory", typ: TraceUnlink, sev: SevLow}, 10,
+				func(memory) []uint32 { return []uint32{4096} }},
+			{tracedCall{name: "brk is no such call", typ: TraceUnlink, none: true}, brk,
+				func(memory) []uint32 { return []uint32{0} }},
+		} {
+			tc.call = 25
+			tc.do = machineCode(t, func(page uint32) []byte {
+				code := make([]byte, 256)
+				m := memory{func(s string) uint32 {
+					code = append(append(code, s...), 0)
+					return page + uint32(len(code)-len(s)-1)
+				}, func(addrs ...uint32) uint32 {
+					first := page + uint32(len(code))
+					for _, a := range append(addrs, 0) {
+						code = binary.LittleEndian.AppendUint32(code, a)
+					}
+					return first
+				}}
+				call := int80(tc.number, tc.args(m)...)
+				// bts rbx,40; bts rcx,40: the kernel takes the lower half of a register.
+				copy(code, aroundInt80(slices.Insert(call, len(call)-2, 0x48, 0x0f, 0xba, 0xeb, 40, 0x48, 0x0f, 0xba, 0xe9, 40)))
+				return code
+			})
+			if msg := matchCall(events, tc.tracedCall); msg != "" {
+				t.Errorf("%s: %s", tc.name, msg)
 			}
 		}
 	})

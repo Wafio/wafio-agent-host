@@ -145,6 +145,7 @@ func TestFullCoverageKillsForWhatIsCertain(t *testing.T) {
 		{"pkey_mprotect", "mprotect", "", call(TraceMprotect, 7), ActionKill},
 		{"tgkill", "kill", "", call(TraceKill, 13), ActionKill},
 		{"connection without connect()", "connect", "", call(TraceConnect, 24), ActionKill},
+		{"32-bit unlink", "unlink", "/etc/", ringRecord(TraceUnlink, SevLow, 25<<traceEvtCallShift, 0, "/etc/x"), ActionKill},
 		{"mmap", "mprotect", "", call(TraceMprotect, traceCallMmap), ActionAlert},
 		{"dup2", "dup3", "", call(TraceDup, traceCallDup2), ActionAlert},
 		{"tkill", "kill", "", call(TraceKill, traceCallTkill), ActionAlert},
