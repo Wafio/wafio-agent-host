@@ -234,17 +234,16 @@ func TestKernelTraceCalls(t *testing.T) {
 		{name: "connect is not a send that connects", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 21, none: true},
 		{name: "connect is recorded once", do: func() { _ = unix.Connect(socket(unix.AF_INET, unix.SOCK_STREAM, 0), to) }, typ: TraceConnect, call: 24, none: true},
 		{name: "connect through io_uring", do: func() {
-			_ = uringCall(16, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+			_ = uringCall(uringConnect, false, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
 		{name: "connect in a worker of io_uring", do: func() {
-			_ = uringCall(16, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
+			_ = uringCall(uringConnect, true, socket(unix.AF_INET, unix.SOCK_STREAM, 0), unsafe.Pointer(&sa), unix.SizeofSockaddrInet4)
 		}, typ: TraceConnect, call: 24},
 		{name: "connect through io_uring at the end of a connect", do: func() {
 			// The poll of the listening socket is over, and its successor starts, when the
 			// connection of this thread arrives there.
-			const poll, connect = 6, 16
-			wait, err := uringSubmit(uringRequest{op: poll, flags: uringLink, fd: listener, poll: unix.POLLIN},
-				uringRequest{op: connect, fd: socket(unix.AF_INET, unix.SOCK_STREAM, 0), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4})
+			_, wait, err := uringSubmit(uringRequest{op: uringPollAdd, flags: uringLink, fd: listener, poll: unix.POLLIN},
+				uringRequest{op: uringConnect, fd: socket(unix.AF_INET, unix.SOCK_STREAM, 0), addr: unsafe.Pointer(&sa), off: unix.SizeofSockaddrInet4})
 			if err != nil {
 				t.Fatal(err)
 			}

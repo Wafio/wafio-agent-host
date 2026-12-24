@@ -40,22 +40,28 @@ func TestTraceOpenAsked(t *testing.T) {
 	out := runNativeC(t, "trace_open_asked", runningCallHarness(t)+`
 int main(void) {
   static struct nameidata first, below = { &first };
-  static const struct { const char *name; struct nameidata *walk; __u32 flags; unsigned long nr; long ax; int asked; } cases[] = {
+  static const struct { const char *name; struct nameidata *walk; __u32 flags; unsigned long nr; long ax; int asked; __u32 open; } cases[] = {
     { "open", &first, 0, 2, -38, 1 }, { "openat", &first, 0, 257, -38, 1 }, { "openat2", &first, 0, 437, -38, 1 },
     { "openat of an x32 program", &first, 0, 257 | TRACE_X32_SYSCALL_BIT, -38, 1 },
     { "32-bit open", &first, 0, 5, -38, 1 }, { "32-bit openat", &first, 0, 295, -38, 1 },
     { "open_by_handle_at", &first, 0, 304, -38, 1 }, { "32-bit open_by_handle_at", &first, 0, 342, -38, 1 },
-    { "io_uring_enter", &first, 0, 426, -38, 1 }, { "io_uring after a read", &first, 0, 0, 5, 1 },
+    { "acct", &first, 0, 163, -38, 1 }, { "swapon", &first, 0, 167, -38, 1 }, { "swapoff", &first, 0, 168, -38, 1 },
+    { "32-bit swapoff", &first, 0, 115, -38, 1 },
+    { "io_uring in io_uring_enter", &first, 0, 426, -38, 1, 0x800 }, { "io_uring in io_uring_register", &first, 0, 427, -38, 1, 0x800 },
+    { "io_uring in an exec", &first, 0, 59, -38, 1, 0x800 }, { "io_uring in a traced call", &first, 0, 110, -38, 1, 0x800 },
+    { "io_uring after a read", &first, 0, 0, 5, 1, 0x800 },
     { "worker of io_uring", &first, 0, 0, 0, 1 },
     { "read of a fanotify event", 0, 0, 0, -38, 0 }, { "read of one through io_uring", 0, 0, 426, -38, 0 },
     { "path of the kernel in an ioctl", &first, 0, 16, -38, 0 }, { "path below an open", &below, 0, 257, -38, 0 },
+    { "path of the kernel in io_uring_enter", &first, 0, 426, -38, 0 }, { "path of the kernel in a mount", &first, 0, 165, -38, 0 },
+    { "path of the kernel in an exec", &first, 0, 59, -38, 0 }, { "path of the kernel in finit_module", &first, 0, 313, -38, 0 },
     { "core dump", &first, 0x400, 0, 5, 0 },
   };
   for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
     *saved = (struct pt_regs){ .ax = cases[i].ax, .orig_ax = cases[i].nr, .cs = 0x33 };
     task.nameidata = cases[i].walk;
     task.flags = cases[i].flags;
-    if (trace_open_asked() != cases[i].asked)
+    if (trace_open_asked(cases[i].open) != cases[i].asked)
       printf("%s: asked %d\n", cases[i].name, !cases[i].asked);
   }
   return 0;
@@ -69,7 +75,7 @@ int main(void) {
 // runningCallHarness is the C of the tests above: a thread with its saved registers.
 func runningCallHarness(t *testing.T) string {
 	return `typedef uint8_t __u8; typedef uint16_t __u16; typedef uint32_t __u32; typedef uint64_t __u64;
-` + bpfSourceDefines(t, "wafio_trace.c", "TRACE_NR_", "TRACE_NO_", "TRACE_ENOSYS", "TRACE_X32_", "TRACE_PF_") + bpfSourceStruct(t, "wafio_trace.c", "trace_running") + `
+` + bpfSourceDefines(t, "wafio_trace.c", "TRACE_NR_", "TRACE_NO_", "TRACE_ENOSYS", "TRACE_O_NONBLOCK", "TRACE_X32_", "TRACE_PF_") + bpfSourceStruct(t, "wafio_trace.c", "trace_running") + `
 struct pt_regs { unsigned long di, ax, orig_ax, cs; };
 struct nameidata { struct nameidata *saved; };
 struct task_struct { void *stack; struct nameidata *nameidata; __u32 flags; };

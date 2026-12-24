@@ -1677,6 +1677,7 @@ static __always_inline int trace_running_call(struct trace_running *c)
  * the thread that opens, before the open of the file system, which may wait. */
 #define TRACE_FMODE_EXEC      0x20       /* in f_flags: an exec opens the file */
 #define TRACE_FMODE_NOACCOUNT 0x20000000 /* overlayfs opens the file behind its own */
+#define TRACE_O_NONBLOCK      0x800
 #define TRACE_PF_KTHREAD      0x00200000
 #define TRACE_PF_SIGNALED     0x00000400
 #define TRACE_PATH_NAMES      64 /* names and mounts of a path */
@@ -1684,8 +1685,12 @@ static __always_inline int trace_running_call(struct trace_running *c)
 /* Whether a call of the program named the file it opens here, by path or by handle: the
  * thread walks a path, and not one that the kernel opens below the first. The kernel also
  * opens files for a program that asked for something else: a fanotify event brings one to
- * its reader, a dying process writes its core. */
-static __always_inline int trace_open_asked(void)
+ * its reader, a dying process writes its core.
+ * io_uring opens in any call that runs its work, not in io_uring_enter alone: in
+ * io_uring_register and exec, which wait for its requests, in an ioctl that runs a virtual
+ * machine and where a tracer stops a call. There it does not block, which no kernel code
+ * that opens a path of its own asks for. */
+static __always_inline int trace_open_asked(__u32 flags)
 {
     struct task_struct *task = (void *)bpf_get_current_task();
     struct nameidata *walk = BPF_CORE_READ(task, nameidata);
@@ -1693,13 +1698,13 @@ static __always_inline int trace_open_asked(void)
     if (!walk || BPF_CORE_READ(walk, saved) ||
         (BPF_CORE_READ(task, flags) & TRACE_PF_SIGNALED) || !trace_running_call(&call))
         return 0;
-    if (call.nr == TRACE_NO_CALL)
-        return 1; /* io_uring */
+    if ((flags & TRACE_O_NONBLOCK) || call.nr == TRACE_NO_CALL /* a worker, or after a call */)
+        return 1;
     switch ((__u32)call.nr & ~TRACE_X32_SYSCALL_BIT) {
-    /* open, creat, openat, openat2, open_by_handle_at, acct, swapon, io_uring_enter */
-    case 2: case 85: case 257: case 437: case 304: case 163: case 167: case 426:
+    /* open, creat, openat, openat2, open_by_handle_at, acct, swapon, swapoff */
+    case 2: case 85: case 257: case 437: case 304: case 163: case 167: case 168:
     /* the same of a 32-bit program, where another number */
-    case 5: case 8: case 295: case 342: case 51: case 87:
+    case 5: case 8: case 295: case 342: case 51: case 87: case 115:
         return 1;
     }
     return 0;
@@ -1879,7 +1884,7 @@ int trace_opened_file(struct pt_regs *ctx)
     evt->proc_flags |= nameless;
     evt->flags = flags;
     evt->detail = TRACE_AT_FDCWD;
-    trace_mark_call(evt, trace_open_asked() ? TRACE_CALL_OPENED : TRACE_CALL_UNASKED);
+    trace_mark_call(evt, trace_open_asked(flags) ? TRACE_CALL_OPENED : TRACE_CALL_UNASKED);
     bump_stat(TRACE_EVENT_OPEN);
     submit_event_routed(evt, 1);
     return 0;

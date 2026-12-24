@@ -293,8 +293,9 @@ func TestKernelOpenedFileNames(t *testing.T) {
 }
 
 // A Kill policy with full coverage kills for a file behind a link, also while the open of
-// a FIFO still waits, and for one opened by a handle. It does not kill a protected process,
-// and not one that a fanotify event brings the file to.
+// a FIFO still waits, and for one opened by a handle or by io_uring, in whatever call the
+// kernel runs that. It does not kill a protected process, and not one that a fanotify event
+// brings the file to.
 func TestKernelOpenedFileKills(t *testing.T) {
 	const guarded = "/wafio-guarded" // a protected program has to be where only root can write
 	tm, dir := openedFileLab(t, TraceManagerConfig{ProtectedExePaths: []string{guarded}})
@@ -324,6 +325,11 @@ func TestKernelOpenedFileKills(t *testing.T) {
 			{testBinary(t), "link", "kill", " [reached "},
 			{testBinary(t), "fifo", "kill", " [reached "},
 			{testBinary(t), "handle", "kill", " [seen when the kernel opened "},
+			{testBinary(t), "wait", "kill", " [seen when the kernel opened "},
+			{testBinary(t), "register", "kill", " [seen when the kernel opened "},
+			{testBinary(t), "read", "kill", " [seen when the kernel opened "},
+			{testBinary(t), "exec-ring", "kill", " [seen when the kernel opened "},
+			{testBinary(t), "traced", "kill", " [seen when the kernel opened "},
 			{guarded, "link", "", " [reached "},
 			{testBinary(t), "fanotify", "alert", " [opened by the kernel, "},
 			{testBinary(t), "scanner", "alert", " [opened by the kernel, "},
@@ -577,11 +583,14 @@ func TestOpenedFileHelper(t *testing.T) {
 		}
 	case "long":
 		if path, err = unix.BytePtrFromString(filepath.Join(dir, "watched", strings.Repeat("n", 255))); err == nil {
-			err = uringCall(18, false, cwd, unsafe.Pointer(path), 0)
+			err = uringCall(uringOpenat, false, cwd, unsafe.Pointer(path), 0)
 		}
 	case "uring", "worker":
-		const openat = 18
-		err = uringCall(openat, how == "worker", cwd, unsafe.Pointer(path), 0)
+		err = uringCall(uringOpenat, how == "worker", cwd, unsafe.Pointer(path), 0)
+	case "wait", "register", "read", "exec-ring", "traced":
+		err = uringOpenIn(how, uringRequest{op: uringOpenat, fd: cwd, addr: unsafe.Pointer(path)})
+	case "tracer":
+		err = traceUntilWork(dir)
 	case "late":
 		err = lateOpen(t, dir)
 	case "deep":
@@ -648,8 +657,12 @@ type uringRequest struct {
 }
 
 const (
-	uringLink  = 1 << 2 // IOSQE_IO_LINK: the next request starts when this one is done
-	uringAsync = 1 << 4 // IOSQE_ASYNC
+	uringFixed    = 1 << 0 // IOSQE_FIXED_FILE: uringSubmit registers fd
+	uringLink     = 1 << 2 // IOSQE_IO_LINK: the next request starts when this one is done
+	uringHardLink = 1 << 3 // IOSQE_IO_HARDLINK: also when this one fails, as a timeout does
+	uringAsync    = 1 << 4 // IOSQE_ASYNC
+
+	uringPollAdd, uringSendmsg, uringTimeout, uringAccept, uringConnect, uringOpenat = 6, 9, 11, 13, 16, 18
 )
 
 // uringCall runs an operation of io_uring on a descriptor, in this thread or in a worker
@@ -659,34 +672,43 @@ func uringCall(op byte, worker bool, fd int, addr unsafe.Pointer, off uint64) er
 	if worker {
 		request.flags = uringAsync
 	}
-	wait, err := uringSubmit(request)
+	_, wait, err := uringSubmit(request)
 	if err != nil {
 		return err
 	}
 	return wait()
 }
 
-// uringSubmit hands one or two requests to io_uring. wait returns their first error.
-func uringSubmit(requests ...uringRequest) (wait func() error, err error) {
+// uringSubmit hands one or two requests to a new io_uring, in ring. wait returns their
+// first error.
+func uringSubmit(requests ...uringRequest) (ring uintptr, wait func() error, err error) {
 	const getEvents, sqes = 1, 0x10000000
 	n := uint32(len(requests))
 	var params [120]byte
 	ring, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, uintptr(n), uintptr(unsafe.Pointer(&params)), 0)
 	if errno != 0 {
-		return nil, errno
+		return 0, nil, errno
 	}
 	le := binary.LittleEndian
 	const sqTail, sqArray, cqCQEs = 44, 64, 100 // offsets in params
 	array, cqes := le.Uint32(params[sqArray:]), le.Uint32(params[cqCQEs:])
 	queue, err := unix.Mmap(int(ring), 0, int(max(array+4*n, cqes+2*16*n)), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	entries, err := unix.Mmap(int(ring), sqes, 64*int(n), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	for i, r := range requests {
+		if r.flags&uringFixed != 0 {
+			const registerFiles = 2
+			file := int32(r.fd)
+			if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_REGISTER, ring, registerFiles, uintptr(unsafe.Pointer(&file)), 1, 0, 0); errno != 0 {
+				return 0, nil, errno
+			}
+			r.fd = 0
+		}
 		entry := entries[64*i:]
 		entry[0], entry[1] = r.op, r.flags
 		le.PutUint32(entry[4:], uint32(r.fd))
@@ -704,9 +726,9 @@ func uringSubmit(requests ...uringRequest) (wait func() error, err error) {
 		return nil
 	}
 	if err := enter(n, 0); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return func() error {
+	return ring, func() error {
 		defer func() { _ = errors.Join(unix.Munmap(queue), unix.Munmap(entries), unix.Close(int(ring))) }()
 		if err := enter(0, n); err != nil {
 			return err
@@ -735,7 +757,7 @@ func fanotifyRead(dir, file string, uring bool) error {
 	event := make([]byte, 4096)
 	if uring {
 		const read = 22
-		wait, err := uringSubmit(uringRequest{op: read, fd: group, addr: unsafe.Pointer(&event[0]), size: uint32(len(event))})
+		_, wait, err := uringSubmit(uringRequest{op: read, fd: group, addr: unsafe.Pointer(&event[0]), size: uint32(len(event))})
 		if err != nil {
 			return err
 		}
@@ -745,6 +767,139 @@ func fanotifyRead(dir, file string, uring bool) error {
 	}
 	_, err = unix.Read(group, event)
 	return err
+}
+
+// uringOpenIn has io_uring open a file in this thread while the thread is in a system call,
+// or at the end of it: the open waits for a timeout, or for a poll that ends there.
+func uringOpenIn(how string, open uringRequest) error {
+	event, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	var ends [2]int
+	if err := unix.Pipe(ends[:]); err != nil {
+		return err
+	}
+	timeout := unix.Timespec{Nsec: 50e6}
+	first := uringRequest{op: uringTimeout, flags: uringHardLink, fd: -1, addr: unsafe.Pointer(&timeout), size: 1}
+	switch how {
+	case "register":
+		first = uringRequest{op: uringPollAdd, flags: uringFixed | uringLink, fd: event, poll: unix.POLLIN}
+	case "exec-ring", "traced":
+		first = uringRequest{op: uringPollAdd, flags: uringHardLink, fd: event, poll: unix.POLLIN}
+	}
+	ring, wait, err := uringSubmit(first, open)
+	if err != nil {
+		return err
+	}
+	after := func(d time.Duration, fd int) { time.AfterFunc(d, func() { _, _ = unix.Write(fd, eventOne[:]) }) }
+	switch how {
+	case "register": // waits until nothing uses the registered file
+		const unregisterFiles = 3
+		after(50*time.Millisecond, event)
+		_, _, _ = unix.Syscall6(unix.SYS_IO_URING_REGISTER, ring, unregisterFiles, 0, 0, 0, 0)
+	case "read":
+		after(500*time.Millisecond, ends[1])
+		_, _ = unix.Read(ends[0], make([]byte, 8))
+	case "exec-ring": // ends the poll, and starts what is linked to it
+		return unix.Exec("/bin/sh", []string{"sh", "-c", "read end; exit 0"}, nil)
+	case "traced":
+		if err := tracedGetppid(event); err != nil {
+			return err
+		}
+	}
+	if err := wait(); err != unix.ETIME {
+		return err
+	}
+	return nil
+}
+
+// eventOne is what a writer adds to an eventfd.
+var eventOne = [8]byte{1}
+
+// tracedGetppid calls getppid under a tracer until that is done (traceUntilWork). A filter
+// stops the call for the tracer a second time, before it runs.
+func tracedGetppid(event int) error {
+	tracer := openedFileCommand("/proc/self/exe", strconv.Itoa(unix.Gettid()), "tracer")
+	tracer.ExtraFiles = []*os.File{os.NewFile(uintptr(event), "event")}
+	start, err := tracer.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(tracer.Start(), answerCall(unix.SYS_GETPPID, unix.SECCOMP_RET_TRACE), start.Close()); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- tracer.Wait() }()
+	for {
+		_, _, _ = unix.Syscall(unix.SYS_GETPPID, 0, 0, 0)
+		select {
+		case err := <-done:
+			return err
+		default:
+		}
+	}
+}
+
+// traceUntilWork stops the thread of tracedGetppid at the entry of the call, gives io_uring
+// work for it, and lets it go on to the stop of the filter, on the way to which the kernel
+// does that work.
+func traceUntilWork(thread string) error {
+	_, _ = io.Copy(io.Discard, os.Stdin) // the start
+	tid, err := strconv.Atoi(thread)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(unix.PtraceSeize(tid), unix.PtraceInterrupt(tid)); err != nil {
+		return err
+	}
+	const atCall = unix.SIGTRAP | 0x80 // PTRACE_O_TRACESYSGOOD
+	for worked := false; ; {
+		var status unix.WaitStatus
+		if _, err := unix.Wait4(tid, &status, unix.WALL, nil); err != nil || !status.Stopped() {
+			return err // killed
+		}
+		if worked {
+			return unix.PtraceDetach(tid)
+		}
+		if err := unix.PtraceSetOptions(tid, unix.PTRACE_O_TRACESECCOMP|unix.PTRACE_O_TRACESYSGOOD); err != nil {
+			return err
+		}
+		signal := status.StopSignal()
+		if signal == atCall {
+			var regs unix.PtraceRegs
+			if err := unix.PtraceGetRegs(tid, &regs); err != nil {
+				return err
+			}
+			if worked = regs.Orig_rax == unix.SYS_GETPPID && -int64(regs.Rax) == int64(unix.ENOSYS); worked {
+				if _, err := unix.Write(3, eventOne[:]); err != nil {
+					return err
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		if signal == atCall || signal == unix.SIGTRAP {
+			signal = 0
+		}
+		if err := unix.PtraceSyscall(tid, int(signal)); err != nil {
+			return err
+		}
+	}
+}
+
+// answerCall has a seccomp filter of this thread answer a system call.
+func answerCall(call, answer uint32) error {
+	filter := []unix.SockFilter{
+		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS}, // the number of the call
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: call},
+		{Code: unix.BPF_RET | unix.BPF_K, K: answer},
+		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
+	}
+	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
+	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&program))); errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // lateOpen opens the FIFO by a path on a page the thread never touched and writes another
