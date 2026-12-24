@@ -5,8 +5,13 @@ package ebpf
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
+	"log"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // ringRecord is a record as the kernel writes it, with the fields the kill scope
@@ -105,6 +110,82 @@ func TestStoredPoliciesKeepTheirScope(t *testing.T) {
 					t.Errorf("action %d of policy %d, effects %+v, log %+v", evt.Action, evt.PolicyID, got, log)
 				}
 			})
+		}
+	}
+}
+
+// The event of a call that gives no right on the host is reported LOW. A policy or a
+// kill chain judges the severity that the call has on the host, and an event that one
+// of them acted on keeps it.
+func TestNoHostRightIsReportedLow(t *testing.T) {
+	const mark = traceEvtNoHostRight
+	setuid := func(marks uint32) []byte {
+		b := ringRecord(TraceSetuid, SevCritical, marks, 0, "")
+		binary.LittleEndian.PutUint32(b[16:], 1<<30)           // no process has this PID
+		binary.LittleEndian.PutUint64(b[TraceEventSize-8:], 1) // process_start_ns
+		return b
+	}
+	chown := ringRecord(TraceChown, SevHigh, mark, atFDCWDDetail, "/etc/x")
+	alerted := setuid(mark)
+	binary.LittleEndian.PutUint32(alerted[1408:], ActionAlert) // by a kernel rule
+
+	for _, tc := range []struct {
+		name     string
+		record   []byte
+		event    string // of the policy, "" for any
+		action   string // of the policy, "" for no policy
+		min      string
+		severity uint32
+		want     uint32
+	}{
+		{name: "no policy", record: setuid(mark), severity: SevLow},
+		{name: "a call on the host", record: setuid(0), severity: SevCritical},
+		{name: "kernel rule", record: alerted, severity: SevCritical, want: ActionAlert},
+		{name: "alert that names the severity", record: setuid(mark), action: "alert", min: "critical", severity: SevCritical, want: ActionAlert},
+		{name: "simulate that names the severity", record: chown, action: "simulate", min: "high", severity: SevHigh, want: ActionSimulate},
+		{name: "kill that names the severity", record: chown, action: "kill", min: "high", severity: SevHigh, want: ActionKill},
+		{name: "policy on another event", record: setuid(mark), event: "chown", action: "alert", severity: SevLow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tm := &TraceManager{policyEngine: NewPolicyEngine()}
+			if tc.action != "" {
+				p := EnforcementPolicy{Name: "p", Enabled: true, Action: tc.action, KillAcknowledged: true, MinSeverity: tc.min}
+				if tc.event != "" {
+					p.EventTypes = []string{tc.event}
+				}
+				addPolicy(t, tm.policyEngine, p)
+			}
+			evt, err := decodeTraceRecord(tc.record, 0, "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got recordedEffects
+			tm.applyStored(tc.record, &evt, got.effects())
+			if evt.Severity != tc.severity || evt.SeverityName != severityName(tc.severity) || evt.Action != tc.want {
+				t.Errorf("severity %d (%s), action %d; want %d and %d", evt.Severity, evt.SeverityName, evt.Action, tc.severity, tc.want)
+			}
+		})
+	}
+
+	// Both steps of the chain want a critical event.
+	tm := NewTraceManager(TraceManagerConfig{}, log.New(io.Discard, "", 0))
+	step := tracefilter.CorrelationStage{Within: time.Minute, Conditions: []tracefilter.CorrelationCondition{
+		cond("event_name", "eq", "setuid"), cond("severity", "eq", SevCritical),
+	}}
+	tm.correlation.Store(tracefilter.NewCorrelationEngine(&tracefilter.CorrelationRule{
+		ID: "c", Name: "Chain", Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute,
+		Action: tracefilter.CorrelationActionKill, Stages: []tracefilter.CorrelationStage{step, step},
+	}))
+	for i, want := range []struct{ severity, action uint32 }{{SevLow, ActionMonitor}, {SevCritical, ActionKill}} {
+		record := setuid(mark)
+		evt, err := decodeTraceRecord(record, 0, "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got recordedEffects
+		tm.applyStored(record, &evt, got.effects())
+		if evt.Severity != want.severity || evt.Action != want.action {
+			t.Errorf("chain step %d: severity %d, action %d; want %v", i, evt.Severity, evt.Action, want)
 		}
 	}
 }

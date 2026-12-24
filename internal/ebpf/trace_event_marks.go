@@ -22,6 +22,8 @@ import (
 //     other than the one in Filename follows the event (openedFile).
 //   - traceEvtNameless (TRACE_EVT_NAMELESS): the path of that file is not known. A handle
 //     opened it, or the path is longer than the kernel records.
+//   - traceEvtNoHostRight (TRACE_EVT_NO_HOST_RIGHT): the call was made in a user
+//     namespace and gives no right on the host (reportNoHostRight).
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
@@ -31,6 +33,8 @@ const (
 	traceEvtFile      uint32 = 1 << 15
 	traceEvtNameless  uint32 = 1 << 16
 	traceEvtCallShift        = 24
+
+	traceEvtNoHostRight uint32 = 1 << 17
 
 	traceFilenameOff = 96  // struct wafio_event.filename
 	traceArgsOff     = 352 // struct wafio_event.args
@@ -244,6 +248,15 @@ func eventMarks(sample []byte) recordMarks {
 		return recordMarks{}
 	}
 	return recordMarks{flags: binary.LittleEndian.Uint32(sample[TraceEventSize:]), file: openedFile(sample)}
+}
+
+// reportNoHostRight makes the event of a call that gives no right on the host LOW.
+// The record has the severity that the call has on the host, so that policies and kill
+// chains judge it first; an event that one of them acted on keeps it.
+func reportNoHostRight(evt *TraceEvent, marks recordMarks) {
+	if marks.flags&traceEvtNoHostRight != 0 && evt.Action == ActionMonitor {
+		evt.Severity, evt.SeverityName = SevLow, severityName(SevLow)
+	}
 }
 
 // policyView is the event of a ring record as stored policies and kill chains see

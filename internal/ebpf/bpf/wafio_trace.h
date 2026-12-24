@@ -337,6 +337,10 @@ struct wafio_event {
 /* open events: the path of the file is not known. A handle opened it while its directory
  * was not in memory, or the path is longer than trace_file_path records. */
 #define TRACE_EVT_NAMELESS        (1u << 16)
+/* The call gives no right on the host: setuid(0), setgid(0) or fchownat to root in a user
+ * namespace whose ID 0 is not the host's root. severity stays that of the call on the host,
+ * for policies and kill chains; the agent reports the event LOW when none of them acts on it. */
+#define TRACE_EVT_NO_HOST_RIGHT   (1u << 17)
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy
  * with full coverage matches it. */

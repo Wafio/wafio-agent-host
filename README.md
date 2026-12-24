@@ -640,6 +640,11 @@ second column do there to an owner, a mode or an ID has severity low. So has a n
 owner or mode of a pseudo terminal (`/dev/pts/<number>`) anywhere: `sudo`, `sshd`
 and `login` give a terminal to its user that way.
 
+`setuid(0)`, `setgid(0)` and `fchownat` to root are reported with severity low there
+too, when that ID 0 is not the host's root. Policies and kill chains judge these calls
+with the severity they have on the host, and an event that one of them acts on keeps
+it. A namespace with more than five ID ranges keeps the host's severities.
+
 Kill chains and enforcement policies with standard coverage match the calls in the
 first column. The events of the second column are recorded, go to the detection rules
 and match policies with full coverage (see "Coverage of a policy"). BPF-LSM denial

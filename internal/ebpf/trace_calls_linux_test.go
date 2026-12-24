@@ -704,7 +704,228 @@ func TestKernelTraceUserNamespace(t *testing.T) {
 	}
 }
 
-// userNamespaceCalls is what the root user of a namespace does in the test above.
+// Root of a user namespace that unpacks a package gets LOW for the IDs it sets to root,
+// its own and a file's. Policies see what the calls have on the host, and host root, also
+// as root of a namespace, gets that.
+func TestKernelTraceUserNamespacePackage(t *testing.T) {
+	pkg := os.Getenv("WAFIO_TEST_PACKAGE")
+	if pkg == "" {
+		t.Skip("WAFIO_TEST_PACKAGE names no package: the kernel lab sets it")
+	}
+	_, events := attachedTrace(t)
+	tm := &TraceManager{policyEngine: NewPolicyEngine()}
+
+	const cgroup = "/sys/fs/cgroup/wafio-itest-userns"
+	if err := os.Mkdir(cgroup, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(cgroup) })
+	cgroupFD, err := unix.Open(cgroup, unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(cgroupFD) })
+	var st unix.Stat_t
+	if err := unix.Fstat(cgroupFD, &st); err != nil {
+		t.Fatal(err)
+	}
+
+	// $0 is the package, $1 the directory. After the unpack, what a package script does:
+	// give files to root, set a set-ID bit, start a program as root, mount.
+	const script = `/bin/tar -xpzf "$0" -C "$1" && /bin/chown -R 0:0 "$1" && chmod 4755 "$1/bin/mount" &&
+		/bin/chroot --userspec=+0:+0 / /bin/true && mount -t tmpfs none "$1/usr"`
+	self, err := os.ReadFile("/proc/self/comm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		root  int // the host ID of the namespace's root, -1 without a namespace
+		lower bool
+	}{
+		{"host root", -1, false},
+		{"root of a user namespace", 100000, true},
+		{"root of a namespace with host root", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "package") // not t.TempDir: that one is closed to other users
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			cmd := exec.Command("sh", "-c", script, pkg, dir)
+			cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: cgroupFD, Cloneflags: syscall.CLONE_NEWNS}
+			if tc.root >= 0 {
+				if err := os.Chown(dir, tc.root, tc.root); err != nil {
+					t.Fatal(err)
+				}
+				ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: tc.root, Size: 65536}}
+				cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
+				cmd.SysProcAttr.UidMappings, cmd.SysProcAttr.GidMappings = ids, ids
+				cmd.SysProcAttr.GidMappingsEnableSetgroups = true
+				cmd.SysProcAttr.Credential = &syscall.Credential{}
+			}
+			// By event name, the highest severity over LOW: for policies and as reported.
+			over, reported := map[string]uint32{}, map[string]uint32{}
+			for _, sample := range ringSamples(t, events, cmd) {
+				r, err := ParseRawTraceEvent(sample)
+				if err != nil || r.CgroupID != st.Ino {
+					continue
+				}
+				evt, err := decodeTraceRecord(sample, 0, "t")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if evt.Comm == strings.TrimSpace(string(self)) {
+					continue // the start of the shell by this test
+				}
+				host := evt.Severity
+				var got recordedEffects
+				tm.applyStored(sample, &evt, got.effects())
+				if host > SevLow {
+					over[evt.EventName] = max(over[evt.EventName], host)
+				}
+				if evt.Severity > SevLow {
+					reported[evt.EventName] = max(reported[evt.EventName], evt.Severity)
+				}
+				if !tc.lower && (evt.Severity != host || r.ProcFlags&traceEvtNoHostRight != 0) {
+					t.Errorf("%s reported %d, has %d on the host, marks %#x: %s", evt.EventName, evt.Severity, host, r.ProcFlags, evt.Description)
+				}
+			}
+			// Host root asks for the IDs it has, which is no change.
+			want := map[string]uint32{"chown": SevHigh, "chmod": SevHigh, "mount": SevHigh}
+			wantReported := want
+			if tc.lower {
+				want = map[string]uint32{"chown": SevHigh, "chmod": SevHigh, "mount": SevHigh, "setuid": SevCritical, "setgid": SevHigh}
+				wantReported = map[string]uint32{"chmod": SevHigh, "mount": SevHigh}
+			}
+			if !maps.Equal(over, want) || !maps.Equal(reported, wantReported) {
+				t.Errorf("over LOW for policies %v, want %v; reported %v, want %v", over, want, reported, wantReported)
+			}
+		})
+	}
+}
+
+// In a user namespace a chown to root is reported LOW and the set-ID chmod after it HIGH,
+// with an idmapped mount where the kernel has them and without one elsewhere.
+func TestKernelTraceUserNamespaceSetID(t *testing.T) {
+	images := os.Getenv("WAFIO_TEST_IMAGE_DIR")
+	if images == "" {
+		t.Skip("WAFIO_TEST_IMAGE_DIR names no ext4 directory: the kernel lab sets it")
+	}
+	_, events := attachedTrace(t)
+	tm := &TraceManager{policyEngine: NewPolicyEngine()}
+
+	const root = 100000
+	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: root, Size: 65536}}
+	inNamespace := func(cmd *exec.Cmd) *exec.Cmd {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, UidMappings: ids, GidMappings: ids,
+			GidMappingsEnableSetgroups: true, Credential: &syscall.Credential{}}
+		return cmd
+	}
+	base, err := os.MkdirTemp(images, "userns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	data, view := filepath.Join(base, "data"), filepath.Join(base, "view")
+	if err := errors.Join(os.Chmod(base, 0o755), os.Mkdir(data, 0o755), os.Mkdir(view, 0o755),
+		os.WriteFile(filepath.Join(data, "f"), nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if idmapped(t, data, view, inNamespace(exec.Command("sleep", "60"))) {
+		var st unix.Stat_t
+		if err := unix.Stat(filepath.Join(view, "f"), &st); err != nil || st.Uid != root {
+			t.Fatalf("the idmapped mount shows uid %d: %v", st.Uid, err)
+		}
+	} else {
+		t.Log("no mount_setattr: without an idmapped mount")
+		view = data
+		if err := errors.Join(os.Chown(data, root, root), os.Chown(filepath.Join(data, "f"), root, root)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmd := inNamespace(exec.Command(testBinary(t), "-test.run=^TestTraceExecHelper$", "-test.count=1"))
+	cmd.Env = append(os.Environ(), execHelperEnv+"=setid "+filepath.Join(view, "f"))
+	var got []string
+	for _, sample := range ringSamples(t, events, cmd) {
+		r, err := ParseRawTraceEvent(sample)
+		if err != nil || int(r.PID) != cmd.Process.Pid || r.EventType != TraceChown && r.EventType != TraceChmod {
+			continue
+		}
+		evt, err := decodeTraceRecord(sample, 0, "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var effects recordedEffects
+		tm.applyStored(sample, &evt, effects.effects())
+		got = append(got, evt.EventName+" "+evt.SeverityName)
+	}
+	if want := []string{"chown low", "chmod high"}; !slices.Equal(got, want) {
+		t.Errorf("events %v, want %v", got, want)
+	}
+}
+
+// idmapped mounts src on dst with the IDs of the user namespace that holder starts its
+// process in, and reports false on a kernel without mount_setattr (before 5.12).
+func idmapped(t *testing.T, src, dst string, holder *exec.Cmd) bool {
+	t.Helper()
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Process.Kill(); _ = holder.Wait() }()
+	ns, err := os.Open(fmt.Sprintf("/proc/%d/ns/user", holder.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ns.Close()
+	tree, err := unix.OpenTree(unix.AT_FDCWD, src, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(tree)
+	err = unix.MountSetattr(tree, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_IDMAP, Userns_fd: uint64(ns.Fd())})
+	if errors.Is(err, unix.ENOSYS) {
+		return false
+	}
+	if err := errors.Join(err, unix.MoveMount(tree, "", unix.AT_FDCWD, dst, unix.MOVE_MOUNT_F_EMPTY_PATH)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(dst, unix.MNT_DETACH) })
+	return true
+}
+
+// ringSamples runs cmd and returns the records of the ring, read while it runs: a full
+// ring would drop events.
+func ringSamples(t *testing.T, events *ringbuf.Reader, cmd *exec.Cmd) [][]byte {
+	t.Helper()
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	drainEvents(events)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	var samples [][]byte
+	for finished := false; ; {
+		events.SetDeadline(time.Now().Add(100 * time.Millisecond))
+		if rec, err := events.Read(); err == nil {
+			samples = append(samples, rec.RawSample)
+		} else if finished {
+			return samples
+		} else {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%v: %s", err, out.String())
+				}
+				finished = true
+			default:
+			}
+		}
+	}
+}
+
+// userNamespaceCalls is what the root user of a namespace does in TestKernelTraceUserNamespace.
 func userNamespaceCalls(t *testing.T, file string) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1115,6 +1336,11 @@ func TestTraceExecHelper(t *testing.T) {
 		return
 	case "userns":
 		userNamespaceCalls(t, file)
+		return
+	case "setid": // chown to root, then set-ID
+		if err := errors.Join(unix.Fchownat(unix.AT_FDCWD, file, 0, 0, 0), unix.Chmod(file, 0o4755)); err != nil {
+			t.Fatal(err)
+		}
 		return
 	case "accept":
 		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK, 0)
