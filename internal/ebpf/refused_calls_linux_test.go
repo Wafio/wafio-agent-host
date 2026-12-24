@@ -480,7 +480,16 @@ func makeRefusedCall(t *testing.T, how, dir string) error {
 		if err != nil {
 			return errNoSuchCall
 		}
-		return connect(false, fd, unsafe.Pointer(sa), unix.SizeofSockaddrInet4)
+		err = connect(false, fd, unsafe.Pointer(sa), unix.SizeofSockaddrInet4)
+		if err == unix.ECONNABORTED {
+			// Not a refusal of a security module, which is EPERM. io_uring asks a second time
+			// when the peer has answered. Linux 5.15 answers that with ECONNABORTED on MPTCP
+			// and leaves what the peer said in the socket.
+			if answer, sockErr := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR); sockErr == nil && answer != 0 {
+				return unix.Errno(answer)
+			}
+		}
+		return err
 	case "connect of UDP through io_uring":
 		return connect(false, udp(), unsafe.Pointer(sa), unix.SizeofSockaddrInet4)
 	case "connect over IPv6 through io_uring":
