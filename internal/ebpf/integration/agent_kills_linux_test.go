@@ -49,10 +49,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// labHelper opens path, or reads the fanotify events of it, prints a line for
-// each and lives until its input ends.
+// labHelper opens path, reads the fanotify events of it or makes a call of the
+// LSM test, prints a line for each and lives until its input ends.
 func labHelper(op, path string) {
 	switch op {
+	case "try":
+		tryOp(path)
 	case "open", "create":
 		dirfd, flags := unix.AT_FDCWD, unix.O_RDONLY
 		if dir := os.Getenv("WAFIO_LAB_DIRFD"); dir != "" {
@@ -92,17 +94,28 @@ func labHelper(op, path string) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
-// labProc is a process of a test. It counts the lines the process prints.
+// labProc is a process of a test. It keeps and counts what the process prints.
 type labProc struct {
 	cmd   *exec.Cmd
 	stdin io.Closer
 	done  chan struct{}
 	lines atomic.Int32
+	mu    sync.Mutex
+	out   []byte
 }
 
 func (p *labProc) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	p.out = append(p.out, b...)
+	p.mu.Unlock()
 	p.lines.Add(int32(bytes.Count(b, []byte("\n")))) //nolint:gosec // G115: a few lines
 	return len(b), nil
+}
+
+func (p *labProc) text() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.out)
 }
 
 func newProc(cmd *exec.Cmd) (*labProc, error) {
@@ -260,6 +273,7 @@ type killLab struct {
 	plane *policyPlane
 	bin   string
 	args  []string
+	env   []string // beside the environment of the test
 	dir   string
 	agent *labProc
 }
@@ -296,7 +310,7 @@ func (h *killLab) startAgent(t *testing.T) {
 	}
 	defer func() { _ = log.Close() }()
 	cmd := exec.Command(h.bin, h.args...) //nolint:gosec // G204: the lab's own build
-	cmd.Env = append(os.Environ(), "WAFIO_FIREWALL_STATE_FILE="+filepath.Join(h.dir, "state.json"))
+	cmd.Env = append(append(os.Environ(), "WAFIO_FIREWALL_STATE_FILE="+filepath.Join(h.dir, "state.json")), h.env...)
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
 	if err := asUnit(func() (err error) { h.agent, err = newProc(cmd); return err }); err != nil {
@@ -534,8 +548,8 @@ func (h *killLab) opens(t *testing.T, cases []openCase, action string, full bool
 }
 
 // slowDisk puts the programs of the slow image at their real paths, on a disk
-// that answers each read after 700 ms.
-func slowDisk(t *testing.T, image string) {
+// that answers each read after delay milliseconds.
+func slowDisk(t *testing.T, image string, delay int) {
 	t.Helper()
 	run := func(args ...string) string {
 		t.Helper()
@@ -556,7 +570,7 @@ func slowDisk(t *testing.T, image string) {
 	run("/bin/busybox", "losetup", loop, image)
 	undo("/bin/busybox", "losetup", "-d", loop)
 	run("dmsetup", "create", "wafio-slow", "--noudevsync", "--noudevrules", "--table",
-		fmt.Sprintf("0 %d delay %s 0 700 %s 0 0", info.Size()/512, loop, loop))
+		fmt.Sprintf("0 %d delay %s 0 %d %s 0 0", info.Size()/512, loop, delay, loop))
 	undo("dmsetup", "remove", "--noudevsync", "wafio-slow")
 	run("dmsetup", "mknodes", "wafio-slow") // the lab has no udev
 	mount := func(on string, args ...string) {
@@ -671,13 +685,10 @@ func (h *killLab) fanotify(t *testing.T, listener *labProc) {
 	}
 }
 
-// The agent program, with trace policies from its control plane, kills what the
-// policies name and never what it protects.
-func TestVMScenarioAgentKills(t *testing.T) {
-	bin, slow := os.Getenv("WAFIO_TEST_AGENT"), os.Getenv("WAFIO_TEST_SLOW_IMAGE")
-	if bin == "" || slow == "" {
-		t.Skip("set WAFIO_TEST_AGENT and WAFIO_TEST_SLOW_IMAGE in the kernel lab")
-	}
+// newKillLab makes the host of an agent test: an interface for the agent, a
+// control plane for its policies and the command line that starts it.
+func newKillLab(t *testing.T, bin string) *killLab {
+	t.Helper()
 	l := recoveryScenario(t)
 	l.add(1500)
 	_ = time.Now().String() // read /etc/localtime now, not under a policy that kills for it
@@ -693,19 +704,9 @@ func TestVMScenarioAgentKills(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	slowDisk(t, slow)
-	cases := openTree(t)
-	shell, err := os.ReadFile("/slow/usr/sbin/sshd")
-	if err != nil {
+	if err := os.WriteFile("/etc/hosts", []byte("127.0.0.1 localhost\n"), 0o644); err != nil { //nolint:gosec // G306: a lab file
 		t.Fatal(err)
 	}
-	for path, data := range map[string][]byte{"/etc/lab/x": nil, "/etc/lab/watched": nil,
-		"/etc/hosts": []byte("127.0.0.1 localhost\n"), "/srv/sshd": shell} {
-		if err := os.WriteFile(path, data, 0o755); err != nil { //nolint:gosec // G306: lab files
-			t.Fatal(err)
-		}
-	}
-	unit := unitCgroupFD(t)
 
 	dir := t.TempDir()
 	cfg := agent.HostConfig{}
@@ -731,6 +732,30 @@ func TestVMScenarioAgentKills(t *testing.T) {
 		lines := strings.Split(string(data), "\n")
 		t.Logf("end of the agent log:\n%s", strings.Join(lines[max(len(lines)-40, 0):], "\n"))
 	})
+	return h
+}
+
+// The agent program, with trace policies from its control plane, kills what the
+// policies name and never what it protects.
+func TestVMScenarioAgentKills(t *testing.T) {
+	bin, slow := os.Getenv("WAFIO_TEST_AGENT"), os.Getenv("WAFIO_TEST_SLOW_IMAGE")
+	if bin == "" || slow == "" {
+		t.Skip("set WAFIO_TEST_AGENT and WAFIO_TEST_SLOW_IMAGE in the kernel lab")
+	}
+	h := newKillLab(t, bin)
+	slowDisk(t, slow, 700)
+	cases := openTree(t)
+	shell, err := os.ReadFile("/slow/usr/sbin/sshd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{"/etc/lab/x": nil, "/etc/lab/watched": nil, "/srv/sshd": shell} {
+		if err := os.WriteFile(path, data, 0o755); err != nil { //nolint:gosec // G306: lab files
+			t.Fatal(err)
+		}
+	}
+	unit := unitCgroupFD(t)
+
 	id := h.plane.set(t, false, watched("kill", "standard")...)
 	h.startAgent(t)
 	h.plane.wait(t, id)
