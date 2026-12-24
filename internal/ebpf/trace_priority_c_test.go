@@ -21,7 +21,7 @@ typedef int32_t __s32; typedef int64_t __s64;
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_ctl") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
-struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; };
+struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; __u8 addr[16]; };
 ` + bpfSourceStruct(t, "wafio_trace.c", "trace_held") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
 
 /* Maps: identity tokens dispatched by address. */

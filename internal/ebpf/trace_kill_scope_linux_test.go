@@ -172,10 +172,10 @@ func TestNoHostRightIsReportedLow(t *testing.T) {
 	step := tracefilter.CorrelationStage{Within: time.Minute, Conditions: []tracefilter.CorrelationCondition{
 		cond("event_name", "eq", "setuid"), cond("severity", "eq", SevCritical),
 	}}
-	tm.correlation.Store(tracefilter.NewCorrelationEngine(&tracefilter.CorrelationRule{
+	tm.correlation.Store(&[]chainSet{{engine: tracefilter.NewCorrelationEngine(&tracefilter.CorrelationRule{
 		ID: "c", Name: "Chain", Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute,
 		Action: tracefilter.CorrelationActionKill, Stages: []tracefilter.CorrelationStage{step, step},
-	}))
+	})}})
 	for i, want := range []struct{ severity, action uint32 }{{SevLow, ActionMonitor}, {SevCritical, ActionKill}} {
 		record := setuid(mark)
 		evt, err := decodeTraceRecord(record, 0, "t")

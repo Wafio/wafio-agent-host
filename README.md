@@ -415,6 +415,30 @@ own events to the same engine as ingest:
 The trace status reports `correlation_rules`, `correlation_kills`,
 `correlation_arms` and `lsm_denied_armed`.
 
+### When a Kill starts to apply
+
+The agent reads an event a moment after it happens, on a loaded host a few
+seconds after. It kills for an event when the Kill policies in force now kill
+for it and the ones in force when it happened did too, whichever policy that
+was. So an edit that keeps an act forbidden still kills for it: an added path or
+event type, another order, a new ID, a set that was rolled back. An event that a
+Kill policy covers now but none did when it happened kills nothing and is logged
+as an alert that says so, once a minute for a process and policy. That includes
+an event from before the first set after the agent starts. A disabled or deleted
+policy kills no more. An open that waited, on a FIFO for example, is judged by
+when it returned. The agent keeps up to 1024 changed versions of Kill policies
+for 10 minutes. A repeated push adds none, and an event older than what is kept
+is logged, not killed.
+
+A change to any kill chain starts all chains over, so an event from before the
+change is a step only of the chains of its time. A chain whose steps all happened
+before the change and are all read after it kills if it is still in force
+unchanged, whatever its name or ID. It is logged as an alert if it has changed,
+and does nothing if it was disabled or deleted. A chain does not complete when a
+change came between two of its steps, or when one step was read before the
+change and the next after it. The chains of the last 10 minutes are kept for
+this, at most 64 sets. The kernel rules and BPF-LSM act while the call runs.
+
 ### Protected processes
 
 Kill policies never terminate a protected process. The built-in set is `sshd`

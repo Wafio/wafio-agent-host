@@ -367,8 +367,6 @@ func TestVMScenarioAgentLSMDeny(t *testing.T) {
 
 	apply := func(t *testing.T, ownEvents bool, policies []ebpf.EnforcementPolicy) string {
 		t.Helper()
-		// Let the agent read the events of the calls made so far before a policy names them.
-		time.Sleep(time.Second)
 		id := h.plane.set(t, ownEvents, policies...)
 		h.plane.wait(t, id)
 		return id
