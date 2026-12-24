@@ -2,15 +2,22 @@
 
 use std::{
     io,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-use wafio_host_bpf::{BoxMap, FirewallMaps, Map, MapError, fake::firewall_maps};
-use wafio_host_model::firewall::FeatureSet;
+use wafio_host_bpf::{
+    BoxMap, FirewallMaps, HostMemory, Map, MapError, MapSizes, MemorySource, ScaleSource, XdpMode,
+    fake::firewall_maps,
+};
+use wafio_host_model::{Timestamp, firewall::FeatureSet};
 
 use crate::{
+    Firewall, Settings,
     clock::Now,
     dataplane::{Dataplane, Host},
+    handle::lock,
+    status_report::Attached,
 };
 
 /// 2026-01-01T00:00:00Z, with the monotonic clock far from 0.
@@ -45,6 +52,37 @@ pub(crate) fn host() -> Host<'static> {
 
 pub(crate) fn dataplane() -> Dataplane {
     Dataplane::new(firewall_maps())
+}
+
+/// Of a firewall over maps without a kernel.
+pub(crate) fn settings() -> Settings {
+    Settings {
+        interface: String::new(),
+        xdp_mode: XdpMode::Auto,
+        pin_dir: PathBuf::from("/sys/fs/bpf/wafio"),
+        sizes: MapSizes {
+            scale: 1.0,
+            source: ScaleSource::Auto,
+            memory: HostMemory {
+                bytes: 0,
+                source: MemorySource::Unknown,
+            },
+            possible_cpus: 1,
+            maps: Vec::new(),
+            warning: None,
+        },
+        control_plane_port: 0,
+    }
+}
+
+/// As if the programs were on the interface of the index.
+pub(crate) fn attach(firewall: &Firewall, index: u32) {
+    let attached = Attached {
+        interface_index: index,
+        started_at: Timestamp::ZERO,
+        unfiltered: Vec::new(),
+    };
+    lock(&firewall.inner.up).as_mut().unwrap().attached = Some(attached);
 }
 
 #[derive(Default)]

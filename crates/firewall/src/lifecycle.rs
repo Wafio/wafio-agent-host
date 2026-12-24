@@ -42,6 +42,8 @@ pub(crate) struct Up {
     pub attached: Option<Attached>,
     pub usage: Usage,
     pub looked: Looked,
+    /// The connection table holds what was there at a start, so geo allow mode may spare it.
+    pub taken_over: bool,
 }
 
 impl Up {
@@ -52,6 +54,7 @@ impl Up {
             attached,
             usage: Usage::default(),
             looked: Looked::default(),
+            taken_over: false,
         }
     }
 }

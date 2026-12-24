@@ -1,36 +1,16 @@
 //! The handle over maps without a kernel.
 
-use std::path::PathBuf;
-
-use wafio_host_bpf::{
-    HostMemory, Map, MapError, MapSizes, MemorySource, ScaleSource, XdpMode, fake::firewall_maps,
-};
+use wafio_host_bpf::{Map, MapError, fake::firewall_maps};
 use wafio_host_model::firewall::IpEntry;
 
 use super::*;
-use crate::{background::report_end, ranges::tests::database, status_report::Attached};
+use crate::{
+    background::report_end,
+    ranges::tests::database,
+    test_support::{attach, settings},
+};
 use wafio_host_bpf::ReadError;
 use wafio_host_model::Timestamp;
-
-fn settings() -> Settings {
-    Settings {
-        interface: String::new(),
-        xdp_mode: XdpMode::Auto,
-        pin_dir: PathBuf::from("/sys/fs/bpf/wafio"),
-        sizes: MapSizes {
-            scale: 1.0,
-            source: ScaleSource::Auto,
-            memory: HostMemory {
-                bytes: 0,
-                source: MemorySource::Unknown,
-            },
-            possible_cpus: 1,
-            maps: Vec::new(),
-            warning: None,
-        },
-        control_plane_port: 0,
-    }
-}
 
 fn firewall() -> Firewall {
     Firewall::from_maps(firewall_maps(), settings(), None)
@@ -178,20 +158,11 @@ fn a_pin_remembers_the_port_of_the_control_plane() {
 }
 
 /// As after a `bring_up`, without a kernel.
-fn attach(firewall: &Firewall) {
-    let attached = Attached {
-        interface_index: 1,
-        started_at: Timestamp::ZERO,
-        unfiltered: Vec::new(),
-    };
-    lock(&firewall.inner.up).as_mut().unwrap().attached = Some(attached);
-}
-
 /// A legacy filter can be removed under a run.
 #[test]
 fn an_egress_hook_that_is_gone_refuses_what_needs_it() {
     let firewall = firewall();
-    attach(&firewall);
+    attach(&firewall, 1);
     lock(&firewall.inner.hooks).egress = true;
     let add = || {
         let entries = vec![IpEntry {
@@ -247,7 +218,7 @@ fn a_firewall_that_is_down_answers_no_read_and_says_why() {
 #[test]
 fn a_part_that_is_missing_is_added_to_what_the_status_says() {
     let firewall = firewall();
-    attach(&firewall);
+    attach(&firewall, 1);
     let before = firewall.status().coverage_warnings;
     firewall.set_down("attach TC egress: busy", Timestamp::from_unix_nanos(0));
     let warnings = firewall.status().coverage_warnings;

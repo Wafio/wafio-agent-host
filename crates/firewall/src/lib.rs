@@ -12,6 +12,8 @@ mod dataplane;
 mod endpoints;
 mod error;
 mod events;
+mod flow_policy;
+mod forwarded_flows;
 mod geo_apply;
 mod geo_maps;
 mod geo_plan;

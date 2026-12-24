@@ -12,7 +12,7 @@ use crate::{ApplyError, keys::PROTO_TCP};
 #[cfg(test)]
 mod tests;
 
-fn key(endpoint: &SocketAddr) -> CpEndpointKey {
+pub(crate) fn key(endpoint: &SocketAddr) -> CpEndpointKey {
     CpEndpointKey {
         ip: IpKey::from(endpoint.ip()),
         port: Be16::from(endpoint.port()),

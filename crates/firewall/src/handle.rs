@@ -107,7 +107,7 @@ impl Firewall {
         }
     }
 
-    fn with_up<T>(&self, work: impl FnOnce(&mut Up) -> T) -> Option<T> {
+    pub(crate) fn with_up<T>(&self, work: impl FnOnce(&mut Up) -> T) -> Option<T> {
         lock(&self.inner.up).as_mut().map(work)
     }
 
@@ -315,10 +315,6 @@ impl Firewall {
         self.with_up(|up| local_change::push_jail(&mut up.dataplane, entries))
             .unwrap_or_else(|| Err(LocalError::Map(not_running())))
     }
-
-    /// Copies the connections the host forwards into the connection table, until `deadline`.
-    // shortcut: copies nothing yet, so a restart drops what the policy does not let open anew.
-    pub fn take_over_forwarded(&self, _deadline: Instant) {}
 
     pub fn config(&self) -> Result<FullConfig, MapError> {
         self.read(|dataplane| config::read(&dataplane.maps))
