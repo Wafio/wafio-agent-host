@@ -41,6 +41,8 @@ type refusedCall struct {
 	allowed []uint32
 	// blockingOnly: a refusal leaves its event only while Kill blocking is on.
 	blockingOnly bool
+	// uncached: the call names a file that the kernel has to look up (freshLayers).
+	uncached bool
 }
 
 // mark is what the description of its event ends with. That of a link says so itself.
@@ -79,6 +81,9 @@ var refusedCalls = []refusedCall{
 	{how: "create", typ: TraceOpen},
 	{how: "create through io_uring", typ: TraceOpen, call: 23},
 	{how: "32-bit create", typ: TraceOpen, call: 23},
+	{how: "open or create", typ: TraceOpen, uncached: true},
+	{how: "open or create through io_uring", typ: TraceOpen, call: 23, uncached: true},
+	{how: "32-bit open or create", typ: TraceOpen, call: 23, uncached: true},
 
 	{how: "unlink", typ: TraceUnlink},
 	{how: "unlink through io_uring", typ: TraceUnlink, call: 27},
@@ -99,8 +104,7 @@ var refusedCalls = []refusedCall{
 // through, Kill blocking refuses it or another security module does: as a system call,
 // through io_uring and from 32-bit code.
 func TestKernelRefusedCalls(t *testing.T) {
-	killBlockingLab(t)
-	tm, dir := openedFileLab(t, TraceManagerConfig{})
+	tm, dir, refuse := refusedCallLab(t)
 	watched, outside := filepath.Join(dir, "watched")+"/", filepath.Join(dir, "outside")+"/"
 	policy := func(id uint32, name string, types ...string) EnforcementPolicy {
 		return EnforcementPolicy{ID: id, Name: name, Enabled: true, Action: "kill", EventTypes: types, EnforcementCoverage: "full"}
@@ -109,16 +113,8 @@ func TestKernelRefusedCalls(t *testing.T) {
 	files.MatchComm, connects.MatchComm, sends.MatchComm = refusedName, refusedName, refusedName
 	files.MatchFilename, connects.MatchDestPort, sends.MatchDestPort = watched, fmt.Sprint(refusedPort), fmt.Sprint(refusedPort)
 	policies := []EnforcementPolicy{files, connects, sends}
-	if err := os.Symlink(testBinary(t), filepath.Join(dir, refusedName)); err != nil { // the name of the process
-		t.Fatal(err)
-	}
-	refuse := otherModule(t)
-	var uts unix.Utsname
-	if err := unix.Uname(&uts); err != nil {
-		t.Fatal(err)
-	}
 	probes32 := kernelHas(t, "ia32_sys_call")
-	blocksOpens := kernelAtLeast(unix.ByteSliceToString(uts.Release[:]), 5, 11)
+	blocksOpens := kernelAtLeast(kernelRelease(t), 5, 11)
 
 	// Kill blocking last: the probe for refused sends stays once it is attached.
 	for _, mode := range []string{"let through", "another module", "Kill blocking"} {
@@ -146,7 +142,7 @@ func TestKernelRefusedCalls(t *testing.T) {
 				if strings.HasPrefix(tc.how, "32-bit") && isFileEventType(tc.typ) && tc.typ != TraceOpen && !probes32 {
 					continue // the kernel has no function to probe
 				}
-				refused := blocking && (blocksOpens || !strings.HasSuffix(tc.how, "open") && !strings.HasPrefix(tc.how, "open")) || mode == "another module"
+				refused := blocking && (blocksOpens || !strings.Contains(tc.how, "open")) || mode == "another module"
 				want := []uint32{tc.typ}
 				if refused && !blocking && tc.blockingOnly {
 					want = nil
@@ -157,7 +153,12 @@ func TestKernelRefusedCalls(t *testing.T) {
 				if mode == "another module" {
 					before = refuse
 				}
+				unmount := func() {}
+				if tc.uncached {
+					unmount = freshLayers(t, dir, watched+"fresh")
+				}
 				pid, answer, killed := refusedCallHelper(t, dir, tc.how, before, want != nil)
+				unmount()
 				if answer == "no such call" {
 					t.Logf("%s: not in this kernel", tc.how)
 					continue
@@ -172,6 +173,47 @@ func TestKernelRefusedCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusedCallLab starts a trace manager for refusedCallHelper. refuse has another security
+// module refuse what a process does.
+func refusedCallLab(t *testing.T) (tm *TraceManager, dir string, refuse func(pid uint32)) {
+	t.Helper()
+	killBlockingLab(t)
+	tm, dir = openedFileLab(t, TraceManagerConfig{})
+	if err := os.Symlink(testBinary(t), filepath.Join(dir, refusedName)); err != nil { // the name of the process
+		t.Fatal(err)
+	}
+	return tm, dir, otherModule(t)
+}
+
+// freshLayers mounts an overlay on a directory, with the file "there" and a "link" to it. The
+// kernel has not looked up either on this mount.
+func freshLayers(t *testing.T, dir, on string) (unmount func()) {
+	t.Helper()
+	layers, err := os.MkdirTemp(dir, "layers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, layers+"/lower/there", "", 0o600)
+	if err := errors.Join(os.Symlink("there", layers+"/lower/link"), os.Mkdir(layers+"/upper", 0o700), os.Mkdir(layers+"/work", 0o700), os.MkdirAll(on, 0o700),
+		unix.Mount("overlay", on, "overlay", 0, "lowerdir="+layers+"/lower,upperdir="+layers+"/upper,workdir="+layers+"/work")); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := unix.Unmount(on, unix.MNT_DETACH); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func kernelRelease(t *testing.T) string {
+	t.Helper()
+	var uts unix.Utsname
+	if err := unix.Uname(&uts); err != nil {
+		t.Fatal(err)
+	}
+	return unix.ByteSliceToString(uts.Release[:])
 }
 
 // A refused new file with a name that a Kill policy waits for goes to the ring of the kill
@@ -203,6 +245,49 @@ func TestKernelRefusedCreateIsACandidate(t *testing.T) {
 	}
 	if _, _, err := nextOpen(candidates, func(p string) bool { return filepath.Base(p) == "wanted" }); err != nil {
 		t.Errorf("no kill candidate: %v", err)
+	}
+}
+
+// The kernel asks whether an open may create its file before it looks for a name that it has
+// not cached. The open of a file that is there leaves one event all the same, each time, and
+// one that a link leads to another file leaves both names.
+func TestKernelRefusedCreateOfAFileThatIsThere(t *testing.T) {
+	coll, events := attachedTrace(t)
+	attachOpenedFile(t, coll)
+	dir := t.TempDir()
+	defer freshLayers(t, dir, dir+"/fresh")()
+	refuse := otherModule(t)
+	quietThread(t)
+	refuse(uint32(os.Getpid()))
+	for _, step := range []struct {
+		name string
+		want []string
+	}{
+		{"there", []string{"there"}},
+		{"there", []string{"there"}},
+		{"link", []string{"link", "there"}},
+	} {
+		path, err := unix.BytePtrFromString(dir + "/fresh/" + step.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drainEvents(events)
+		_, wait, err := uringSubmit(uringRequest{op: uringOpenat, fd: unix.AT_FDCWD, addr: unsafe.Pointer(path), size: 0o600, poll: unix.O_WRONLY | unix.O_CREAT})
+		if err == nil {
+			err = wait()
+		}
+		if err != unix.EPERM {
+			t.Fatalf("%s: %v, want EPERM", step.name, err)
+		}
+		var got []string
+		for _, e := range processEvents(events, os.Getpid()) {
+			if e.EventType == TraceOpen && e.call() == 23 {
+				got = append(got, filepath.Base(unix.ByteSliceToString(e.Filename[:])))
+			}
+		}
+		if !slices.Equal(got, step.want) {
+			t.Errorf("%s: events of %v, want %v", step.name, got, step.want)
+		}
 	}
 }
 
@@ -455,6 +540,15 @@ func makeRefusedCall(t *testing.T, how, dir string) error {
 		return err
 	case "create through io_uring":
 		return uring(uringRequest{op: uringOpenat, fd: cwd, addr: str(in("new-uring")), size: 0o600, poll: uint32(creates)})
+	case "open or create":
+		_, err := unix.Open(in("fresh/there"), unix.O_WRONLY|unix.O_CREAT, 0o600)
+		return err
+	case "open or create through io_uring":
+		return uring(uringRequest{op: uringOpenat, fd: cwd, addr: str(in("fresh/there")), size: 0o600, poll: unix.O_WRONLY | unix.O_CREAT})
+	case "32-bit open or create":
+		return call32(t, 5, func(low func([]byte) uint32) []uint32 {
+			return []uint32{low([]byte(in("fresh/there"))), unix.O_WRONLY | unix.O_CREAT, 0o600}
+		})
 	case "32-bit create":
 		return call32(t, 5, func(low func([]byte) uint32) []uint32 {
 			return []uint32{low([]byte(in("new-32"))), uint32(creates), 0o600}
