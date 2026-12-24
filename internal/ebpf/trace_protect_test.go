@@ -407,19 +407,31 @@ func TestIdentityOfAProcessThatRunsAnotherProgramMeanwhile(t *testing.T) {
 }
 
 // A program that the kernel is still loading is waited for, however many reads
-// that takes, up to identityLoadWait.
+// that takes, up to identityLoadWait; after that the other checks decide.
 func TestIdentityOfAProgramStillBeingLoaded(t *testing.T) {
 	const exe = "/opt/svc/daemon"
 	s := NewProtectedProcessSet(nil, []string{exe})
 	for _, tc := range []struct {
 		name  string
-		loads int // reads until the program is loaded, 0 for never
-	}{{"loaded after 8 reads", 8}, {"never loaded", 0}} {
+		loads int    // reads until the program is loaded, 0 for never
+		env   string // its environment once loaded
+		want  bool
+	}{
+		{"loaded after 8 reads", 8, "A=1\x00", true},
+		{"loaded after 8 reads with a loader variable", 8, "LD_PRELOAD=/tmp/x.so\x00", false},
+		{"never loaded", 0, "", true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			entry := hostDaemon(exe, "daemon", 500)
+			entry.env = tc.env // the size the stat record describes
 			root := fakeProc(t, map[uint32]fakeProcEntry{
 				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
-				300: hostDaemon(exe, "daemon", 500),
+				300: entry,
 			})
+			environ := filepath.Join(root, "300", "environ")
+			if err := os.WriteFile(environ, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
 			stat := filepath.Join(root, "300", "stat")
 			loaded, err := os.ReadFile(stat)
 			if err != nil {
@@ -434,7 +446,7 @@ func TestIdentityOfAProgramStillBeingLoaded(t *testing.T) {
 			reads := 0
 			hostExeCheck = func(_, _, _ string, _ *exeWalk) (tri, string, os.FileInfo) {
 				if reads++; reads == tc.loads {
-					if err := os.WriteFile(stat, loaded, 0o644); err != nil {
+					if err := errors.Join(os.WriteFile(environ, []byte(tc.env), 0o644), os.WriteFile(stat, loaded, 0o644)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -443,7 +455,7 @@ func TestIdentityOfAProgramStillBeingLoaded(t *testing.T) {
 			start := time.Now()
 			ok, _ := s.matchIdentity(s.readProcIdentity(root, 300))
 			took := time.Since(start)
-			if ok != (tc.loads > 0) {
+			if ok != tc.want || reads < tc.loads {
 				t.Errorf("protected %t after %d reads in %s", ok, reads, took)
 			}
 			if tc.loads == 0 && (took < identityLoadWait || took > 4*identityLoadWait) {

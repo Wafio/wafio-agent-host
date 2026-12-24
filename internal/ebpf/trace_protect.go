@@ -589,9 +589,15 @@ func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) proc
 		if ok, _ := s.matchIdentity(id); ok || link == "" {
 			return id
 		}
-		if id.loading && time.Since(start) < identityLoadWait {
-			time.Sleep(identityRetryWait)
-			continue
+		if id.loading {
+			if time.Since(start) < identityLoadWait {
+				time.Sleep(identityRetryWait)
+				continue
+			}
+			// None of the program has run: after a load this slow the other
+			// checks decide.
+			id.unsettled = false
+			return id
 		}
 		if n == identityReads {
 			return id
