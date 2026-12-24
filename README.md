@@ -430,12 +430,14 @@ when it returned. The agent keeps up to 1024 changed versions of Kill policies
 for 10 minutes. A repeated push adds none, and an event older than what is kept
 is logged, not killed.
 
-Kill chains follow the same rule. An event from before a change of the chains is
-a step only when the chains of its time took it as one, and completes a kill
-only when they killed for it too. A chain that would kill now and did not then is
-logged as an alert. The chains of the last 10 minutes, at most 1024 changes, are
-kept for this. A change to any chain starts all chains over.
-The kernel rules and BPF-LSM act while the call runs.
+A change to any kill chain starts all chains over, so an event from before the
+change is a step only of the chains of its time. A chain whose steps all happened
+before the change and are all read after it kills if it is still in force
+unchanged, whatever its name or ID. It is logged as an alert if it has changed,
+and does nothing if it was disabled or deleted. A chain does not complete when a
+change came between two of its steps, or when one step was read before the
+change and the next after it. The chains of the last 10 minutes are kept for
+this, at most 64 sets. The kernel rules and BPF-LSM act while the call runs.
 
 ### Protected processes
 

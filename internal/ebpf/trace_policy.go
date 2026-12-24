@@ -1128,8 +1128,8 @@ func (pe *PolicyEngine) RecordCorrelationKill(label string, evt TraceEvent, step
 	})
 }
 
-// RecordSparedChain appends the alert of a correlation chain that completes on
-// evt now and did not kill for it when it happened.
+// RecordSparedChain appends the alert of a correlation chain that evt completed
+// as the chain stood when it happened, and that has changed since.
 func (pe *PolicyEngine) RecordSparedChain(label string, evt TraceEvent) {
 	evt.Severity, evt.SeverityName = SevCritical, severityName(SevCritical)
 	evt.Action, evt.ActionName, evt.PolicyID = ActionAlert, actionName(ActionAlert), 0
@@ -1138,7 +1138,7 @@ func (pe *PolicyEngine) RecordSparedChain(label string, evt TraceEvent) {
 	pe.appendLogLocked(EnforcementLogEntry{
 		Timestamp: pe.nextLogTimestampLocked(), PolicyName: "Correlation: " + label,
 		Action: "alert", Success: true, Mode: "correlation", Event: evt,
-		FailureReason: "alert only, no kill: the chain completes now, but no Kill chain is known to have killed for this when it happened",
+		FailureReason: "alert only, no kill: this completed the chain as it stood when it happened, and the chain has changed since",
 	})
 }
 

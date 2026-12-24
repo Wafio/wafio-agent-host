@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,38 +70,60 @@ func killChain(id string, names ...string) *tracefilter.CorrelationRule {
 		Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute, Stages: stages}
 }
 
+// Steps of before a change, read after it: the chain they completed then kills
+// when it is in force unchanged, and is logged when it has changed.
 func TestKillChainNeedsAChainThenAndNow(t *testing.T) {
 	seen := killChain("seen", "openat", "connect")
 	other := killChain("other", "bind", "listen")
 	narrowed := killChain("seen", "openat", "connect")
 	narrowed.Stages[1].Conditions = append(narrowed.Stages[1].Conditions,
 		tracefilter.CorrelationCondition{Field: "event_name", Op: "neq", Value: "bind"})
+	recreated := killChain("seen", "openat", "connect")
+	recreated.ID, recreated.Name = "new-id", "renamed"
 	for _, c := range []struct {
 		name          string
 		before, after []*tracefilter.CorrelationRule
-		killed        uint64
+		log           string // action and name of the one log entry, "" none
 	}{
-		{"another chain added", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{seen, other}, 1},
-		{"narrowed", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{narrowed}, 1},
-		{"new chain", []*tracefilter.CorrelationRule{other}, []*tracefilter.CorrelationRule{other, seen}, 0},
-		{"no chains before", nil, []*tracefilter.CorrelationRule{seen}, 0},
-		{"removed", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{other}, 0},
+		{"another chain added", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{seen, other}, "kill Correlation: seen"},
+		{"same chain, new ID and name", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{recreated}, "kill Correlation: renamed"},
+		{"changed", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{narrowed}, "alert Correlation: seen"},
+		{"disabled or deleted", []*tracefilter.CorrelationRule{seen}, []*tracefilter.CorrelationRule{other}, ""},
+		{"all removed", []*tracefilter.CorrelationRule{seen}, nil, ""},
+		{"new chain", []*tracefilter.CorrelationRule{other}, []*tracefilter.CorrelationRule{other, seen}, ""},
+		{"no chains before", nil, []*tracefilter.CorrelationRule{seen}, ""},
 	} {
-		tm := NewTraceManager(TraceManagerConfig{}, log.New(io.Discard, "", 0))
-		tm.SetCorrelationRules(c.before)
-		opened, connected := kernelNow(t), kernelNow(t)+1
-		time.Sleep(time.Millisecond)
-		tm.SetCorrelationRules(c.after)
-		// Both read after the change. No process has this PID.
-		for i, e := range []struct {
-			name string
-			at   uint64
-		}{{"openat", opened}, {"connect", connected}} {
-			tm.correlate(&TraceEvent{EventName: e.name, PID: 4194303, MonotonicNs: e.at, TimestampNs: int64(i + 1)}, e.at)
+		tm, load, read := chainManager()
+		load(100, c.before...)
+		load(200, c.after...)
+		read(4194303, 150, "openat") // no process has this PID
+		read(4194303, 160, "connect")
+		entries, got := tm.policyEngine.GetEnforcementLog(10), ""
+		for _, e := range entries {
+			got += e.Action + " " + e.PolicyName
+			if e.Action == "alert" && (e.Event.ActionName != "alert" || !strings.HasPrefix(e.FailureReason, "alert only, no kill: ")) {
+				t.Errorf("%s: %+v", c.name, e)
+			}
 		}
-		if got := tm.correlationKilled.Load(); got != c.killed {
-			t.Errorf("%s: %d kills, want %d", c.name, got, c.killed)
+		if got != c.log || tm.correlationKilled.Load() != uint64(strings.Count(c.log, "kill")) {
+			t.Errorf("%s: %d kills, log %q, want %q", c.name, tm.correlationKilled.Load(), got, c.log)
 		}
+	}
+}
+
+// A change starts all chains over: what happened before it is no step of the
+// chains in force, whether they are new or not.
+func TestEventFromBeforeAChangeStepsNoChainInForce(t *testing.T) {
+	x, y := killChain("x", "openat", "listen"), killChain("y", "openat", "connect")
+	tm, load, read := chainManager()
+	load(100, x)
+	load(200, x, y)
+	read(4194303, 150, "openat") // only x was in force
+	read(4194303, 250, "connect")
+	read(4194302, 150, "openat")
+	read(4194302, 250, "listen")
+	if n := tm.correlationKilled.Load(); n != 0 {
+		t.Errorf("%d kills", n)
 	}
 }
 
@@ -120,38 +143,46 @@ func chainManager() (tm *TraceManager, load func(uint64, ...*tracefilter.Correla
 	return tm, load, read
 }
 
-// Edits of other chains spare no chain that stayed the same, whenever its steps
-// happened between them.
+// Edits of other chains spare no chain whose steps all happened before them.
 func TestKillChainStaysAcrossEditsOfOthers(t *testing.T) {
 	seen := killChain("seen", "openat", "connect")
 	tm, load, read := chainManager()
 	load(100, seen)
 	for i := range uint64(40) {
-		load(200+i*10, seen, killChain(fmt.Sprint(i), "bind", "listen"))
+		load(200+i, seen, killChain(fmt.Sprint(i), "bind", "listen"))
 	}
-	// All read after the last edit: one process with both steps before the
-	// first edit, one with edits in between.
-	read(4194302, 150, "openat")
-	read(4194302, 160, "connect")
-	read(4194303, 205, "openat")
-	read(4194303, 405, "connect")
-	if n := tm.correlationKilled.Load(); n != 2 {
-		t.Errorf("%d kills, want 2", n)
+	read(4194303, 150, "openat")
+	read(4194303, 160, "connect")
+	if n := tm.correlationKilled.Load(); n != 1 {
+		t.Errorf("%d kills, want 1", n)
 	}
 }
 
-func TestSparedKillChainIsLogged(t *testing.T) {
-	escalate := killChain("seen", "openat", "connect")
-	escalate.Action = tracefilter.CorrelationActionEscalate
+// A burst of late events costs the same with all sets kept as with one: each
+// goes to the chains of its time only.
+func TestLateEventsStepOneChainSet(t *testing.T) {
+	seen := killChain("seen", "openat", "connect")
 	tm, load, read := chainManager()
-	load(100, escalate)
-	load(200, killChain("seen", "openat", "connect"))
-	read(4194303, 150, "openat")
-	read(4194303, 160, "connect")
-	log := tm.policyEngine.DrainEnforcementLog(10)
-	if tm.correlationKilled.Load() != 0 || len(log) != 1 || log[0].Action != "alert" || log[0].Event.ActionName != "alert" ||
-		log[0].PolicyName != "Correlation: seen" || !strings.HasPrefix(log[0].FailureReason, "alert only, no kill: ") {
-		t.Errorf("%d kills, log %+v", tm.correlationKilled.Load(), log)
+	load(100, seen)
+	for i := range uint64(chainSetsKept - 1) {
+		load(200+i, seen, killChain(fmt.Sprint(i), "openat", "listen"))
+	}
+	const processes = 10_000
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	for pid := range uint32(processes) {
+		read(pid+1, 150, "openat")
+	}
+	elapsed := time.Since(start)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	held := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	allocs := testing.AllocsPerRun(100, func() { read(1, 150, "openat") })
+	t.Logf("%d sets, %d late events: %v, %d KiB held, %.0f allocations each", len(*tm.correlation.Load()), processes, elapsed, held/1024, allocs)
+	if held > 10<<20 || allocs > 30 {
+		t.Errorf("%d KiB held, %.0f allocations an event", held/1024, allocs)
 	}
 }
 
@@ -178,11 +209,11 @@ func TestKillChainsKeptAreBounded(t *testing.T) {
 	if n := len(*tm.correlation.Load()); n != 2 || tm.correlationKilled.Load() != 0 {
 		t.Errorf("by age: %d sets kept, %d kills for events older than them", n, tm.correlationKilled.Load())
 	}
-	for i := range pastVersionsKept + 3 {
+	for i := range chainSetsKept + 3 {
 		load(14*minute, [][]*tracefilter.CorrelationRule{{seen, other}, {seen}}[i%2]...)
 	}
-	if n := len(*tm.correlation.Load()); n != pastVersionsKept+1 {
-		t.Errorf("by number: %d sets kept, want %d", n, pastVersionsKept+1)
+	if n := len(*tm.correlation.Load()); n != chainSetsKept {
+		t.Errorf("by number: %d sets kept, want %d", n, chainSetsKept)
 	}
 }
 
