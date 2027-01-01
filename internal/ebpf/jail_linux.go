@@ -29,7 +29,8 @@ var ErrJailUnavailable = errors.New("the attached XDP object has no jail map; up
 // payload goes to the control plane every few seconds).
 const statusJailEntries = 100
 
-// The rule_type of a jail entry. XDP does not read it.
+// The rule_type of a jail entry. XDP lets the answers to what this host started
+// pass an entry of the jail-push token.
 const (
 	ruleBlocklist = 1 // RULE_BLOCKLIST
 	ruleJailPush  = 4 // RULE_JAIL_PUSH: added with the jail-push token
@@ -42,8 +43,8 @@ func (m *Manager) AddToJail(ipStr string, ttl time.Duration) error {
 }
 
 // PushToJail is AddToJail for the jail-push token, which a service user holds:
-// it never ends a jail earlier than it would end without the push, and in a
-// full jail it takes the place of the entry that token pushed longest ago.
+// it never ends a jail earlier, and its entry lets the answers to what this
+// host started pass.
 func (m *Manager) PushToJail(ipStr string, ttl time.Duration) error {
 	return m.addToJail(ipStr, ttl, ruleJailPush)
 }
@@ -76,13 +77,10 @@ func (m *Manager) addToJail(ipStr string, ttl time.Duration, rule uint32) error 
 		}
 	}
 	err = m.jailMap.Update(key, &val, ebpf.UpdateAny)
-	pushed := rule == ruleJailPush
-	if errors.Is(err, unix.E2BIG) && (m.claimJailSweep(time.Now()) || pushed && !m.jailNoneToEvict) {
+	if errors.Is(err, unix.E2BIG) && (m.claimJailSweep(now) || !m.jailNoneToEvict) {
 		// Full: the entries past their TTL still hold slots until XDP meets
-		// the address again. Free them, for a push older pushes too, and try once more.
-		if freed := m.freeJailLocked(now, pushed); pushed {
-			m.jailNoneToEvict = freed == 0 // then only as often as a sweep may run
-		}
+		// the address again. Free them and older pushes, and try once more.
+		m.jailNoneToEvict = m.freeJailLocked(now) == 0 // then only as often as a sweep may run
 		err = m.jailMap.Update(key, &val, ebpf.UpdateAny)
 	}
 	if errors.Is(err, unix.E2BIG) {
@@ -99,18 +97,18 @@ const jailSweepEvery = time.Second
 
 // claimJailSweep reports whether a full jail may be swept now: the first call
 // after jailSweepEvery since the last sweep wins.
-func (m *Manager) claimJailSweep(now time.Time) bool {
+func (m *Manager) claimJailSweep(now uint64) bool {
 	last := m.jailSweptAt.Load()
-	return now.UnixNano()-last >= int64(jailSweepEvery) && m.jailSweptAt.CompareAndSwap(last, now.UnixNano())
+	return i64FromU64(now)-last >= int64(jailSweepEvery) && m.jailSweptAt.CompareAndSwap(last, i64FromU64(now))
 }
 
 // freeJailLocked removes the jail entries whose TTL ended before now
-// (bpf_ktime_get_ns() nanoseconds). With evict it goes on with the entries
-// pushed longest ago with the jail token until a 64th of the jail is free, so
-// that the next pushes into a full jail do not each read every entry. Entries
-// of the full token stay. It returns how many it removed. The caller holds m.mu
-// and m.jailMu.
-func (m *Manager) freeJailLocked(now uint64, evict bool) int {
+// (bpf_ktime_get_ns() nanoseconds) and goes on with the entries pushed longest
+// ago with the jail token until a 64th of the jail is free, so that the next
+// writes into a full jail do not each read every entry. Entries of the full
+// token stay. It returns how many it removed. The caller holds m.mu and
+// m.jailMu.
+func (m *Manager) freeJailLocked(now uint64) int {
 	type push struct {
 		key IPKey
 		at  uint64
@@ -124,7 +122,7 @@ func (m *Manager) freeJailLocked(now uint64, evict bool) int {
 		switch {
 		case val.ExpiresNs != 0 && val.ExpiresNs <= now:
 			gone = append(gone, key)
-		case evict && val.RuleType == ruleJailPush:
+		case val.RuleType == ruleJailPush:
 			pushes = append(pushes, push{key, val.AddedNs})
 		}
 	}

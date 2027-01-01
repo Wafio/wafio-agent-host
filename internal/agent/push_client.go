@@ -45,6 +45,7 @@ type PushClient struct {
 	k8sWatcher        *K8sWatcher
 	ebpfMgr           *wafebpf.Manager
 	traceMgr          *wafebpf.TraceManager
+	unitOf            func(*wafebpf.TraceEvent) (string, bool) // the unit an event is sent with
 	httpClient        *http.Client
 	lastEventPush     time.Time
 	lastTracePush     time.Time
@@ -97,6 +98,10 @@ type PushPayload struct {
 	traceFiltered int
 	// bytesCut: the byte bound stopped a drain.
 	bytesCut bool
+	// facts is PushClient.traceFacts (nil: nothing to add); marks are the marks of TraceEvents,
+	// taken back when the batch is lost.
+	facts func(e *wafebpf.TraceEvent, program *wafebpf.Program, queued uint64) (traceFacts, uint64)
+	marks []uint64
 
 	BatchID               string            `json:"batch_id,omitempty"`
 	TelemetryDelivery     telemetryDelivery `json:"telemetry_delivery"`
@@ -161,6 +166,7 @@ func NewPushClient(serverURL, listenAddr string, ebpfMgr *wafebpf.Manager, trace
 		listenAddr:      listenAddr,
 		ebpfMgr:         ebpfMgr,
 		traceMgr:        traceMgr,
+		unitOf:          traceMgr.Unit,
 		lastEventPush:   time.Now(),
 		lastTracePush:   time.Now(),
 		lastEnforcePush: time.Now(),
@@ -264,6 +270,17 @@ func (pc *PushClient) collectFast(payload *PushPayload) { pc.collectFastBatch(pa
 // entries one collectFastBatch drains of each.
 const fastBatchLimit = 500
 
+// programWait is the longest time a batch waits for the first checks of the programs in it.
+const programWait = 20 * time.Millisecond
+
+// programDeadline is until when a batch waits for them: not at all with a batch or more queued.
+func programDeadline(queued int, now time.Time) time.Time {
+	if queued >= fastBatchLimit {
+		return time.Time{}
+	}
+	return now.Add(programWait)
+}
+
 // A batch is bounded in bytes too, the control plane refusing one over 8 MiB:
 // trace events and enforcement entries each stop at batchKindBytes, checked
 // every drainChunk entries, and the strings a process chooses are cut at
@@ -281,12 +298,17 @@ const (
 // end of each: rules match on both.
 func capEventStrings(e *wafebpf.TraceEvent) {
 	for _, s := range []*string{&e.Cwd, &e.Filename, &e.Args, &e.Description} {
-		if len(*s) > maxEventString {
-			tail := maxEventString / 4
-			*s = strings.ToValidUTF8((*s)[:maxEventString-tail], "") + eventStringCut +
-				strings.ToValidUTF8((*s)[len(*s)-tail:], "")
-		}
+		*s = capString(*s)
 	}
+}
+
+func capString(s string) string {
+	if len(s) <= maxEventString {
+		return s
+	}
+	tail := maxEventString / 4
+	return strings.ToValidUTF8(s[:maxEventString-tail], "") + eventStringCut +
+		strings.ToValidUTF8(s[len(s)-tail:], "")
 }
 
 // drainBatch takes up to fastBatchLimit queued entries, drainChunk at a time,
@@ -316,23 +338,85 @@ func (p *PushPayload) fullBatch() bool {
 	return p.bytesCut || len(p.Events) >= fastBatchLimit || p.traceByClass[0]+p.traceByClass[1]+p.traceByClass[2]+p.traceUnencoded+p.traceFiltered >= fastBatchLimit || len(p.Enforcement) >= fastBatchLimit
 }
 
+// traceFacts is what the agent says of an event beside the program of its process.
+type traceFacts struct {
+	Unit      string `json:"unit,omitempty"`
+	UnitFresh bool   `json:"unit_fresh,omitempty"`
+	AskedPath string `json:"asked_path,omitempty"` // of an exec_exit
+	FirstSeen bool   `json:"first_seen,omitempty"`
+}
+
+// traceFacts is what to add to e, and the number of its mark (0: not marked). queued is the mark
+// it got on its way into the queue.
+func (pc *PushClient) traceFacts(e *wafebpf.TraceEvent, program *wafebpf.Program, queued uint64) (traceFacts, uint64) {
+	answer, _ := program.Answer()
+	facts := traceFacts{AskedPath: capString(program.AskedPath())}
+	if pc.unitOf != nil {
+		unit, fresh := pc.unitOf(e)
+		if unit == "" && e.ContainerImage != "" {
+			// As under Docker's cgroupfs driver. The control plane judges no event without a unit, and
+			// names the service of this one by the image.
+			unit = "container"
+		}
+		if unit != "" {
+			facts.Unit, facts.UnitFresh = unit, fresh
+		}
+	}
+	mark := traceMarks.claimQueued(queued, e, answer.Path, facts.AskedPath, facts.Unit, time.Now())
+	facts.FirstSeen = mark != 0
+	return facts, mark
+}
+
+// markTrace is the mark of an event on its way into a long queue (TraceMarks). One whose program is
+// still being checked, or whose container is not known yet, is marked by what is known until the
+// drain: by the path a start asked for, and as an event of no container.
+func (pc *PushClient) markTrace(evt wafebpf.TraceEvent, program *wafebpf.Program) uint64 {
+	if !listed(&evt) {
+		return 0
+	}
+	pc.enrichTraceCached(&evt)
+	capEventStrings(&evt)
+	_, mark := pc.traceFacts(&evt, program, 0)
+	return mark
+}
+
+// marshalTraceEvent is a trace event as it is sent: with what is known of the
+// program of its process.
+func marshalTraceEvent(e *wafebpf.TraceEvent, program wafebpf.ProgramAnswer, facts traceFacts) ([]byte, error) {
+	return json.Marshal(struct {
+		*wafebpf.TraceEvent
+		wafebpf.ProgramAnswer
+		traceFacts
+	}{e, program, facts})
+}
+
 // addTraceEvent encodes one drained trace event into the batch unless the
 // forwarding filter fwd keeps it back (counted in traceFiltered, not loss).
 // The filter decides on the bytes ingest would decode, so after the
 // container enrichment detection rules may read. false: the event could
 // not be encoded (counted in traceUnencoded; the caller notes the loss).
-func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilter) bool {
+// queued is the mark of the event so far.
+func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, program *wafebpf.Program, queued uint64, fwd *traceForwardFilter) bool {
 	capEventStrings(e)
-	b, err := json.Marshal(e)
+	answer, _ := program.Answer() // a check still running: sent without the path
+	var facts traceFacts
+	var mark uint64
+	if p.facts != nil {
+		facts, mark = p.facts(e, program, queued)
+	}
+	b, err := marshalTraceEvent(e, answer, facts)
 	if err != nil {
+		traceMarks.release(mark)
 		p.traceUnencoded++
 		return false
 	}
 	if fwd.drop(b) {
+		traceMarks.release(mark)
 		p.traceFiltered++
 		return true
 	}
 	p.TraceEvents = append(p.TraceEvents, b)
+	p.addMark(mark)
 	p.traceByClass[wafebpf.QueuedTraceClass(e)]++
 	return true
 }
@@ -343,11 +427,18 @@ func (p *PushPayload) addTraceEvent(e *wafebpf.TraceEvent, fwd *traceForwardFilt
 // addTraceEvent.
 func (p *PushPayload) addQueuedTrace(q *wafebpf.QueuedTraceEvent, fwd *traceForwardFilter) bool {
 	if q.Encoded == nil {
-		return p.addTraceEvent(&q.Event, fwd)
+		return p.addTraceEvent(&q.Event, q.Program, q.Mark, fwd)
 	}
 	p.TraceEvents = append(p.TraceEvents, q.Encoded)
 	p.traceByClass[q.Class]++
+	p.addMark(q.Mark)
 	return true
+}
+
+func (p *PushPayload) addMark(mark uint64) {
+	if mark != 0 {
+		p.marks = append(p.marks, mark)
+	}
 }
 
 // collectFastBatch fills a fast batch. fwd is the gRPC stream's trace
@@ -375,9 +466,16 @@ func (pc *PushClient) collectFastBatch(payload *PushPayload, metrics bool, fwd *
 	}
 
 	if pc.traceMgr != nil {
+		payload.facts = pc.traceFacts
+		// Without its path an event is of another entry. A check takes well below a millisecond
+		// unless a disk is slow.
+		settled := programDeadline(pc.traceMgr.QueuedEvents(), time.Now())
 		cut := drainBatch(pc.traceMgr.DrainTraceBatch, func(q *wafebpf.QueuedTraceEvent) int {
 			if q.Encoded == nil && pc.containerEnricher != nil {
 				pc.enrichTraceEvent(&q.Event)
+			}
+			if listed(&q.Event) {
+				q.Program.Await(settled)
 			}
 			had := len(payload.TraceEvents)
 			if !payload.addQueuedTrace(q, fwd) {
@@ -523,6 +621,7 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 		if pc.traceMgr != nil {
 			pc.traceMgr.NoteDeliveryLoss(payload.traceByClass)
 		}
+		traceMarks.release(payload.marks...)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -566,6 +665,13 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 	reapplyUnrelaxed() // the server is reached: close DNS again if the restore opened it
 }
 
+// hookTraces has trace events marked and decided before they are queued while the queue is long.
+// The stream undoes the second at its end, so the events of a gap wait undecided.
+func (pc *PushClient) hookTraces(tMgr *wafebpf.TraceManager, fwd *traceForwardFilter) {
+	tMgr.SetTraceAdmit(pc.admitTrace(fwd))
+	tMgr.SetTraceMarks(wafebpf.TraceMarks{Mark: pc.markTrace, Unmark: func(mark uint64) { traceMarks.release(mark) }})
+}
+
 // admitTrace is the stream's TraceAdmit hook: with a filter in force it
 // enriches, encodes and decides a trace event before the event is queued, so
 // outside a pause an event the filter keeps back takes no queue slot and no
@@ -576,19 +682,20 @@ func (pc *PushClient) send(ctx context.Context, payload *PushPayload) {
 // encode, and when the enricher cannot yet say whether a container owns the
 // event's cgroup: a container's first events are recorded before the runtime
 // reports the container, and the filter must see them with their container
-// fields.
+// fields. An event whose program is still being checked waits for the drain too.
 func (pc *PushClient) admitTrace(fwd *traceForwardFilter) wafebpf.TraceAdmit {
-	return func(evt wafebpf.TraceEvent) ([]byte, bool) {
-		if !fwd.filtering() || !pc.enrichTraceCached(&evt) {
+	return func(evt wafebpf.TraceEvent, program *wafebpf.Program) ([]byte, bool) {
+		answer, pending := program.Answer()
+		if pending || !fwd.filtering() || !pc.enrichTraceCached(&evt) {
 			return nil, false
 		}
 		capEventStrings(&evt)
-		b, err := json.Marshal(&evt)
-		if err != nil {
-			return nil, false
-		}
-		if fwd.drop(b) {
-			return nil, true
+		facts, mark := pc.traceFacts(&evt, program, 0)
+		b, err := marshalTraceEvent(&evt, answer, facts)
+		hold := err == nil && fwd.drop(b)
+		if err != nil || hold {
+			traceMarks.release(mark)
+			return nil, hold
 		}
 		return b, false
 	}

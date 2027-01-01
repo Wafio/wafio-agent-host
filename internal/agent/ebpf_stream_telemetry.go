@@ -58,6 +58,7 @@ func sendEBPFTelemetry(send func(*agentv1.AgentMessage) error, demand *telemetry
 	counts := telemetryBatchCounts{
 		events: len(payload.Events) + len(payload.TraceEvents) + len(payload.Enforcement),
 		trace:  payload.traceByClass,
+		marks:  payload.marks,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

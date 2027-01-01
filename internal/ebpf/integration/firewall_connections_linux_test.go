@@ -598,3 +598,84 @@ func (p *labPeer) reuse(dst, src string) {
 	_, opened := c.expect(syn|ack, 3*time.Second)
 	p.say("reuse closed=%v ack=%v synack=%v", closed, acked, opened)
 }
+
+// A jail entry of the jail-push token cuts what the jailed address starts, not
+// the answers to what this host starts to it, as to a resolver or a database.
+// An entry of the full token cuts both.
+func TestVMScenarioJailPushSparesAnswers(t *testing.T) {
+	if !vmScenariosEnabled() {
+		t.Skip("set WAFIO_EBPF_VM_SCENARIOS=1 inside the disposable VM")
+	}
+	n := newLabNet(t)
+	peer := n.peerAddr.String()
+	web := net.JoinHostPort(n.hostAddr.String(), strconv.Itoa(labWebPort))
+	database := net.JoinHostPort(peer, strconv.Itoa(labWebPort))
+	resolver := net.JoinHostPort(peer, "53")
+	serveLegit(t, web)
+	n.send("push %s", database)
+	n.expect("push-listening", 5*time.Second)
+	n.send("udpserve %s", resolver)
+	n.expect("udpserve-listening", 5*time.Second)
+	m := startLabFirewall(t, n, ebpf.ComputeMapSizes(0.001, labCPUs(t)), "jailpush")
+	if err := m.UpdateGlobalConfig(ebpf.GlobalConfigAPI{Enabled: true, EnableConntrack: true}); err != nil {
+		t.Fatal(err)
+	}
+	open, err := net.DialTimeout("tcp", database, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	n.expect("push-accepted", 5*time.Second)
+
+	probe := func(src netip.Addr, want string) {
+		t.Helper()
+		n.send("probe %s %s", web, src)
+		if got := n.expect("probe", 10*time.Second); got != want {
+			t.Errorf("request of %s: %s, want %s", src, got, want)
+		}
+	}
+	probe(n.peerAddr, "ok")
+	if err := m.PushToJail(peer, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	probe(n.peerAddr, "fail")
+	probe(n.peerAddr2, "ok")
+	n.send("pushnow")
+	_ = open.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(open, got); err != nil || string(got) != "push\n" {
+		t.Errorf("data of the database on an open connection: %q %v", got, err)
+	}
+	if got := dialResult(database); got != "ok" {
+		t.Errorf("new connection to the database: %s", got)
+	}
+	if !askUDP(resolver) {
+		t.Error("no answer of the resolver")
+	}
+
+	if err := m.AddToJail(peer, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := dialResult(database); got == "ok" {
+		t.Error("connection to an address jailed with the full token")
+	}
+	if askUDP(resolver) {
+		t.Error("answer of an address jailed with the full token")
+	}
+}
+
+// askUDP sends one datagram and waits for "pong".
+func askUDP(addr string) bool {
+	c, err := net.Dial("udp", addr)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Write([]byte("ping\n")); err != nil {
+		return false
+	}
+	buf := make([]byte, 5)
+	m, err := c.Read(buf)
+	return err == nil && string(buf[:m]) == "pong\n"
+}

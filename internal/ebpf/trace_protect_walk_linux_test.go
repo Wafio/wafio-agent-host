@@ -426,7 +426,7 @@ func TestExecLoopWithALoaderVariableIsNeverProtected(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range reads {
-			if ok, _ := s.matchIdentity(s.readProcIdentity(proc, uint32(pid))); ok {
+			if r := s.protectedPIDReason(proc, uint32(pid), os.Getpid(), ""); r != "" && r != reasonLoading {
 				n++
 			}
 		}
@@ -470,7 +470,7 @@ func TestProcessReadJustAfterItsStartIsProtected(t *testing.T) {
 				t.Fatalf("the child never ran %s", configured)
 			}
 		}
-		ok, _ := s.matchIdentity(s.readProcIdentity(proc, uint32(pid)))
+		ok, _ := s.matchIdentity(s.readProcIdentity(proc, uint32(pid), time.Now().Add(identityLoadWait)))
 		_ = child.Process.Kill()
 		_ = child.Wait()
 		if !ok {

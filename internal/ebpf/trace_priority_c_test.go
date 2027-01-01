@@ -21,7 +21,7 @@ typedef int32_t __s32; typedef int64_t __s64;
 		bpfSourceStruct(t, "wafio_trace.h", "trace_priority_ctl") +
 		bpfSourceStruct(t, "wafio_trace.h", "trace_open_ctl") + `
 /* Only the fields the export path reads. */
-struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; __u8 addr[16]; };
+struct wafio_event { __u32 event_type, severity, action, flags; char filename[TRACE_FILENAME_LEN]; __s64 ret_val; __u32 proc_flags, aux, detail, uid; __u64 cgroup_id; char args[1024]; __u8 addr[16]; char comm[16]; };
 ` + bpfSourceStruct(t, "wafio_trace.c", "trace_held") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate_key") + bpfSourceStruct(t, "wafio_trace.c", "trace_rate") + `
 
 /* Maps: identity tokens dispatched by address. */
@@ -137,6 +137,10 @@ static int trace_path_tail(__u64 path) { (void)path; tail_calls++; return 0; }
 /* The kernel scans an entry of trace_scratch; here that is the caller's event. */
 #define trace_open_scan_candidate() trace_open_name_candidate(evt)
 #define trace_open_scan_keep() trace_open_keep(evt)
+/* trace_open_kill_match has its own harness (trace_kill_opens_test.go). */
+static int kill_match = 1;
+static struct wafio_event kill_asked; /* what it was last asked about */
+#define trace_open_kill_match() (kill_asked = *evt, kill_match)
 static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 ` + bpfSourceHelper(t, "wafio_trace.c", "trace_prio_stat") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_rate_over") +
@@ -148,6 +152,7 @@ static void trace_to_scratch(const struct wafio_event *evt) { (void)evt; }
 		bpfSourceHelper(t, "wafio_trace.c", "trace_is_kill_candidate") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_name_hash_byte") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_name_candidate") +
+		bpfSourceHelper(t, "wafio_trace.c", "trace_path_odd") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_open_keep") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_shed_wanted") +
 		bpfSourceHelper(t, "wafio_trace.c", "trace_shed_count") +
@@ -189,7 +194,7 @@ static void reset(void) {
   memset(stats, 0, sizeof stats); memset(prio, 0, sizeof prio); memset(shed, 0, sizeof shed);
   memset(open_stats, 0, sizeof open_stats); memset(pending, 0, sizeof pending);
   memset(rates, 0, sizeof rates); dir_calls = tail_calls = 0;
-  page_mapped = 1; enforce_calls = 0; kernel_kill_min = 0;
+  page_mapped = 1; enforce_calls = 0; kernel_kill_min = 0; kill_match = 1;
   trace_events.n = 0; trace_priority_events.n = 0;
 }
 ` + body
@@ -612,6 +617,10 @@ int main(void) {
     kills |= (__u32)(trace_priority_events.n == 1) << call;
   }
   EXPECT(kills == (0x7fffffe & ~(1u << TRACE_CALL_DUP2 | 1u << TRACE_CALL_MMAP | 1u << TRACE_CALL_TKILL | 1u << TRACE_CALL_ABI32 | 1u << TRACE_CALL_UNASKED)), "calls of full coverage not routed");
+  reset();
+  e.proc_flags = TRACE_CALL_URING << TRACE_EVT_CALL_SHIFT | TRACE_EVT_DETECT_ONLY;
+  submit_event(&e);
+  EXPECT(trace_priority_events.n == 0 && trace_events.n == 1, "call that only alerts routed as a kill candidate");
 
   static char path[400];
   memset(path, 'a', 399); path[0] = '/';
@@ -628,6 +637,40 @@ int main(void) {
 }
 `)
 	if !strings.Contains(out, "ok") {
+		t.Fatal(out)
+	}
+}
+
+// An open that no Kill policy can match is no candidate: it waits for its result.
+// One the kernel killed for leaves at entry.
+func TestTraceOpenNoPolicyCanMatch(t *testing.T) {
+	out := tracePriorityHarness(t, `
+static void enter_open(__u32 action) {
+  struct wafio_event e = { TRACE_EVENT_OPEN, SEV_HIGH, action, 0, "/etc/shadow" };
+  trace_open_submit(&e, TRACE_OPEN_KIND_OPENAT);
+}
+int main(void) {
+  cfg0.enabled = 1; cfg0.event_mask_lo = 0xffffffffu; cfg0.min_severity = SEV_INFO;
+  ctl0.attached = 1; open_ctl0.defer = 1;
+  rules[TRACE_EVENT_OPEN].enabled = 1; rules[TRACE_EVENT_OPEN].min_severity = SEV_HIGH;
+
+  reset();
+  enter_open(TRACE_ACTION_MONITOR);
+  EXPECT(trace_priority_events.n == 1 && pending_count() == 0, "a candidate did not leave at entry");
+
+  reset(); kill_match = 0;
+  enter_open(TRACE_ACTION_MONITOR);
+  EXPECT(trace_priority_events.n == 0 && pending_count() == 1, "an open no policy can match did not wait for its result");
+  trace_open_exit(TRACE_OPEN_KIND_OPENAT, -13);
+  EXPECT(trace_events.n == 1 && trace_events.ret[0] == -13 && (trace_events.flags[0] & TRACE_EVT_OPEN_RESULT), "refused open lost its errno");
+
+  reset(); kill_match = 0;
+  enter_open(TRACE_ACTION_KILL);
+  EXPECT(trace_priority_events.n == 1, "kernel kill record not on the priority ring");
+  return failures != 0;
+}
+`)
+	if out != "" {
 		t.Fatal(out)
 	}
 }

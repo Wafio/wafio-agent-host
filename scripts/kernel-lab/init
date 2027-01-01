@@ -18,14 +18,23 @@ echo "LAB-BEGIN kernel=$(uname -r) lsm=$(cat /sys/kernel/security/lsm 2>&1)"
 for m in $(cat /modules/"$lab"/order.txt); do insmod "/modules/$lab/$m"; done
 mount -t ext4 -o loop /images.ext4 /images
 mkdir -p /usr/bin; mount -o bind /images/usr-bin /usr/bin
+# The tests run beside PID 1, which starts the command a test writes to /tmp/pid1, as a
+# service manager starts a stop or reload command.
+/bin/busybox mkfifo /tmp/pid1
+exec 3<>/tmp/pid1
+{
 tests=$(cat /lab-tests)
 WAFIO_TEST_IMAGE_DIR=/images WAFIO_TEST_PACKAGE=/package.tar.gz WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-kernel.test \
-  -test.count=1 -test.v -test.timeout=10m -test.run "$tests" 2>&1 | tee /tmp/lab-out | grep -v '^=== '
-WAFIO_TEST_AGENT=/objs/wafio-host-agent WAFIO_TEST_SLOW_IMAGE=/slow.ext4 \
+  -test.count=1 -test.v -test.timeout=20m -test.run "$tests" 2>&1 | tee /tmp/lab-out | grep -v '^=== '
+WAFIO_TEST_AGENT=/objs/wafio-host-agent WAFIO_TEST_SLOW_IMAGE=/slow.ext4 WAFIO_TEST_SSH_IMAGE=/ssh.ext4 \
 WAFIO_TEST_BPF_DIR=/objs/ebpf WAFIO_EBPF_VM_SCENARIOS=1 /objs/ebpf-vm-scenarios.test \
   -test.count=1 -test.v -test.timeout=15m -test.run "$(cat /lab-scenarios)" 2>&1 | tee -a /tmp/lab-out | grep -v '^=== '
 # A test that started must have a result line; the console alone can lose one.
 awk '/^=== RUN / && $3 !~ "/" {open[$3]} /^--- / {delete open[$3]; n++}
   END {for (t in open) print "LAB-NO-RESULT " t; print "LAB-RESULTS " n + 0}' /tmp/lab-out
+echo end >/tmp/pid1
+} 3>&- &
+while read -r line <&3 && [ "$line" != end ]; do eval "($line) &"; done
+wait
 echo "LAB-END"
 poweroff -f

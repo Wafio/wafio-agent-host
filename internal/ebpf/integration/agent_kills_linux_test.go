@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,6 +35,9 @@ const (
 	labHelperEnv = "WAFIO_LAB_HELPER"
 	labAPI       = "127.0.0.1:18400"
 	labUser      = 999
+	labLogin     = 998 // the account sshd, which talks to a client before the login
+	// labCloudAgent is a built-in protected path.
+	labCloudAgent = "/usr/local/qcloud/YunJing/YDEyes/YDService"
 	// standInLoop opens a file under /etc three times a second until its input ends.
 	standInLoop = `while :; do : </etc/lab/x; echo opened; read -t 0.3 _; [ $? -gt 128 ] || exit 0; done`
 	// execLoop runs itself again after each open.
@@ -55,6 +59,25 @@ func labHelper(op, path string) {
 	switch op {
 	case "try":
 		tryOp(path)
+	case "over", "apart": // runs standInLoop from path in a mount namespace of its own, as a container can
+		runtime.LockOSThread()
+		err := errors.Join(unix.Unshare(unix.CLONE_NEWNS),
+			unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""))
+		if err == nil && op == "over" { // with /srv/shell mounted over it
+			err = unix.Mount("/srv/shell", path, "", unix.MS_BIND, "")
+		}
+		if err == nil {
+			err = unix.Exec(path, program(path, standInLoop, 0).Args, os.Environ())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	case "login": // runs standInLoop from path as the account sshd, as OpenSSH does for a client before the login
+		err := errors.Join(syscall.Setgid(labLogin), syscall.Setuid(labLogin))
+		if err == nil {
+			err = unix.Exec(path, program(path, standInLoop, 0).Args, os.Environ())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	case "open", "create":
 		dirfd, flags := unix.AT_FDCWD, unix.O_RDONLY
 		if dir := os.Getenv("WAFIO_LAB_DIRFD"); dir != "" {
@@ -313,8 +336,18 @@ func (h *killLab) startAgent(t *testing.T) {
 	cmd.Env = append(append(os.Environ(), "WAFIO_FIREWALL_STATE_FILE="+filepath.Join(h.dir, "state.json")), h.env...)
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
-	if err := asUnit(func() (err error) { h.agent, err = newProc(cmd); return err }); err != nil {
+	// Started with a small memlock limit, which the agent raises itself: before
+	// kernel 5.11 its maps do not fit in it.
+	var limit unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &limit); err != nil {
 		t.Fatal(err)
+	}
+	if err := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &unix.Rlimit{Cur: 64 << 10, Max: limit.Max}); err != nil {
+		t.Fatal(err)
+	}
+	err = asUnit(func() (err error) { h.agent, err = newProc(cmd); return err })
+	if restore := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &limit); err != nil || restore != nil {
+		t.Fatal(err, restore)
 	}
 	p := h.agent
 	h.t.Cleanup(func() { _ = p.cmd.Process.Kill(); <-p.done })
@@ -582,7 +615,7 @@ func slowDisk(t *testing.T, image string, delay int) {
 		undo("/bin/busybox", "umount", "-l", on)
 	}
 	mount("/slow", "-t", "ext4", "/dev/mapper/wafio-slow")
-	for _, dir := range []string{"/usr/sbin", "/usr/bin", "/usr/local/bin"} {
+	for _, dir := range []string{"/usr/sbin", "/usr/bin", "/usr/local/bin", "/usr/local/qcloud"} {
 		mount(dir, "-o", "bind", "/slow"+dir)
 	}
 }
@@ -644,9 +677,22 @@ func (h *killLab) lookAlikes(t *testing.T) {
 		cmd.Env = append(os.Environ(), "LD_PRELOAD=/nonexistent.so")
 		return cmd
 	}
+	mounted := func(op string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0]) //nolint:gosec // G204: this test binary
+		cmd.Env = append(os.Environ(), "TZ=UTC", labHelperEnv+"="+op+" "+labCloudAgent)
+		cmd.Stderr = os.Stderr
+		return cmd
+	}
 	procs := map[string]*labProc{}
 	for name, cmd := range map[string]*exec.Cmd{
+		"cloud agent of a user":          program(labCloudAgent, standInLoop, labUser),
+		"copy of the cloud agent":        program("/srv/YDService", standInLoop, 0),
+		"cloud agent that runs a shell":  program(labCloudAgent, "exec /srv/shell --norc --noprofile -c '"+standInLoop+"'", 0),
+		"another file over its path":     mounted("over"),
+		"cloud agent in its own mounts":  mounted("apart"),
 		"sshd of a user":                 program("/usr/sbin/sshd", standInLoop, labUser),
+		"sshd started as sshd":           program("/usr/sbin/sshd", standInLoop, labLogin),
+		"sshd-auth started as sshd":      program("/usr/sbin/sshd-auth", standInLoop, labLogin),
 		"WAF agent outside its unit":     program("/usr/local/bin/wafio-waf-agent", standInLoop, labUser),
 		"copy named sshd":                program("/srv/sshd", standInLoop, 0),
 		"sshd, LD_PRELOAD, exec loop":    preloaded(),
@@ -704,8 +750,13 @@ func newKillLab(t *testing.T, bin string) *killLab {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile("/etc/hosts", []byte("127.0.0.1 localhost\n"), 0o644); err != nil { //nolint:gosec // G306: a lab file
-		t.Fatal(err)
+	for path, data := range map[string]string{
+		"/etc/hosts":  "127.0.0.1 localhost\n",
+		"/etc/passwd": fmt.Sprintf("root:x:0:0::/:/bin/sh\nsshd:x:%d:65534::/:/bin/false\n", labLogin),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil { //nolint:gosec // G306: lab files
+			t.Fatal(err)
+		}
 	}
 
 	dir := t.TempDir()
@@ -749,10 +800,19 @@ func TestVMScenarioAgentKills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, data := range map[string][]byte{"/etc/lab/x": nil, "/etc/lab/watched": nil, "/srv/sshd": shell} {
+	files := map[string][]byte{"/etc/lab/x": nil, "/etc/lab/watched": nil, "/usr/sbin/sshd-auth": shell,
+		"/srv/sshd": shell, "/srv/YDService": shell, "/srv/shell": shell}
+	for path, data := range files {
 		if err := os.WriteFile(path, data, 0o755); err != nil { //nolint:gosec // G306: lab files
 			t.Fatal(err)
 		}
+	}
+	// A process of an account that may run a program but not read it keeps its
+	// /proc files with root, as OpenSSH's process before a login does after its
+	// change of user: the agent, without CAP_DAC_OVERRIDE, can then read the
+	// environment of that stand-in.
+	if err := os.Chmod("/usr/sbin/sshd", 0o711); err != nil { //nolint:gosec // G302: a lab copy of bash
+		t.Fatal(err)
 	}
 	unit := unitCgroupFD(t)
 
@@ -792,6 +852,7 @@ func TestVMScenarioAgentKills(t *testing.T) {
 	// Everything under /etc dies, apart from what is protected.
 	broad := append(watched("kill", "standard"), openPolicy(3, "/etc/", "kill", "full"))
 	standIns := map[string]*labProc{}
+	forked := map[string]*labProc{} // the opens are a child's: the refusal is under its PID
 	var listener *labProc
 	refused := func(t *testing.T) {
 		t.Helper()
@@ -810,12 +871,17 @@ func TestVMScenarioAgentKills(t *testing.T) {
 		waf.SysProcAttr.UseCgroupFD, waf.SysProcAttr.CgroupFD = true, unit
 		started := time.Now()
 		for name, cmd := range map[string]*exec.Cmd{
-			"sshd":      program("/usr/sbin/sshd", standInLoop, 0),
-			"dockerd":   program("/usr/bin/dockerd", standInLoop, 0),
-			"WAF agent": waf,
+			"sshd":        program("/usr/sbin/sshd", standInLoop, 0),
+			"dockerd":     program("/usr/bin/dockerd", standInLoop, 0),
+			"WAF agent":   waf,
+			"cloud agent": program(labCloudAgent, standInLoop, 0),
 		} {
 			standIns[name] = h.start(t, cmd)
 		}
+		login := program("/usr/sbin/sshd", os.Args[0]+"; :", 0)
+		login.Env = append(os.Environ(), "TZ=UTC", labHelperEnv+"=login /usr/sbin/sshd")
+		forked["sshd before the login"] = h.start(t, login)
+		forked["child of the cloud agent"] = h.start(t, program(labCloudAgent, "( "+standInLoop+" ); :", 0))
 		first := map[string]time.Duration{}
 		within(90*time.Second, func() bool {
 			for name, p := range standIns {
@@ -839,7 +905,11 @@ func TestVMScenarioAgentKills(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		goOn(t, standIns)
+		goOn(t, forked)
 		refused(t)
+		if !h.logged(t, standIns["cloud agent"].pid(), func(e ebpf.EnforcementLogEntry) bool { return e.Event.ExeVerified }) {
+			t.Error("cloud agent: no event with exe_verified")
+		}
 
 		// A changed /etc/hosts is read again when the agent reconnects.
 		changed := time.Now().Add(time.Hour)
@@ -862,10 +932,16 @@ func TestVMScenarioAgentKills(t *testing.T) {
 		}
 		h.stopAgent(t)
 		h.plane.drain()
+		// An update of the provider replaces the file under its running agent.
+		err := os.WriteFile(labCloudAgent+".new", shell, 0o755) //nolint:gosec // G306: a program
+		if err := errors.Join(err, os.Rename(labCloudAgent+".new", labCloudAgent)); err != nil {
+			t.Fatal(err)
+		}
 		dropCaches(t)
 		h.startAgent(t)
 		h.plane.wait(t, id)
 		goOn(t, standIns)
+		goOn(t, forked)
 		refused(t)
 		h.fanotify(t, listener)
 		h.lookAlikes(t)
@@ -875,6 +951,7 @@ func TestVMScenarioAgentKills(t *testing.T) {
 			t.Errorf("the agent ended with %v", h.agent.cmd.ProcessState)
 		}
 	})
+	maps.Copy(standIns, forked)
 	for name, p := range standIns {
 		_ = p.stdin.Close() // a live stand-in ends by itself
 		if !within(10*time.Second, p.ended) || !p.cmd.ProcessState.Success() {

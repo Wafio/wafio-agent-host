@@ -354,7 +354,7 @@ func TestKernelTakeOverForwarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.portPolicyCfgMap, policy = policy, m.portPolicyCfgMap
-	for step, err := range map[string]error{"clean-up": m.dropRefused(earlier), "copy": m.copyForwarded(t.Context(), earlier)} {
+	for step, err := range map[string]error{"clean-up": m.dropRefused(earlier, new(refusedClients)), "copy": m.copyForwarded(t.Context(), earlier, new(refusedClients))} {
 		if err == nil || !strings.Contains(err.Error(), "read the port policy config") {
 			t.Errorf("%s without a readable policy: %v", step, err)
 		}
@@ -454,6 +454,44 @@ func TestKernelTakeOverKeepsAge(t *testing.T) {
 		}
 		if got := runTC(t, tc, tcp4("198.51.100.1", "203.0.113.9", 8080, port, 0x18)) == tcOK; got != c.goesOn {
 			t.Errorf("%s: the host's data passes: %v", c.what, got)
+		}
+	}
+}
+
+// A packet program that read the table before a refused entry was written can bring the
+// connection back afterwards. The takeover looks once more when those programs have ended,
+// and leaves a connection that the policy admits by then.
+func TestKernelTakeOverKeepsOutWhatComesBack(t *testing.T) {
+	xdp, tc := packetPair(t)
+	m := flowPolicyManager(t, xdp, tc)
+	m.log.SetOutput(io.Discard)
+	putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+	putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1, DefaultEgress: 1})
+	pinEarlierConnections(t, m)
+	client := connKey4("203.0.113.9", "198.51.100.1", 40000, 5555)
+	answers := reverseKey(client)
+	was, path := waitForPackets, ctCountPath
+	t.Cleanup(func() { waitForPackets, ctCountPath = was, path })
+	ctCountPath = filepath.Join(t.TempDir(), "none")
+
+	for _, allowed := range []bool{false, true} {
+		putPacketMap(t, xdp, mapConntrack, client, ConnVal{TCPState: 1, LastSeenNs: monoNow(t), FlagsSeen: ConnVerified | 0x12})
+		waits := 0
+		waitForPackets = func() error {
+			if waits++; waits == 1 {
+				if allowed {
+					putPacketMap(t, xdp, mapPortPolicy, PortPolicyKey{Port: 5555, Proto: protoTCP, Direction: PortDirIngress}, PortPolicyVal{})
+				}
+				putPacketMap(t, xdp, mapConntrack, client, ConnVal{TCPState: 1, LastSeenNs: monoNow(t), FlagsSeen: ConnReply})
+				putPacketMap(t, xdp, mapConntrack, answers, ConnVal{TCPState: 1, LastSeenNs: monoNow(t), FlagsSeen: ConnOutbound})
+			}
+			return was()
+		}
+		m.TakeOverForwarded(t.Context())
+		v, a := flowEntry(t, xdp, client), flowEntry(t, xdp, answers)
+		isOut := v != nil && v.LastSeenNs == neverFresh && v.FlagsSeen&ConnReply == 0 && a == nil
+		if isOut == allowed || allowed && a == nil || waits == 0 {
+			t.Errorf("admitted by then %v: client %+v, answers %+v after %d waits", allowed, v, a, waits)
 		}
 	}
 }

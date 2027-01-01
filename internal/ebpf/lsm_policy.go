@@ -10,6 +10,7 @@ import (
 // BPF-LSM denial (wafio_lsm.c). The constants and layouts must match the C.
 const (
 	lsmSlots   = 64
+	lsmSets    = 2
 	lsmPathLen = 256
 	lsmNameLen = 64
 	lsmPorts   = 8
@@ -28,7 +29,7 @@ const (
 	lsmHookSocket     = 11
 	lsmHooks          = 12
 
-	lsmMapEntries = 1024 // max_entries of wafio_lsm_names and wafio_lsm_paths
+	lsmMapEntries = 1024 // max_entries of the maps of names and paths
 
 	lsmNeedUID  = 1 << 0
 	lsmNeedIP   = 1 << 1
@@ -38,8 +39,15 @@ const (
 
 // lsmCtl is struct lsm_ctl.
 type lsmCtl struct {
-	Enabled   uint32
-	AgentPID  uint32
+	Enabled  uint32
+	AgentPID uint32
+	Set      uint32
+	Pad      uint32
+	Masks    [lsmSets]lsmMasks
+}
+
+// lsmMasks is struct lsm_masks.
+type lsmMasks struct {
 	HookMask  [lsmHooks]uint64
 	NeedName  uint64
 	NeedPath  uint64
@@ -105,7 +113,7 @@ const lsmPathHooks = 1<<lsmHookExec | 1<<lsmHookOpen | 1<<lsmHookUnlink | 1<<lsm
 // lsmTables is what the agent writes to the LSM maps for a policy set.
 type lsmTables struct {
 	Enabled bool // an enabled Kill policy exists: pending-SIGKILL denial is on
-	Ctl     lsmCtl
+	Ctl     lsmMasks
 	Slots   [lsmSlots]lsmSlot
 	Names   map[[lsmNameLen]byte]uint64
 	Paths   map[string]uint64 // prefix -> slots of every prefix it starts with

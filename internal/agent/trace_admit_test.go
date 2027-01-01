@@ -37,7 +37,7 @@ func TestAdmitTraceDecidesBeforeTheQueue(t *testing.T) {
 
 	before := traceForwardSuppressed.Load() + traceForwardUnstored.Load()
 	for i := range held {
-		if b, hold := admit(held[i]); !hold || b != nil {
+		if b, hold := admit(held[i], nil); !hold || b != nil {
 			t.Fatalf("held event %d: bytes=%q hold=%v, want held back with no bytes", i, b, hold)
 		}
 	}
@@ -45,7 +45,7 @@ func TestAdmitTraceDecidesBeforeTheQueue(t *testing.T) {
 		t.Fatalf("counted %d filtered events, want 2", got)
 	}
 	for i := range kept {
-		b, hold := admit(kept[i])
+		b, hold := admit(kept[i], nil)
 		if hold || !bytes.Equal(b, forwardEvent(t, kept[i])) {
 			t.Fatalf("kept event %d: bytes=%q hold=%v, want the event's JSON and no hold", i, b, hold)
 		}
@@ -75,7 +75,7 @@ func TestAdmitTraceLeavesEventsWithoutAFilterToTheDrain(t *testing.T) {
 		admit := (&PushClient{}).admitTrace(fwd)
 		before := traceForwardSuppressed.Load() + traceForwardUnstored.Load()
 		for i := range events {
-			if b, hold := admit(events[i]); b != nil || hold {
+			if b, hold := admit(events[i], nil); b != nil || hold {
 				t.Fatalf("%s: event %d bytes=%q hold=%v, want undecided", name, i, b, hold)
 			}
 		}
@@ -99,7 +99,7 @@ func TestAdmitTraceFilterPanicSendsEverything(t *testing.T) {
 	f.mu.Unlock()
 	admit := (&PushClient{}).admitTrace(f)
 	ev := wafebpf.TraceEvent{EventName: "openat", Category: "file", Comm: "app", Filename: "/usr/lib/x"}
-	if b, hold := admit(ev); hold || !bytes.Equal(b, forwardEvent(t, ev)) {
+	if b, hold := admit(ev, nil); hold || !bytes.Equal(b, forwardEvent(t, ev)) {
 		t.Fatalf("event the filter failed on: bytes=%q hold=%v, want sent", b, hold)
 	}
 	var st wafebpf.TraceStatus
@@ -107,7 +107,7 @@ func TestAdmitTraceFilterPanicSendsEverything(t *testing.T) {
 	if st.ForwardFilter != traceForwardInvalid {
 		t.Fatalf("status %q, want invalid", st.ForwardFilter)
 	}
-	if b, hold := admit(ev); b != nil || hold {
+	if b, hold := admit(ev, nil); b != nil || hold {
 		t.Fatalf("after the failure: bytes=%q hold=%v, want undecided", b, hold)
 	}
 }
@@ -124,7 +124,7 @@ func TestCarryOverLeavesHitsForTheNextStream(t *testing.T) {
 		f.handle(msg)
 		admit := (&PushClient{}).admitTrace(f)
 		for _, e := range events {
-			if _, hold := admit(e); !hold {
+			if _, hold := admit(e, nil); !hold {
 				t.Fatalf("setup: %+v was not held back", e)
 			}
 		}
@@ -248,6 +248,6 @@ func BenchmarkAdmitTrace(b *testing.B) {
 	mix := []wafebpf.TraceEvent{held[0], held[0], held[0], held[0], held[0], held[0], held[0], kept[0], kept[1], kept[1]}
 	b.ReportAllocs()
 	for i := 0; b.Loop(); i++ {
-		admit(mix[i%len(mix)])
+		admit(mix[i%len(mix)], nil)
 	}
 }

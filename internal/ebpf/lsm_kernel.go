@@ -32,7 +32,8 @@ const (
 	LSMStateOff = "off"
 	// LSMStateMissing: no wafio_lsm.o next to the trace object.
 	LSMStateMissing = "missing_object"
-	// LSMStateFailed: the LSM object could not be loaded or attached.
+	// LSMStateFailed: the LSM object could not be loaded or attached, or a write to it
+	// failed, or the wait before one, and is being tried again.
 	LSMStateFailed = "failed"
 )
 

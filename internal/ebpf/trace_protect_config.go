@@ -34,13 +34,14 @@ type ProtectedProcessConfig struct {
 	// binary is that host file in a system directory (see matchIdentity).
 	Names []string
 	// ExePaths are exact absolute executable paths. They protect that host
-	// binary whatever user it runs as. An entry "<path>@<name>.service"
-	// protects it only inside that system unit, and only while untraced.
+	// binary whatever user it runs as (one of DefaultProtectedRootExes only as
+	// root). An entry "<path>@<name>.service" protects it only inside that system
+	// unit, and only while untraced.
 	ExePaths []string
-	// ReplaceDefaults drops DefaultProtectedProcessNames and
-	// DefaultProtectedUnitExes so only Names and ExePaths apply. A built-in
-	// unit path listed again in ExePaths keeps its unit requirement. Honored only
-	// when at least one valid entry remains.
+	// ReplaceDefaults drops DefaultProtectedProcessNames,
+	// DefaultProtectedUnitExes and DefaultProtectedRootExes so only Names and
+	// ExePaths apply. A built-in path listed again in ExePaths keeps its unit or
+	// root requirement. Honored only when at least one valid entry remains.
 	ReplaceDefaults bool
 }
 
@@ -211,12 +212,14 @@ func (c ProtectedProcessConfig) EffectiveNames() []string {
 }
 
 // EffectiveExePaths is the sorted, de-duplicated list of protected exact
-// executable paths: the valid configured ones plus the built-in unit
-// executables (DefaultProtectedUnitExes), unless the defaults are replaced.
+// executable paths: the valid configured ones plus the built-in executables
+// (DefaultProtectedUnitExes, DefaultProtectedRootExes), unless the defaults are
+// replaced.
 func (c ProtectedProcessConfig) EffectiveExePaths() []string {
 	paths := c.validExePaths()
 	if !c.defaultsReplaced() {
 		paths = slices.AppendSeq(paths, maps.Keys(DefaultProtectedUnitExes))
+		paths = slices.AppendSeq(paths, maps.Keys(DefaultProtectedRootExes))
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
@@ -351,7 +354,7 @@ func (s *ProtectedProcessSet) RiskyWarning() string {
 	if len(risky) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("WARNING protected-process set includes shells/interpreters [%s]: every process running them is exempt from Kill enforcement (any user for a path, root for a name); protect the daemon's own binary path instead",
+	return fmt.Sprintf("WARNING protected-process set includes shells/interpreters [%s]: every process running them is exempt from Kill enforcement (any user for a path you add, root for a name or a built-in path); protect the daemon's own binary path instead",
 		strings.Join(risky, ","))
 }
 
@@ -360,7 +363,7 @@ func (s *ProtectedProcessSet) RiskyWarning() string {
 func (s *ProtectedProcessSet) UnboundHint() string {
 	var plain []string
 	for _, p := range s.ExePaths() {
-		if _, bound := s.units[p]; !bound {
+		if _, bound := s.units[p]; !bound && !DefaultProtectedRootExes[p] {
 			plain = append(plain, p)
 		}
 	}

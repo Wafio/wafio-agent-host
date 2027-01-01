@@ -535,7 +535,7 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 		{"x32", "x32_sys_call", func(uint32) []byte { return []byte{0xb8, 110, 0, 0, 0x40, 0x0f, 0x05, 0xc3} }, unix.SYS_GETPPID | 1<<30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if !functions[tc.dispatcher] {
+			if tc.dispatcher == "x32_sys_call" && !functions[tc.dispatcher] {
 				t.Skipf("this kernel has no %s", tc.dispatcher)
 			}
 			_ = coll.Maps["trace_abi32_seen"].Delete(uint32(os.Getpid())) // all share the mark of the program
@@ -593,9 +593,6 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	})
 
 	t.Run("32-bit calls on files", func(t *testing.T) {
-		if !functions["ia32_sys_call"] {
-			t.Skip("this kernel has no ia32_sys_call")
-		}
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -666,9 +663,6 @@ func TestKernelTraceForeignCalls(t *testing.T) {
 	})
 
 	t.Run("32-bit program", func(t *testing.T) {
-		if !functions["ia32_sys_call"] {
-			t.Skip("this kernel has no ia32_sys_call")
-		}
 		const at, headers = 0x08048000, 52 + 32
 		program32 := func(addr uint32) []byte {
 			code := append(int80(brk), int80(359, unix.AF_INET, unix.SOCK_DGRAM)...) // brk, socket
@@ -1158,9 +1152,11 @@ func TestKernelAttachFunction(t *testing.T) {
 		t.Errorf("a missing function: %v", err)
 	}
 	for _, missing.mayBeAbsent = range []bool{false, true} {
-		d := &demandProbe{probe: missing, progs: progs}
-		if err := d.need(true); (err == nil) != missing.mayBeAbsent || d.link != nil {
-			t.Errorf("on demand, may be absent %t: %v", missing.mayBeAbsent, err)
+		d := &demandProbe{probe: missing, progs: progs, attach: attachProbe}
+		d.need(true)
+		(&TraceManager{demand: []*demandProbe{d}}).demandSettled(nil)
+		if attached, why := d.state(); attached || (why == "") != missing.mayBeAbsent {
+			t.Errorf("on demand, may be absent %t: attached %t, missing %q", missing.mayBeAbsent, attached, why)
 		}
 	}
 	refused := traceProbe{funcName: "trace_inet_accept", name: "do_syscall_64"}
@@ -1316,38 +1312,44 @@ func connectRace(t *testing.T, events *ringbuf.Reader, beside func(tid int), sha
 	}()
 	defer stop.Store(true)
 	const rounds = 300
-	var want, got []uint16
-	drainEvents(events)
-	for range rounds {
-		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unix.SizeofSockaddrInet4)
-		peer, err := unix.Getpeername(fd)
-		if errno != 0 || err != nil {
-			t.Fatal(errno, err)
-		}
-		_ = unix.Close(fd)
-		want = append(want, uint16(peer.(*unix.SockaddrInet4).Port))
-	}
 	changed := 0
-	for _, e := range processEvents(events, os.Getpid()) {
-		switch {
-		case e.EventType != TraceConnect:
-		case e.call() == 0:
-			got = append(got, e.Port)
-		case e.call() == 24 && len(got) > 0 && (shared || got[len(got)-1] != e.Port):
-			if got[len(got)-1] != e.Port {
-				changed++
+	// On a busy host the other thread can be without a CPU for all rounds: go on until it hit one.
+	for end := time.Now().Add(20 * time.Second); changed == 0 && time.Now().Before(end); {
+		var want, got []uint16
+		drainEvents(events)
+		for range rounds {
+			fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
 			}
-			got[len(got)-1] = e.Port
-		default:
-			t.Errorf("event of call %d to port %d", e.call(), e.Port)
+			_, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unix.SizeofSockaddrInet4)
+			peer, err := unix.Getpeername(fd)
+			if errno != 0 || err != nil {
+				t.Fatal(errno, err)
+			}
+			_ = unix.Close(fd)
+			want = append(want, uint16(peer.(*unix.SockaddrInet4).Port))
+		}
+		for _, e := range processEvents(events, os.Getpid()) {
+			switch {
+			case e.EventType != TraceConnect:
+			case e.call() == 0:
+				got = append(got, e.Port)
+			case e.call() == 24 && len(got) > 0 && (shared || got[len(got)-1] != e.Port):
+				if got[len(got)-1] != e.Port {
+					changed++
+				}
+				got[len(got)-1] = e.Port
+			default:
+				t.Errorf("event of call %d to port %d", e.call(), e.Port)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%d connects to %v, %d of them changed; the events name %v", len(want), want, changed, got)
 		}
 	}
-	if !slices.Equal(got, want) || changed == 0 {
-		t.Errorf("%d connects to %v, %d of them changed; the events name %v", len(want), want, changed, got)
+	if changed == 0 {
+		t.Error("no address changed while a connect started")
 	}
 }
 

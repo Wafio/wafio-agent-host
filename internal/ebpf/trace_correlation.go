@@ -13,7 +13,7 @@ import (
 // killed. While a chain stands at its last stage but one, its last step is
 // armed in BPF-LSM (where denial is on) for the process or cgroup, so the
 // step fails before it takes effect; any other step of the chain for that
-// entity, and a change of the rules, takes the arm away. Kept portable: the
+// entity, and a change of the chain, takes the arm away. Kept portable: the
 // kernel parts are in lsm_linux.go.
 
 // CorrelationClassifier gives the engine's view of an event as ingest builds
@@ -166,20 +166,22 @@ func correlationArmFor(rule *tracefilter.CorrelationRule, evt *TraceEvent, ev tr
 // reached its LSM hook yet, so the arm outlives it briefly) and reports
 // whether the arm denied evt's step; kill gets that as stepDenied.
 type correlationEffects struct {
-	kill    func(evt *TraceEvent, label string, stepDenied bool)
+	kill    func(evt *TraceEvent, rule *tracefilter.CorrelationRule, stepDenied bool)
 	arm     func(evt *TraceEvent, a lsmArmSpec, ruleID string)
 	disarm  func(key lsmArmKey, ruleID string)
 	release func(evt *TraceEvent, key lsmArmKey, ruleID string) (denied bool)
 }
 
-// applyCorrelation feeds ev, the engine view of evt, to the kill chains. A
-// completed chain kills the process of evt once, unless a policy already did.
+// applyCorrelation acts on the steps ev, the engine view of evt, made in the
+// kill chains. A completed chain kills the process of evt once, unless a policy
+// already did.
 // A chain that stands at its last stage but one arms its last step; any other
 // step takes the rule's arm of that entity away (the chain restarted or moved
 // on).
-func applyCorrelation(evt *TraceEvent, ev tracefilter.CorrelationEvent, engine *tracefilter.CorrelationEngine, fx correlationEffects) {
-	label, denied := "", false
-	for _, s := range engine.Steps(ev) {
+func applyCorrelation(evt *TraceEvent, ev tracefilter.CorrelationEvent, steps []tracefilter.CorrelationStep, fx correlationEffects) {
+	var completed *tracefilter.CorrelationRule
+	denied := false
+	for _, s := range steps {
 		if !s.Rule.Kills() {
 			continue
 		}
@@ -196,11 +198,11 @@ func applyCorrelation(evt *TraceEvent, ev tracefilter.CorrelationEvent, engine *
 				fx.disarm(key, s.Rule.ID)
 			}
 		}
-		if s.Completed && label == "" {
-			label = s.Rule.Label()
+		if s.Completed && completed == nil {
+			completed = s.Rule
 		}
 	}
-	if label != "" && evt.Action != ActionKill {
-		fx.kill(evt, label, denied)
+	if completed != nil && evt.Action != ActionKill {
+		fx.kill(evt, completed, denied)
 	}
 }

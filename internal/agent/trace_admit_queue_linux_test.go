@@ -76,11 +76,11 @@ func TestAdmitTraceDecidesWithContainerFields(t *testing.T) {
 	pc := &PushClient{containerEnricher: admitEnricher(t)}
 	admit := pc.admitTrace(f)
 
-	b, hold := admit(admitFileRead(admitContainerCgroup))
+	b, hold := admit(admitFileRead(admitContainerCgroup), nil)
 	if hold || !bytes.Contains(b, []byte(`"container_image":"evil:latest"`)) || !bytes.Contains(b, []byte(`"is_container":true`)) {
 		t.Fatalf("container event: bytes=%s hold=%v, want it kept with its container fields", b, hold)
 	}
-	if b, hold := admit(admitFileRead(admitHostCgroup)); !hold || b != nil {
+	if b, hold := admit(admitFileRead(admitHostCgroup), nil); !hold || b != nil {
 		t.Fatalf("host event: bytes=%s hold=%v, want held back", b, hold)
 	}
 }
@@ -107,7 +107,7 @@ func TestAdmitTraceLeavesUnplacedCgroupsToTheDrain(t *testing.T) {
 	} {
 		admit := (&PushClient{containerEnricher: tc.enricher}).admitTrace(f)
 		before := traceForwardSuppressed.Load() + traceForwardUnstored.Load()
-		b, hold := admit(admitFileRead(admitUnknownCgroup))
+		b, hold := admit(admitFileRead(admitUnknownCgroup), nil)
 		counted := traceForwardSuppressed.Load() + traceForwardUnstored.Load() - before
 		if tc.decides && (!hold || counted != 1) {
 			t.Fatalf("%s: bytes=%s hold=%v counted=%d, want held back and counted", name, b, hold, counted)
@@ -118,7 +118,7 @@ func TestAdmitTraceLeavesUnplacedCgroupsToTheDrain(t *testing.T) {
 	}
 	// No cgroup at all (an event the kernel did not label) needs no lookup.
 	admit := (&PushClient{containerEnricher: admitEnricher(t)}).admitTrace(f)
-	if _, hold := admit(admitFileRead(0)); !hold {
+	if _, hold := admit(admitFileRead(0), nil); !hold {
 		t.Fatal("event without a cgroup was not decided")
 	}
 }
@@ -165,6 +165,68 @@ func TestFirstEventsOfANewContainerKeepTheirContainerFields(t *testing.T) {
 				t.Fatalf("sent %s, want the first event of the new container with its container fields", sent)
 			}
 		})
+	}
+}
+
+// The mark of an event made ahead of a long queue goes with it into the batch and from there to
+// the batches kept until their receipt.
+func TestMarkGoesFromTheQueueToTheRetention(t *testing.T) {
+	freshMarks(t)
+	old := ebpfTelemetryRetention
+	ebpfTelemetryRetention = newTelemetryRetention(64, 16<<20, time.Minute)
+	t.Cleanup(func() { ebpfTelemetryRetention = old })
+	msg, _ := forwardTestFilter(t)
+	f := newTraceForwardFilter()
+	defer f.close()
+	f.handle(msg)
+	tm := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+	pc := NewPushClient("", "", nil, tm)
+	if pc.unitOf == nil {
+		t.Fatal("the client asks nobody for the unit")
+	}
+	pc.unitOf = webClient().unitOf
+	pc.containerEnricher = admitEnricher(t)
+	pc.hookTraces(tm, f)
+	for i := range admitTestBacklog {
+		tm.RecordEvent(wafebpf.TraceEvent{TID: uint32(i), EventName: "openat", Category: "file", CgroupID: admitHostCgroup})
+	}
+	tm.RecordEvent(connectEvent(5432))
+
+	for range 2 {
+		p := &PushPayload{}
+		pc.collectFastBatch(p, false, f)
+		sendEBPFTelemetry(func(*agentv1.AgentMessage) error { return nil }, newTelemetryDemand(), p)
+	}
+	var marks []uint64
+	for _, b := range ebpfTelemetryRetention.batches {
+		marks = append(marks, b.counts.marks...)
+	}
+	if len(marks) != 1 || marks[0] == 0 {
+		t.Fatalf("marks %v of the batches kept, want one", marks)
+	}
+}
+
+// An event that a full queue drops gives its mark back.
+func TestMarkOfADroppedEventComesBack(t *testing.T) {
+	freshMarks(t)
+	tm := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
+	pc := webClient()
+	f := newTraceForwardFilter() // without a filter every event is queued
+	defer f.close()
+	pc.hookTraces(tm, f)
+	urgent := wafebpf.TraceEvent{EventName: "openat", Category: "file", Severity: wafebpf.SevHigh}
+	for range admitTestBacklog {
+		tm.RecordEvent(urgent)
+	}
+	tm.RecordEvent(connectEvent(5432))
+	if len(traceMarks.sent) != 1 {
+		t.Fatalf("%d entries marked", len(traceMarks.sent))
+	}
+	for range 32768 { // as many as the queue holds
+		tm.RecordEvent(urgent)
+	}
+	if len(traceMarks.sent) != 0 || claim(connectEvent(5432), "web.service", time.Now()) == 0 {
+		t.Error("the mark of a dropped event was kept")
 	}
 }
 
@@ -280,12 +342,12 @@ func TestFinishEBPFStreamWaitsForADecisionInFlight(t *testing.T) {
 	pc := NewPushClient("", "", nil, tm)
 	hook := pc.admitTrace(f)
 	entered, release := make(chan struct{}), make(chan struct{})
-	tm.SetTraceAdmit(func(evt wafebpf.TraceEvent) ([]byte, bool) {
+	tm.SetTraceAdmit(func(evt wafebpf.TraceEvent, program *wafebpf.Program) ([]byte, bool) {
 		if evt.TID == 9000 {
 			close(entered)
 			<-release
 		}
-		return hook(evt)
+		return hook(evt, program)
 	})
 	held, _ := admitTestEvents()
 	for i := range admitTestBacklog {

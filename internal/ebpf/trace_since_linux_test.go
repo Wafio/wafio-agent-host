@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -57,8 +59,6 @@ func kernelNow(t *testing.T) uint64 {
 	return now
 }
 
-// A kill chain takes an event from before the chains in force as a step only
-// when the chains of its time did, and kills only when they killed for it too.
 // killChain is a kill chain of one process: an event of each name in turn.
 func killChain(id string, names ...string) *tracefilter.CorrelationRule {
 	stages := []tracefilter.CorrelationStage{}
@@ -111,20 +111,164 @@ func TestKillChainNeedsAChainThenAndNow(t *testing.T) {
 	}
 }
 
-// A change starts all chains over: what happened before it is no step of the
-// chains in force, whether they are new or not.
-func TestEventFromBeforeAChangeStepsNoChainInForce(t *testing.T) {
+// What happened before a chain was added is no step of it; the chains that
+// stayed take it.
+func TestEventFromBeforeAChainIsNoStepOfIt(t *testing.T) {
 	x, y := killChain("x", "openat", "listen"), killChain("y", "openat", "connect")
 	tm, load, read := chainManager()
 	load(100, x)
 	load(200, x, y)
 	read(4194303, 150, "openat") // only x was in force
 	read(4194303, 250, "connect")
+	if n := tm.correlationKilled.Load(); n != 0 {
+		t.Errorf("%d kills of a chain that came between the steps", n)
+	}
 	read(4194302, 150, "openat")
 	read(4194302, 250, "listen")
-	if n := tm.correlationKilled.Load(); n != 0 {
-		t.Errorf("%d kills", n)
+	if n := tm.correlationKilled.Load(); n != 1 {
+		t.Errorf("%d kills of the chain that stayed, want 1", n)
 	}
+}
+
+// An edit of the kill chains keeps the progress of a chain that did not change,
+// and no other.
+func TestUnchangedKillChainKeepsItsProgress(t *testing.T) {
+	a := killChain("a", "openat", "connect")
+	b, b2 := killChain("b", "bind", "listen"), killChain("b", "bind", "accept")
+	renamed := killChain("a", "openat", "connect")
+	renamed.Name = "renamed"
+	changed := killChain("a", "openat", "connect")
+	changed.Stages[1].Within = 30 * time.Second
+	recreated := killChain("a", "openat", "connect")
+	recreated.ID = "new-id"
+	type edit = []*tracefilter.CorrelationRule
+	for _, c := range []struct {
+		name  string
+		edits []edit
+		last  uint64 // when the last step happened; it is read after the edits
+		log   string
+	}{
+		{"another chain changed", []edit{{a, b2}}, 300, "kill Correlation: a"},
+		{"another chain removed", []edit{{a}}, 300, "kill Correlation: a"},
+		{"another chain changed, last step before it", []edit{{a, b2}}, 160, "kill Correlation: a"},
+		{"renamed", []edit{{renamed, b}}, 300, "kill Correlation: renamed"},
+		{"changed", []edit{{changed, b}}, 300, ""},
+		{"removed and added again", []edit{{b}, {a, b}}, 300, ""},
+		{"removed and added again, last step before it", []edit{{b}, {a, b}}, 160, ""},
+		{"changed and changed back", []edit{{changed, b}, {a, b}}, 300, ""},
+		{"new ID", []edit{{recreated, b}}, 300, ""},
+	} {
+		tm, load, read := chainManager()
+		load(100, a, b)
+		read(4194303, 150, "openat")
+		for i, rules := range c.edits {
+			load(200+uint64(i), rules...)
+		}
+		read(4194303, c.last, "connect")
+		got := ""
+		for _, e := range tm.policyEngine.GetEnforcementLog(10) {
+			got += e.Action + " " + e.PolicyName
+		}
+		if got != c.log {
+			t.Errorf("%s: log %q, want %q", c.name, got, c.log)
+		}
+	}
+}
+
+// Random edits and late events, against a model that keeps every version of a
+// chain with its own progress.
+func TestKillChainEditsAgainstAModel(t *testing.T) {
+	type version struct {
+		rule       *tracefilter.CorrelationRule
+		from, to   uint64
+		live, late *tracefilter.CorrelationEngine // steps read while in force, and after
+	}
+	names := []string{"openat", "connect", "bind"}
+	kills, alerts := 0, 0
+	for seed := range uint64(1000) {
+		rnd := rand.New(rand.NewPCG(seed, 1))
+		tm, load, read := chainManager()
+		var versions []*version
+		now := uint64(100)
+		for op := range 60 {
+			now += 1 + rnd.Uint64N(5)
+			if rnd.IntN(6) == 0 {
+				var rules []*tracefilter.CorrelationRule
+				for _, id := range rnd.Perm(3)[:rnd.IntN(4)] {
+					r := killChain(fmt.Sprint(id), names[rnd.IntN(2)], names[1+rnd.IntN(2)])
+					r.Name = fmt.Sprint("n", rnd.IntN(2))
+					rules = append(rules, r)
+				}
+				load(now, rules...)
+				for _, r := range rules {
+					i := slices.IndexFunc(versions, func(v *version) bool { return v.to == 0 && v.rule.ID == r.ID && sameChain(r, v.rule) })
+					if i >= 0 {
+						versions[i].rule = r
+						continue
+					}
+					versions = append(versions, &version{rule: r, from: now, live: tracefilter.NewCorrelationEngine(r), late: tracefilter.NewCorrelationEngine(r)})
+				}
+				for _, v := range versions {
+					if v.to == 0 && !slices.Contains(rules, v.rule) {
+						v.to = now
+					}
+				}
+				continue
+			}
+			pid, name := 5_000_000+rnd.Uint32N(2), names[rnd.IntN(3)]
+			at := now - rnd.Uint64N(30)
+			before := tm.correlationKilled.Load()
+			tm.policyEngine.ClearEnforcementLog()
+			read(pid, at, name)
+
+			var inForce []*tracefilter.CorrelationRule
+			for _, v := range versions {
+				if v.to == 0 {
+					inForce = append(inForce, v.rule)
+				}
+			}
+			ev := correlationEventOf(&TraceEvent{EventName: name, PID: pid, TimestampNs: int64(at)})
+			kill, alert := false, false
+			for _, v := range versions {
+				if len(inForce) == 0 || v.from > at || v.to != 0 && at >= v.to {
+					continue
+				}
+				engine := v.live
+				if v.to != 0 {
+					engine = v.late
+				}
+				for _, s := range engine.Steps(ev) {
+					if !s.Completed {
+						continue
+					}
+					same := slices.ContainsFunc(inForce, func(r *tracefilter.CorrelationRule) bool { return sameChain(r, v.rule) })
+					kill = kill || v.to == 0 || same
+					alert = alert || v.to != 0 && !same && slices.ContainsFunc(inForce, func(r *tracefilter.CorrelationRule) bool { return r.ID == v.rule.ID })
+				}
+			}
+			alert = alert && !kill
+
+			gotKill, gotAlert := tm.correlationKilled.Load()-before, 0
+			for _, e := range tm.policyEngine.GetEnforcementLog(1000) {
+				if e.Action == "alert" {
+					gotAlert++
+				}
+			}
+			if gotKill > 1 || (gotKill == 1) != kill || gotAlert > 1 || (gotAlert == 1) != alert {
+				t.Fatalf("seed %d, operation %d: %d kills want %t, %d alerts want %t", seed, op, gotKill, kill, gotAlert, alert)
+			}
+			if kill {
+				kills++
+			}
+			if alert {
+				alerts++
+			}
+		}
+	}
+	if kills < 1000 || alerts < 100 {
+		t.Errorf("only %d kills and %d alerts: the model tests too little", kills, alerts)
+	}
+	t.Logf("%d kills, %d alerts", kills, alerts)
 }
 
 // chainManager is a manager with a clock the test sets. load applies chains at
@@ -158,6 +302,37 @@ func TestKillChainStaysAcrossEditsOfOthers(t *testing.T) {
 	}
 }
 
+// An event of before an edit is one step of a chain that stayed, not one for
+// each set it was in.
+func TestLateEventStepsAKeptChainOnce(t *testing.T) {
+	twice := killChain("twice", "openat", "openat")
+	tm, load, read := chainManager()
+	load(100, twice)
+	load(200, twice, killChain("other", "bind", "listen"))
+	read(4194303, 150, "openat")
+	if n := tm.correlationKilled.Load(); n != 0 {
+		t.Fatalf("%d kills after one step of two", n)
+	}
+	read(4194303, 250, "openat")
+	if n := tm.correlationKilled.Load(); n != 1 {
+		t.Errorf("%d kills after both steps, want 1", n)
+	}
+}
+
+// An event that meets no stage allocates nothing, however many chains run.
+func TestEventOfNoStageAllocatesNothing(t *testing.T) {
+	tm, load, _ := chainManager()
+	var rules []*tracefilter.CorrelationRule
+	for i := range 64 {
+		rules = append(rules, killChain(fmt.Sprint(i), "openat", "connect"))
+	}
+	load(100, rules...)
+	evt := &TraceEvent{EventName: "mkdir", PID: 4194303, MonotonicNs: 200, TimestampNs: 200}
+	if n := testing.AllocsPerRun(100, func() { tm.correlate(evt, 200) }); n != 0 {
+		t.Errorf("%.0f allocations an event", n)
+	}
+}
+
 // A burst of late events costs the same with all sets kept as with one: each
 // goes to the chains of its time only.
 func TestLateEventsStepOneChainSet(t *testing.T) {
@@ -187,13 +362,52 @@ func TestLateEventsStepOneChainSet(t *testing.T) {
 }
 
 func TestReplacedKillChainsKeepNoProcessState(t *testing.T) {
-	seen := killChain("seen", "openat", "connect")
 	tm, load, read := chainManager()
-	load(100, seen)
+	load(100, killChain("seen", "openat", "connect"))
 	read(4194303, 150, "openat")
-	load(200, seen, killChain("other", "bind", "listen"))
-	if live := (*tm.correlation.Load())[0].engine.LiveChains(time.Unix(0, 200)); len(live) != 0 {
+	load(200, killChain("seen", "openat", "listen"))
+	if live := (*tm.correlation.Load())[0].chains[0].engine.LiveChains(time.Unix(0, 200)); len(live) != 0 {
 		t.Errorf("the replaced chains hold %v", live)
+	}
+}
+
+// An event from before a version of a chain came is no step of that version,
+// whether the set of its time is still kept or not.
+func TestEventFromBeforeAVersionIsNeverItsStep(t *testing.T) {
+	v1, v2 := killChain("changed", "openat", "connect"), killChain("changed", "openat", "connect")
+	v2.Stages[1].Within = 30 * time.Second
+	added := killChain("added", "openat", "connect")
+	for _, c := range []struct {
+		name  string
+		edits int    // of a third chain, after v2 and added came
+		apart uint64 // time between them
+	}{
+		{"every set kept", 0, 0},
+		{"thrown away by number", chainSetsKept + 3, 1},
+		{"thrown away by age", 2, uint64(11 * time.Minute)},
+	} {
+		tm, load, read := chainManager()
+		load(100, v1)
+		load(200, v2, added)
+		for i := range c.edits {
+			load(200+uint64(i+1)*c.apart, v2, added, killChain(fmt.Sprint(i), "bind", "listen"))
+		}
+		sets := *tm.correlation.Load()
+		if kept := sets[0].from <= 150; kept != (c.edits == 0) {
+			t.Fatalf("%s: the oldest set kept is from %d", c.name, sets[0].from)
+		}
+		read(4194303, 150, "openat")
+		for _, chain := range sets[len(sets)-1].chains {
+			if live := chain.engine.LiveChains(time.Unix(0, 200)); len(live) != 0 {
+				t.Errorf("%s: %s started by an event older than it: %v", c.name, chain.rule.ID, live)
+			}
+		}
+		read(4194303, 250, "connect")
+		read(4194302, 250, "openat")
+		read(4194302, 150, "connect")
+		if n := tm.correlationKilled.Load(); n != 0 {
+			t.Errorf("%s: %d kills with a step older than the version", c.name, n)
+		}
 	}
 }
 
@@ -204,10 +418,15 @@ func TestKillChainsKeptAreBounded(t *testing.T) {
 	load(1, seen)
 	load(2*minute, seen, other)
 	load(13*minute, seen) // the first chains ended over 10 minutes ago
+	if n := len(*tm.correlation.Load()); n != 2 {
+		t.Errorf("by age: %d sets kept, want 2", n)
+	}
+	// seen ran unchanged since before these events: they are its steps, though
+	// no set of their time is kept.
 	read(4194303, 100, "openat")
 	read(4194303, 101, "connect")
-	if n := len(*tm.correlation.Load()); n != 2 || tm.correlationKilled.Load() != 0 {
-		t.Errorf("by age: %d sets kept, %d kills for events older than them", n, tm.correlationKilled.Load())
+	if n := tm.correlationKilled.Load(); n != 1 {
+		t.Errorf("%d kills of the chain in force since before the events, want 1", n)
 	}
 	for i := range chainSetsKept + 3 {
 		load(14*minute, [][]*tracefilter.CorrelationRule{{seen, other}, {seen}}[i%2]...)
@@ -224,7 +443,7 @@ func TestKernelKillBlockingAcrossAnEdit(t *testing.T) {
 	for _, blocking := range []bool{false, true} {
 		t.Run(fmt.Sprint("blocking ", blocking), func(t *testing.T) {
 			tm := startKillBlocking(t, dir, TraceManagerConfig{})
-			tm.SetKillBlocking(&blocking)
+			switchBlocking(t, tm, &blocking)
 			bin, tmp := switchProgram(t), t.TempDir()
 			policy := func(round int) []EnforcementPolicy {
 				p := switchPolicy(1, filepath.Join(tmp, "v"))
@@ -278,10 +497,8 @@ func TestKernelKillBlockingAcrossAnEdit(t *testing.T) {
 			if lived != 0 {
 				t.Errorf("%d of %d processes lived through an edit that kept the act forbidden", lived, rounds)
 			}
-			// A change of the tables refuses nothing for lsmQuiesce, so the edit
-			// that comes with no delay (3 rounds) can let its unlink through.
-			if blocking && refused < rounds-3 || !blocking && refused != 0 {
-				t.Errorf("%d unlinks refused", refused)
+			if want := map[bool]int{true: rounds}[blocking]; refused != want {
+				t.Errorf("%d unlinks refused, want %d", refused, want)
 			}
 		})
 	}

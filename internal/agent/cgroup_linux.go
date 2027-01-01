@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 // readInitCgroup reads the unified-hierarchy (cgroup2) path of pid from
@@ -14,7 +16,7 @@ import (
 // ID and the path always describe the same cgroup. v1 hierarchies are not
 // consulted: their inodes never equal bpf_get_current_cgroup_id().
 func readInitCgroup(pid int) (string, uint64) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	data, err := wafebpf.ReadProcessFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 	if err != nil {
 		return "", 0
 	}

@@ -42,6 +42,16 @@ type traceProbe struct {
 }
 
 var traceProbes = []traceProbe{
+	// First, the result of an open: the exit side of the four open syscalls. Each
+	// adds ret_val to the open event the entry probe recorded. With all of them
+	// attached the kernel holds opens for it (holdOpens), so no open of the start
+	// leaves without its result. All four are optional: a kernel that rejects one
+	// keeps the trace object, and open events then carry no result.
+	{funcName: "trace_sys_exit_openat", group: "syscalls", name: "sys_exit_openat", optional: true},
+	{funcName: "trace_sys_exit_openat2", group: "syscalls", name: "sys_exit_openat2", optional: true},
+	{funcName: "trace_sys_exit_open", group: "syscalls", name: "sys_exit_open", optional: true, mayBeAbsent: true},
+	{funcName: "trace_sys_exit_creat", group: "syscalls", name: "sys_exit_creat", optional: true, mayBeAbsent: true},
+
 	// Process
 	{funcName: "trace_sys_exit_execve", group: "syscalls", name: "sys_exit_execve"},
 	{funcName: "trace_sys_exit_connect", group: "syscalls", name: "sys_exit_connect"},
@@ -71,7 +81,8 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_rt_sigqueueinfo", group: "syscalls", name: "sys_enter_rt_sigqueueinfo", optional: true},
 	{funcName: "trace_sys_enter_rt_tgsigqueueinfo", group: "syscalls", name: "sys_enter_rt_tgsigqueueinfo", optional: true},
 	{funcName: "trace_sys_enter_pidfd_send_signal", group: "syscalls", name: "sys_enter_pidfd_send_signal", optional: true, mayBeAbsent: true},
-	// The dispatchers of the 32-bit and x32 calls.
+	// The dispatchers of the 32-bit and x32 calls. Without the first one the program goes on
+	// each function of ia32Syscalls.
 	{funcName: "trace_ia32_sys_call", group: "kprobe", name: "ia32_sys_call", kprobe: true, instead: []string{"trace_ia32_sys_functions"}, optional: true, mayBeAbsent: true},
 	{funcName: "trace_x32_sys_call", group: "kprobe", name: "x32_sys_call", kprobe: true, optional: true, mayBeAbsent: true},
 
@@ -131,16 +142,6 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_uring_link", group: "kprobe", name: "security_path_link", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},
 	{funcName: "trace_uring_symlink", group: "kprobe", name: "security_path_symlink", kprobe: true, onDemand: killRoutes.needRenames, optional: true, mayBeAbsent: true},
 
-	// The result of an open: the exit side of the four open syscalls. Each adds
-	// ret_val to the open event the entry probe recorded; the kernel holds the
-	// events for it only once all of them are attached (armOpenResult). All
-	// four are optional: a kernel that rejects one keeps the trace object, and
-	// open events then carry no result.
-	{funcName: "trace_sys_exit_openat", group: "syscalls", name: "sys_exit_openat", optional: true},
-	{funcName: "trace_sys_exit_openat2", group: "syscalls", name: "sys_exit_openat2", optional: true},
-	{funcName: "trace_sys_exit_open", group: "syscalls", name: "sys_exit_open", optional: true, mayBeAbsent: true},
-	{funcName: "trace_sys_exit_creat", group: "syscalls", name: "sys_exit_creat", optional: true, mayBeAbsent: true},
-
 	// Network
 	{funcName: "trace_sys_enter_connect", group: "syscalls", name: "sys_enter_connect"},
 	{funcName: "trace_sys_enter_accept4", group: "syscalls", name: "sys_enter_accept4"},
@@ -162,6 +163,10 @@ var traceProbes = []traceProbe{
 	{funcName: "trace_sys_enter_bind", group: "syscalls", name: "sys_enter_bind"},
 	{funcName: "trace_sys_enter_socket", group: "syscalls", name: "sys_enter_socket"},
 	{funcName: "trace_sys_enter_listen", group: "syscalls", name: "sys_enter_listen"},
+	// The same through io_uring: a socket since Linux 5.19, the others since 6.11.
+	{funcName: "trace_uring_socket", group: "kprobe", name: "__sys_socket_file", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_bind", group: "kprobe", name: "__sys_bind_socket", kprobe: true, optional: true, mayBeAbsent: true},
+	{funcName: "trace_uring_listen", group: "kprobe", name: "io_listen", kprobe: true, optional: true, mayBeAbsent: true},
 
 	// Security
 	{funcName: "trace_sys_enter_setuid", group: "syscalls", name: "sys_enter_setuid"},
@@ -194,12 +199,24 @@ func ia32Syscalls() []string {
 		"__ia32_sys_brk", "__ia32_sys_mmap_pgoff", "__ia32_compat_sys_ia32_mmap", "__ia32_sys_oldumount",
 		"__ia32_compat_sys_socketcall", "__ia32_compat_sys_sendmsg", "__ia32_compat_sys_sendmmsg",
 	}
-	for _, p := range traceProbes {
-		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok {
-			names = append(names, "__ia32_sys_"+call, "__ia32_compat_sys_"+call, "__ia32_sys_"+call+"16")
-		}
+	for _, call := range tracedSyscalls() {
+		names = append(names, ia32Functions(call)...)
 	}
 	return names
+}
+
+func ia32Functions(call string) []string {
+	return []string{"__ia32_sys_" + call, "__ia32_compat_sys_" + call, "__ia32_sys_" + call + "16"}
+}
+
+// tracedSyscalls are the names of the calls with a probe above for 64-bit programs.
+func tracedSyscalls() (calls []string) {
+	for _, p := range traceProbes {
+		if call, ok := strings.CutPrefix(p.name, "sys_enter_"); ok {
+			calls = append(calls, call)
+		}
+	}
+	return calls
 }
 
 // label names the probe in the status and in the list of attached probes.

@@ -61,7 +61,7 @@ func TestFinishEBPFStreamSendsRuleHitsOfHeldBackEvents(t *testing.T) {
 	tm := wafebpf.NewTraceManager(wafebpf.TraceManagerConfig{}, nil)
 	pc := NewPushClient("", "", nil, tm)
 	tm.SetTraceAdmit(pc.admitTrace(f))
-	if _, hold := pc.admitTrace(f)(wafebpf.TraceEvent{EventName: "execve", Category: "process", Comm: "quiet", Severity: 3}); !hold {
+	if _, hold := pc.admitTrace(f)(wafebpf.TraceEvent{EventName: "execve", Category: "process", Comm: "quiet", Severity: 3}, nil); !hold {
 		t.Fatal("setup: the filter holds the quiet process back")
 	}
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -18,7 +19,6 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/perf"
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 )
 
 // Map names. They must match the SEC(".maps") names in the BPF C.
@@ -154,9 +154,6 @@ type Manager struct {
 	// pushQueue is the destructive FIFO only the telemetry push loop drains.
 	pushQueue *drainQueue[Event]
 
-	// boot-time offset for converting bpf_ktime_get_ns → wall clock
-	bootTimeOffset time.Duration
-
 	// metrics snapshot (updated by poller)
 	lastMetrics   *Metrics
 	lastMetricsMu sync.RWMutex
@@ -170,12 +167,12 @@ type Manager struct {
 	fullTrack mapFullTracker
 	counter   entryCounter
 	// jailFull counts the jail entries refused because the jail was full;
-	// jailSweptAt is when a full jail was last swept (Unix ns, claimJailSweep).
+	// jailSweptAt is when a full jail was last swept (kernel time, claimJailSweep).
 	jailFull    atomic.Uint64
 	jailSweptAt atomic.Int64
 	jailMu      sync.Mutex // one jail write at a time, and jailNoneToEvict
-	// jailNoneToEvict: the last sweep for a push freed nothing. Until one does,
-	// a push into a full jail does not sweep more often than others.
+	// jailNoneToEvict: the last sweep of a full jail freed nothing. Until one
+	// does, a full jail is swept once in jailSweepEvery at most.
 	jailNoneToEvict bool
 
 	// agentUIDs are the users last seen in the WAF agent's service, and
@@ -189,24 +186,58 @@ type Manager struct {
 	wg     sync.WaitGroup
 }
 
-// bpfTimeToWall converts a bpf_ktime_get_ns() value to wall-clock time.
-func (m *Manager) bpfTimeToWall(ns uint64) time.Time {
-	return time.Unix(0, i64FromU64(ns)+int64(m.bootTimeOffset))
+// The map entries hold kernel time (bpf_ktime_get_ns, CLOCK_MONOTONIC), which a
+// change of the wall clock does not move. It stands still while the host is
+// suspended, so an entry ends that much later.
+
+var shownOffset atomic.Int64 // the last bootOffset
+
+// bootOffset is what the wall clock is ahead of the kernel's clock now. It
+// stays the same while the two differ from it by less than offsetSlack: a new
+// reading for each event would put events that are close out of order.
+func bootOffset() time.Duration {
+	last := shownOffset.Load()
+	off := nextOffset(last, func() int64 {
+		now, _ := monotonicNow()
+		return time.Now().UnixNano() - i64FromU64(now)
+	})
+	if off != last {
+		shownOffset.Store(off)
+	}
+	return time.Duration(off)
 }
 
-// wallToKtime converts a wall-clock UnixNano timestamp to the equivalent
-// bpf_ktime_get_ns() monotonic nanoseconds, as required by the XDP program.
-func (m *Manager) wallToKtime(wallNs int64) uint64 {
-	ktime := wallNs - int64(m.bootTimeOffset)
-	if ktime < 0 {
-		ktime = 0
+const offsetSlack = 10 * time.Millisecond
+
+// nextOffset is last, or what read gives when that differs from it. A pause
+// between the two clocks of one reading makes it too large, never too small:
+// of three readings the smallest counts.
+func nextOffset(last int64, read func() int64) int64 {
+	off := int64(math.MaxInt64)
+	for range 3 {
+		off = min(off, read())
+		if d := time.Duration(off - last); d > -offsetSlack && d < offsetSlack {
+			return last
+		}
 	}
-	return uint64(ktime)
+	return off
+}
+
+// bpfTimeToWall converts a bpf_ktime_get_ns() value to wall-clock time.
+func (m *Manager) bpfTimeToWall(ns uint64) time.Time {
+	return time.Unix(0, i64FromU64(ns)+int64(bootOffset()))
+}
+
+// wallToKtime is the bpf_ktime_get_ns() value that is as far from now as the
+// wall-clock time wallNs (Unix ns) is.
+func (m *Manager) wallToKtime(wallNs int64) uint64 {
+	return u64FromInt64(max(i64FromU64(m.ktimeNow())+wallNs-time.Now().UnixNano(), 0))
 }
 
 // ktimeNow returns the current time as bpf_ktime_get_ns() monotonic nanoseconds.
 func (m *Manager) ktimeNow() uint64 {
-	return m.wallToKtime(time.Now().UnixNano())
+	now, _ := monotonicNow()
+	return now
 }
 
 // NewManager creates (but does not start) an eBPF manager.
@@ -286,13 +317,6 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	if err := m.startPerfReader(); err != nil {
 		m.log.Printf("WARN: start perf reader: %v", err)
-	}
-
-	// Offset that turns bpf_ktime_get_ns into wall-clock time.
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
-		monoNow := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)*time.Nanosecond
-		m.bootTimeOffset = time.Duration(time.Now().UnixNano()) - monoNow
 	}
 
 	bgCtx, cancel := context.WithCancel(ctx)

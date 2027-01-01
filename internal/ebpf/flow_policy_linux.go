@@ -34,7 +34,7 @@ type flowEnd struct {
 }
 
 func (m *Manager) newFlowPolicy() (*flowPolicy, error) {
-	now, err := monotonicNow() // the programs' clock; ktimeNow moves with the wall clock
+	now, err := monotonicNow() // the programs' clock
 	if err != nil {
 		return nil, fmt.Errorf("read the clock: %w", err)
 	}

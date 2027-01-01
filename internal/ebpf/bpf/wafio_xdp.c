@@ -498,8 +498,12 @@ state_full(__u32 slot) {
  * LISTS_L4(proto, dport): the packet's protocol (bits 8-15) and destination
  * port in host order (bits 16-31), which port-scoped allowlist entries match;
  * dport 0 = no readable port. Packed into the one flags argument the
- * global list functions have room for (five scalar arguments at most). */
+ * global list functions have room for (five scalar arguments at most).
+ * LISTS_SPARE_PUSHED: a packet this host or its network needs, which no jail
+ * entry of the jail-push token holds for. */
 #define LISTS_SKIP_WILDCARD 1
+#define LISTS_SPARE_PUSHED 2
+#define LISTS_CLIENT_FLOW 4 /* conntrack_reply returned 2 */
 #define LISTS_L4(proto, dport) ((((__u32)(proto)) & 0xff) << 8 | ((__u32)(dport)) << 16)
 
 /* allow_scope_hit: a port-scoped allowlist entry covers the packet: TCP or
@@ -632,13 +636,28 @@ block_walk_v6(const struct subnet_v6_key *addr, __u64 now_ns, int skip_root) {
     return -1;
 }
 
-/* jail_hit: a live wafio_jail entry for ip; a lapsed one is removed. */
+/* pushed_jail_spares: an entry of the jail-push token does not stop answers to
+ * what this host started. UDP to local port 443 counts as a client's: when the
+ * entry of an HTTP/3 client is gone, TC takes the server's next datagram as
+ * host-opened. */
 static __always_inline int
-jail_hit(struct ip_key *ip, __u64 now_ns) {
+pushed_jail_spares(__u32 flags) {
+    if (flags & LISTS_SPARE_PUSHED)
+        return 1;
+    return (flags & LISTS_SKIP_WILDCARD) && !(flags & LISTS_CLIENT_FLOW) &&
+           !(((flags >> 8) & 0xff) == IPPROTO_UDP && flags >> 16 == 443);
+}
+
+/* jail_hit: a live wafio_jail entry for ip that holds for the packet; a lapsed
+ * one is removed. */
+static __always_inline int
+jail_hit(struct ip_key *ip, __u64 now_ns, int spare_pushed) {
     struct ip_list_val *jailed = bpf_map_lookup_elem(&wafio_jail, ip);
     if (!jailed)
         return 0;
     if (jailed->expires_ns == 0 || jailed->expires_ns > now_ns) {
+        if (spare_pushed && jailed->rule_type == RULE_JAIL_PUSH)
+            return 0;
         __sync_fetch_and_add(&jailed->hit_count, 1);
         return 1;
     }
@@ -688,7 +707,7 @@ ip_lists_v4(__u32 addr, __u32 flags) {
         struct ip_key ip = {};
         ip.family = AF_INET;
         ip.addr.v4 = addr;
-        jailed = jail_hit(&ip, now_ns);
+        jailed = jail_hit(&ip, now_ns, pushed_jail_spares(flags));
     }
     return list_decision(allow, block, jailed);
 }
@@ -710,18 +729,21 @@ ip_lists_v6(__u32 w0, __u32 w1, __u32 w2, __u32 w3, __u32 flags) {
         struct ip_key ip = {};
         ip.family = AF_INET6;
         __builtin_memcpy(&ip.addr.v6, a.addr, 16);
-        jailed = jail_hit(&ip, now_ns);
+        jailed = jail_hit(&ip, now_ns, pushed_jail_spares(flags));
     }
     return list_decision(allow, block, jailed);
 }
 
 /* check_ip_lists: the list decision for a source address (ip_lists_v4/v6).
- * proto / dport (wire order, 0 when unreadable) feed the allowlist scopes. */
+ * proto / dport (wire order, 0 when unreadable) feed the allowlist scopes and
+ * pushed_jail_spares. */
 static __always_inline int
 check_ip_lists(struct ip_key *src_ip, __u64 now_ns, int skip_wildcard,
-               __u8 proto, __be16 dport) {
+               int spare_pushed, __u8 proto, __be16 dport) {
     (void)now_ns;
     __u32 flags = (skip_wildcard ? LISTS_SKIP_WILDCARD : 0) |
+                  (skip_wildcard == 2 ? LISTS_CLIENT_FLOW : 0) |
+                  (spare_pushed ? LISTS_SPARE_PUSHED : 0) |
                   LISTS_L4(proto, bpf_ntohs(dport));
     if (src_ip->family == AF_INET)
         return ip_lists_v4(src_ip->addr.v4, flags);
@@ -733,6 +755,9 @@ check_ip_lists(struct ip_key *src_ip, __u64 now_ns, int skip_wildcard,
 /* ═══════════════════════════════════════════════════════════════════════════
  *  CHECK: RATE LIMITING (packets/sec, bytes/sec with burst)
  * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Set in the answer of check_rate_limit beside the action when the byte limit alone was crossed. */
+#define RATE_OVER_BYTES 0x100
 
 static __noinline int
 check_rate_limit(struct ip_key *src_ip, __u32 pkt_len, __u64 now_ns) {
@@ -771,12 +796,12 @@ check_rate_limit(struct ip_key *src_ip, __u32 pkt_len, __u64 now_ns) {
     }
     state->pkt_count++;
     state->byte_count += pkt_len;
-    if ((limit_packets && state->pkt_count > max_packets) ||
-        (limit_bytes && state->byte_count > max_bytes))
+    int over_packets = limit_packets && state->pkt_count > max_packets;
+    if (over_packets || (limit_bytes && state->byte_count > max_bytes))
         result = configured_action;
     state->action = result;
     bpf_spin_unlock(&state->lock);
-    return result;
+    return result == ACTION_ALLOW || over_packets ? result : result | RATE_OVER_BYTES;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1274,6 +1299,8 @@ update_conntrack_ool(struct xdp_md *ctx, struct ip_key *src, struct ip_key *dst,
         b->cv.packets = 1;
         b->cv.bytes = pkt_len;
         b->cv.flags_seen = tcp_flags | mark;
+        if (proto == IPPROTO_UDP && !mark)
+            b->cv.flags_seen = CONN_CLIENT;
         /* A whole-value write: it replaces an entry TC adopted (already
          * CONN_VERIFIED) between the lookup above and here: the same lost
          * mark as the read-modify-write above. */
@@ -1374,7 +1401,15 @@ conntrack_reply_ool(struct ip_key *src_key, struct ip_key *dst_key, __u32 ports,
             reply_cv->tcp_state = 1;
         __sync_fetch_and_add(&reply_cv->packets, 1);
         __sync_fetch_and_add(&reply_cv->bytes, pkt_len);
-        return 1;
+        if (proto != IPPROTO_UDP)
+            return 1;
+        __builtin_memcpy(&reply_ck->src, src_key, sizeof(*src_key));
+        __builtin_memcpy(&reply_ck->dst, dst_key, sizeof(*dst_key));
+        reply_ck->sport = sport;
+        reply_ck->dport = dport;
+        struct conn_val *iv = conntrack_in(proto) ? conntrack_in_lookup(reply_ck)
+                                                  : bpf_map_lookup_elem(&wafio_conntrack, reply_ck);
+        return iv && (iv->flags_seen & CONN_CLIENT) ? 2 : 1;
     }
     return 0;
 }
@@ -1711,6 +1746,34 @@ check_port_policy_ingress(struct xdp_l4_args *a) {
     return open ? ACTION_ALLOW : ACTION_DROP;
 }
 
+/* port_rule_first: the packet opens a connection, for the event of a rule that
+ * says log. TCP: a SYN, not under SYN pressure. UDP: no fresh entry of the flow,
+ * so none without connection tracking. Never an event for each packet: a busy
+ * port would push the drops out of the ring. Out of line, as other_proto_essential. */
+static __noinline int
+port_rule_first(struct xdp_l4_args *a) {
+    __u32 zero = 0;
+    if (a->proto == IPPROTO_TCP)
+        return (a->tcp_flags & 0x12) == 0x02 && !syn_pressure_active(get_rate_config(), a->now_ns);
+    struct global_config *cfg = get_config();
+    struct xdp_ct_scratch *b = bpf_map_lookup_elem(&wafio_xdp_ct_buf, &zero);
+    if (a->proto != IPPROTO_UDP || a->is_reply || !cfg || !cfg->enable_conntrack || !b)
+        return 0;
+    /* Under SYN pressure update_conntrack writes no UDP entry in the shared
+     * table, so every packet would look like the first. */
+    if (!conntrack_in(IPPROTO_UDP) && syn_pressure_active(get_rate_config(), a->now_ns))
+        return 0;
+    __builtin_memset(&b->ck, 0, sizeof(b->ck));
+    __builtin_memcpy(&b->ck.src, &a->src, sizeof(a->src));
+    __builtin_memcpy(&b->ck.dst, &a->dst, sizeof(a->dst));
+    b->ck.sport = a->sport;
+    b->ck.dport = a->dport;
+    b->ck.proto = IPPROTO_UDP;
+    struct conn_val *cv = conntrack_in(IPPROTO_UDP) ? conntrack_in_lookup(&b->ck)
+                                                    : bpf_map_lookup_elem(&wafio_conntrack, &b->ck);
+    return !cv || !ct_fresh(a->now_ns, cv->last_seen_ns, CONN_UDP_TTL_NS);
+}
+
 __noinline int
 xdp_l4_stage(struct xdp_md *ctx) {
     __u32 zero = 0;
@@ -1823,11 +1886,15 @@ xdp_l4_stage(struct xdp_md *ctx) {
         if (cfg->mode == 1) return XDP_PASS;
         return XDP_DROP;
     }
+    /* Sent below, once the rate limit let the packet through as well. */
+    int log_first = action == ACTION_LOG && cfg->log_allowed && port_rule_first(a);
 
     /* ── Per-IP rate limiting (new inbound flows only) ───────────────── */
     if (cfg->enable_ratelimit &&
         rate_limited_flow(&a->src, &a->dst, a->sport, a->dport, a->proto, a->is_reply)) {
         action = check_rate_limit(&a->src, a->pkt_len, a->now_ns);
+        __u8 reason = action & RATE_OVER_BYTES ? EVENT_REASON_RATELIMIT_BPS : EVENT_REASON_RATELIMIT_PPS;
+        action &= ~RATE_OVER_BYTES;
         /* Replies are not rate limited: one that lost its conntrack entry
          * passes on socket proof. */
         if (action == ACTION_DROP && cfg->enable_conntrack &&
@@ -1842,17 +1909,20 @@ xdp_l4_stage(struct xdp_md *ctx) {
                 if (cfg->mode != 1) __sync_fetch_and_add(&metrics->ratelimited_packets, 1);
             }
             if (cfg->log_blocked) {
-                xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, EVENT_REASON_RATELIMIT_PPS);
+                xdp_event(ctx, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, reason);
             }
             if (cfg->mode == 1) return XDP_PASS;
             return XDP_DROP;
         } else if (action == ACTION_LOG) {
             /* drop_on_limit=false: detected but not dropped, log only */
             if (cfg->log_blocked) {
-                xdp_event(ctx, ACTION_LOG, EVENT_REASON_RATELIMIT_PPS);
+                xdp_event(ctx, ACTION_LOG, reason);
             }
         }
     }
+
+    if (log_first)
+        xdp_event(ctx, ACTION_LOG, EVENT_REASON_PORT_POLICY);
 
     /* ── Connection tracking ──────────────────────────────────────────── */
     if (cfg->enable_conntrack && (a->proto == IPPROTO_TCP || a->proto == IPPROTO_UDP ||
@@ -1978,12 +2048,15 @@ process_ipv4(struct xdp_md *ctx, void *data, void *data_end,
     /* ── 3. Allowlist / Blocklist ─────────────────────────────────────── */
     /* A port-scoped allowlist entry passes only TCP/UDP to its ports; the
      * rest of the source's traffic continues below. */
-    action = check_ip_lists(&src_key, now_ns, is_reply, iph->protocol, dport);
+    /* Path MTU, and the DHCP answer this host waits for. */
+    int essential = dhcp_reply ||
+                    icmp_essential(OTHER_PROTO_DENY, iph->protocol, tcp_flags, icmp_code, 0);
+    action = check_ip_lists(&src_key, now_ns, is_reply, essential, iph->protocol, dport);
     if (action == ACTION_DROP && !is_reply && cfg->enable_conntrack &&
         reply_candidate(iph->protocol, tcp_flags)) {
-        /* The family-wide block spares replies: one that lost its
-         * conntrack entry passes on socket proof. */
-        int as_reply = check_ip_lists(&src_key, now_ns, 1, iph->protocol, dport);
+        /* The family-wide block and a pushed jail entry spare replies: one that
+         * lost its conntrack entry passes on socket proof. */
+        int as_reply = check_ip_lists(&src_key, now_ns, 1, essential, iph->protocol, dport);
         if (as_reply != ACTION_DROP &&
             conntrack_reply_proof(ctx, &src_key, &dst_key, sport, dport, iph->protocol, tcp_flags)) {
             is_reply = 1;
@@ -2187,10 +2260,12 @@ process_ipv6(struct xdp_md *ctx, void *data, void *data_end,
                      (ip6h->saddr.in6_u.u6_addr8[1] & 0xc0) == 0x80;
 
     /* ── 1. Allowlist / Blocklist (scoped entries: see IPv4) ─────────── */
-    action = check_ip_lists(&src_key, now_ns, is_reply, headers->proto, dport);
+    int essential = icmp_essential(OTHER_PROTO_DENY, headers->proto, tcp_flags, /* as IPv4 */
+                                   ip6h->hop_limit, 0);
+    action = check_ip_lists(&src_key, now_ns, is_reply, essential, headers->proto, dport);
     if (action == ACTION_DROP && !is_reply && cfg->enable_conntrack && /* as IPv4 */
         reply_candidate(headers->proto, tcp_flags)) {
-        int as_reply = check_ip_lists(&src_key, now_ns, 1, headers->proto, dport);
+        int as_reply = check_ip_lists(&src_key, now_ns, 1, essential, headers->proto, dport);
         if (as_reply != ACTION_DROP &&
             conntrack_reply_proof(ctx, &src_key, &dst_key, sport, dport, headers->proto, tcp_flags)) {
             is_reply = 1;

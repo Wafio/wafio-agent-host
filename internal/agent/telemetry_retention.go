@@ -13,11 +13,12 @@ type telemetryBatch struct {
 	created, lastSent time.Time
 }
 
-// telemetryBatchCounts: events of every kind in a batch, and its trace
-// events by push-queue class (wafebpf.QueuedTraceClass).
+// telemetryBatchCounts: events of every kind in a batch, its trace
+// events by push-queue class (wafebpf.QueuedTraceClass), and their marks.
 type telemetryBatchCounts struct {
 	events int
 	trace  [3]int
+	marks  []uint64
 }
 type telemetryDelivery struct {
 	PendingBatches            int    `json:"pending_batches"`
@@ -69,6 +70,7 @@ func (q *telemetryRetention) lose(c telemetryBatchCounts) {
 	if q.traceLoss != nil && c.trace != ([3]int{}) {
 		q.traceLoss(c.trace)
 	}
+	traceMarks.release(c.marks...)
 }
 
 func newTelemetryRetention(batches, bytes int, ttl time.Duration) *telemetryRetention {

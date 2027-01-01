@@ -17,7 +17,7 @@ func TestProtectedImageFlagsMatchObject(t *testing.T) {
 	}
 	want := map[string]uint64{
 		"ANY": protectedImageAny, "ROOT": protectedImageRoot, "UNIT": protectedImageUnit,
-		"KEEP_ON_SETUID": protectedImageKeepOnSetuid,
+		"KEEP_ON_SETUID": protectedImageKeepOnSetuid, "LOGIN_SHIFT": protectedImageLoginShift,
 	}
 	found := map[string]uint64{}
 	for _, m := range regexp.MustCompile(`#define TRACE_PROTECTED_IMAGE_(\w+) (\d+)`).FindAllStringSubmatch(string(source), -1) {
@@ -72,7 +72,7 @@ struct css_set { struct cgroup *dfl_cgrp; };
 struct task_struct { __u32 pid, tgid; struct task_struct *group_leader; __u64 start_boottime; struct signal_struct *signal; struct mm_struct *mm; struct css_set *cgroups; struct task_struct *real_parent; };
 `)
 	c.WriteString(bpfSourceDefines(t, "wafio_trace.c", "TRACE_NSEC_PER_USER_HZ_TICK", "TRACE_PROTECTED_", "TRACE_UNIT_NAME_LEN"))
-	c.WriteString(bpfSourceStruct(t, "wafio_trace.c", "protected_image_key"))
+	c.WriteString(bpfSourceStruct(t, "wafio_trace.h", "protected_image_key"))
 	c.WriteString(bpfSourceStruct(t, "wafio_trace.c", "protected_image"))
 	c.WriteString(`
 /* A tiny map: linear table of fixed-size keys and values. */
@@ -94,7 +94,7 @@ static void *bpf_get_current_task(void) { return cur_task; }
 static int fail_str_read;
 static long bpf_probe_read_kernel_str(void *dst, __u32 size, const void *src) { if (fail_str_read || !src) return -14; strncpy(dst, src, size - 1); ((char *)dst)[size - 1] = 0; return (long)strlen(dst) + 1; }
 `)
-	for _, name := range []string{"is_protected_tgid", "protected_inherit_refused", "protected_inherit_take", "protected_inherit_give", "protect_forked_child", "exec_image_key", "cgroup_dir_name", "task_in_unit", "protected_image_keeps", "protect_on_exec", "protect_on_setuid", "protect_on_exit"} {
+	for _, name := range []string{"is_protected_tgid", "protected_inherit_refused", "protected_inherit_take", "protected_inherit_give", "protected_parent", "protect_inherit", "protect_forked_child", "exec_image_key", "cgroup_dir_name", "task_in_unit", "protected_image_keeps", "protect_on_exec", "protect_on_setuid", "protect_on_exit"} {
 		c.WriteString(bpfSourceHelper(t, "wafio_trace.c", name) + "\n")
 	}
 	c.WriteString(protectedLifecycleC)
@@ -103,11 +103,11 @@ static long bpf_probe_read_kernel_str(void *dst, __u32 size, const void *src) { 
 	// Nothing but fork, exec, the UID calls and exit may write the map.
 	for _, write := range []string{"bpf_map_update_elem(&trace_protected_tgids", "bpf_map_delete_elem(&trace_protected_tgids"} {
 		inHelpers := 0
-		for _, name := range []string{"protect_forked_child", "protect_on_exec", "protect_on_setuid", "protect_on_exit"} {
+		for _, name := range []string{"protect_inherit", "protect_on_exec", "protect_on_setuid", "protect_on_exit"} {
 			inHelpers += strings.Count(bpfSourceHelper(t, "wafio_trace.c", name), write)
 		}
 		if total := strings.Count(string(source), write); total != inHelpers {
-			t.Errorf("%s: %d writes in wafio_trace.c, %d in the fork, exec, setuid and exit helpers", write, total, inHelpers)
+			t.Errorf("%s: %d writes in wafio_trace.c, %d in the insert, exec, setuid and exit helpers", write, total, inHelpers)
 		}
 	}
 }
@@ -149,13 +149,15 @@ static void run_exec(__u32 tgid, __u64 ino, __u32 dev, __u32 gen, const char *co
   cur_pid_tgid = ((__u64)tgid << 32) | tgid; strncpy(cur_comm, comm, 15); cur_uid_gid = uid; protect_on_exec();
 }
 /* The task at the exit of a UID call: it runs the image with this identity, its
- * parent is the process with parent_tgid, and its real UID is now uid. */
+ * parent is the process with parent_tgid, and its real UID is now uid.
+ * refused_resuid: the call was a setresuid that the kernel refused. */
 static struct task_struct setuid_parent;
+static int refused_resuid;
 static void run_setuid(__u32 tgid, __u32 parent_tgid, __u64 ino, __u32 dev, __u32 gen, __u32 uid) {
   exec_sb.s_dev = dev; exec_inode.i_ino = ino; exec_inode.i_sb = &exec_sb; exec_inode.i_generation = gen;
   exec_file.f_inode = &exec_inode; exec_mm.exe_file = &exec_file; exec_task.mm = &exec_mm; cur_task = &exec_task;
   setuid_parent.tgid = parent_tgid; exec_task.real_parent = &setuid_parent;
-  cur_pid_tgid = ((__u64)tgid << 32) | tgid; cur_uid_gid = uid; protect_on_setuid();
+  cur_pid_tgid = ((__u64)tgid << 32) | tgid; cur_uid_gid = uid; protect_on_setuid(refused_resuid);
 }
 /* n times "u", in a buffer of its own. */
 static const char *u_run(int n) { static char buf[128]; memset(buf, 0, sizeof buf); memset(buf, 'u', (size_t)n); return buf; }
@@ -257,9 +259,38 @@ int main(void) {
   protect(500, 9000000000ULL);
   run_exec(500, AGENT, DEV, 8, "agentd", 998);
   EXPECT(has(500), "exec of a non-root image as a service account dropped protection");
-  /* exec of a process that was never protected inserts nothing. */
+  /* exec of a process that was never protected, under a parent that is not,
+   * inserts nothing. */
   run_exec(600, SSHD_SESSION, DEV, 7, "sshd-session", 0);
   EXPECT(!has(600), "exec inserted an entry");
+
+  /* A child that fork left without an entry gets it at the exec of an image that
+   * would have kept it, from the budget, and only under a protected parent. */
+  {
+    set_budget(2);
+    __s64 refused = budget_slot(TRACE_PROTECTED_REFUSED_SLOT);
+    exec_task.start_boottime = 6100000000ULL; exec_task.real_parent = &sshd;
+    run_exec(610, SSHD_SESSION, DEV, 7, "sshd-session", 0);
+    EXPECT(is_protected_tgid(610, exec_task.start_boottime) && budget() == 1, "a child of a protected process got no entry at exec");
+    run_exec(610, SSHD_SESSION, DEV, 7, "sshd-session", 0);
+    EXPECT(has(610) && budget() == 1, "the next exec took another budget unit");
+    run_exec(611, 5000, DEV, 1, "sshd", 0);
+    EXPECT(!has(611), "an unlisted image got an entry at exec");
+    run_exec(612, SSHD_SESSION, DEV, 7, "sshd-session", 998);
+    EXPECT(!has(612), "a root-only image got an entry as another user");
+    exec_task.real_parent = &bash;
+    run_exec(613, SSHD_SESSION, DEV, 7, "sshd-session", 0);
+    EXPECT(!has(613), "a child of an unprotected parent got an entry at exec");
+    exec_task.real_parent = &init;
+    run_exec(614, SSHD_SESSION, DEV, 7, "sshd-session", 0);
+    EXPECT(has(614) && budget() == 0, "a child of PID 1 got no entry at exec");
+    run_exec(615, SSHD_SESSION, DEV, 7, "sshd-session", 0);
+    EXPECT(!has(615) && budget_slot(TRACE_PROTECTED_REFUSED_SLOT) == refused + 1, "an insert at exec beyond the budget");
+    bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 610 });
+    bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 614 });
+    exec_task.real_parent = NULL;
+    set_budget(3);
+  }
 
   /* systemd 255 and later: PID 1's child execs systemd-executor as
    * /proc/self/fd/<n>, so its comm is a number. The executor file is listed
@@ -415,7 +446,7 @@ int main(void) {
   run_setuid(805, 800, 4242, DEV, 3, 998);
   EXPECT(!has(805), "an unlisted image kept the entry at a UID change");
   protect(806, 9930000000ULL);
-  { struct task_struct t = mk_task(806, 806, 9930000000ULL); cur_task = &t; cur_pid_tgid = ((__u64)806 << 32) | 806; cur_uid_gid = 998; protect_on_setuid(); }
+  { struct task_struct t = mk_task(806, 806, 9930000000ULL); cur_task = &t; cur_pid_tgid = ((__u64)806 << 32) | 806; cur_uid_gid = 998; protect_on_setuid(0); }
   EXPECT(!has(806), "a UID change whose image could not be read kept the entry");
   protect(807, 9940000000ULL); set_slot(TRACE_PROTECTED_BUDGET_SLOT, 1);
   fail_delete = 1;
@@ -430,12 +461,12 @@ int main(void) {
   protect(809, 9950000000ULL);
   exec_sb.s_dev = DEV; exec_inode.i_ino = SSHD_SESSION; exec_inode.i_sb = &exec_sb; exec_inode.i_generation = 7;
   exec_file.f_inode = &exec_inode; exec_mm.exe_file = &exec_file; exec_task.mm = &exec_mm; exec_task.real_parent = NULL; cur_task = &exec_task;
-  cur_pid_tgid = ((__u64)809 << 32) | 809; cur_uid_gid = 998; protect_on_setuid();
+  cur_pid_tgid = ((__u64)809 << 32) | 809; cur_uid_gid = 998; protect_on_setuid(0);
   EXPECT(!has(809), "a parent that could not be read kept a root-only entry like PID 1's child");
 
   /* The OpenSSH images keep the entry through their own switch of user: right
-   * after it they call setgid(0) and setuid(0), and both are traced as the
-   * verified daemon. Exec ignores the flag: it is no alternative there. */
+   * after it they call setgid(0), setuid(0) and seteuid(0), and these are traced
+   * as the verified daemon. Exec ignores the flag: it is no alternative there. */
   image(SSHD_USER, DEV, 17, TRACE_PROTECTED_IMAGE_ROOT | TRACE_PROTECTED_IMAGE_KEEP_ON_SETUID, NULL);
   image(ONLY_KEEP, DEV, 18, TRACE_PROTECTED_IMAGE_KEEP_ON_SETUID, NULL);
   set_budget(2); set_slot(TRACE_PROTECTED_BUDGET_SLOT, 1);
@@ -453,6 +484,34 @@ int main(void) {
   run_setuid(812, 800, ONLY_KEEP, DEV, 18, 105);
   EXPECT(has(812), "a keep-on-setuid flag alone dropped the entry at a switch of user");
   bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 810 }); bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 812 });
+
+  /* seteuid(0), a setresuid, is the last of those checks: its refusal ends the
+   * keep. What a session does as its user from then on is not spared. */
+  image(SSHD_USER, DEV, 17, TRACE_PROTECTED_IMAGE_ROOT | TRACE_PROTECTED_IMAGE_KEEP_ON_SETUID | (105ULL << TRACE_PROTECTED_IMAGE_LOGIN_SHIFT), NULL);
+  set_budget(2); set_slot(TRACE_PROTECTED_BUDGET_SLOT, 1);
+  refused_resuid = 1;
+  protect(813, 9981000000ULL);
+  run_setuid(813, 800, SSHD_USER, DEV, 17, 1000);
+  EXPECT(!has(813) && budget() == 2, "a session kept the entry after its refused setresuid");
+  /* The account before a login keeps it: it has more to do under that UID. */
+  protect(814, 9982000000ULL);
+  run_setuid(814, 800, SSHD_USER, DEV, 17, 105);
+  EXPECT(has(814), "the account before a login lost the entry at its refused setresuid");
+  /* An image that names no account keeps it for none, */
+  protect(815, 9983000000ULL);
+  run_setuid(815, 800, ONLY_KEEP, DEV, 18, 105);
+  EXPECT(!has(815), "an image without an account kept the entry at a refused setresuid");
+  /* and a configured path, the unit and root are not touched by the refusal. */
+  protect(816, 9984000000ULL);
+  run_setuid(816, 800, AGENT, DEV, 8, 1000);
+  EXPECT(has(816), "an image for any task lost the entry at a refused setresuid");
+  protect(817, 9985000000ULL);
+  run_setuid(817, 800, SSHD_USER, DEV, 17, 0);
+  EXPECT(has(817), "root lost the entry at a refused setresuid");
+  refused_resuid = 0;
+  EXPECT(survives(SSHD_USER, DEV, 17, 0), "an image with a login account lost the entry at a root exec");
+  EXPECT(!survives(SSHD_USER, DEV, 17, 105), "the account before a login kept the entry at an exec");
+  bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 814 }); bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 816 }); bpf_map_delete_elem(&trace_protected_tgids, &(__u32){ 817 });
   set_budget(2); set_slot(TRACE_PROTECTED_BUDGET_SLOT, 1);
 
   /* exit: only when the whole thread group is gone, and only for the

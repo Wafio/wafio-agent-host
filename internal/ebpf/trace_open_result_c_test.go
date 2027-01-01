@@ -266,9 +266,13 @@ int main(void) {
 
   setup();
   enter("/tmp/link", 0, 1);
+  strcpy(pending[0].held.evt.comm, "pg_dump");
+  pending[0].held.evt.uid = 1000;
   reach("/etc/shadow");
   EXPECT(priority->n == 1 && shared->n == 0 && pending_count() == 0, "a file with a listed name is no kill candidate");
   EXPECT(!strcmp(priority->name[0], "/tmp/link") && !strcmp(priority->file[0], "/etc/shadow"), "the event does not hold both paths");
+  EXPECT(!strcmp(kill_asked.comm, "pg_dump") && kill_asked.uid == 1000 && kill_asked.severity == ~0u,
+         "the file is not judged by who opens it");
 
   setup();
   enter("/tmp/link", 0, 1);

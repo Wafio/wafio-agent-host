@@ -11,6 +11,16 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/telemetrygz"
 )
 
+// With a full batch queued, nothing waits for the check of a program.
+func TestProgramDeadline(t *testing.T) {
+	now := time.Now()
+	for queued, want := range map[int]time.Time{0: now.Add(20 * time.Millisecond), 499: now.Add(20 * time.Millisecond), 500: {}, 9000: {}} {
+		if got := programDeadline(queued, now); !got.Equal(want) {
+			t.Errorf("%d queued: %s, want %s", queued, got, want)
+		}
+	}
+}
+
 // Events with the longest strings leave in batches the control plane takes,
 // every one once and oldest first.
 func TestFastBatchesStayUnderTheReceiveLimit(t *testing.T) {

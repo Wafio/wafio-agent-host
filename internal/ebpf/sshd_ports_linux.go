@@ -30,7 +30,7 @@ func readSSHDPorts(procRoot string) detectedSSHPorts {
 			continue
 		}
 		dir := filepath.Join(procRoot, p.Name())
-		comm, err := os.ReadFile(filepath.Join(dir, "comm"))
+		comm, err := ReadProcessFile(filepath.Join(dir, "comm"))
 		if err != nil {
 			continue
 		}

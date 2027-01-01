@@ -13,9 +13,10 @@ import (
 // that is certain and on another name of the same file: the file an open reached, a
 // rename destination, a path through the process's own /proc root, a relative exec path
 // below the directory the kernel recorded. It records an alert for the calls in
-// alertOnlyCalls and for what is not certain: a path whose directory is not known or that
-// steps back with "..", the text of a symlink, a relative exec path without a recorded
-// directory, a path or address the kernel could not read, and a file it has no path of.
+// alertOnlyCalls, for an event marked traceEvtDetectOnly and for what is not
+// certain: a path whose directory is not known or that steps back with "..", the
+// text of a symlink, a relative exec path without a recorded directory, a path or
+// address the kernel could not read, and a file it has no path of.
 
 // alertOnlyCalls are the calls that no Kill policy kills for: ordinary programs make
 // them (JVM, PHP, inetd), tkill names a thread that can be the caller's own, and a file
@@ -50,7 +51,8 @@ func readFully(evt, standard *TraceEvent, marks recordMarks) *fullReading {
 	} else if exec {
 		f.ran = ranPath(*evt)
 	}
-	if evt.PathUnresolved || slices.Contains(alertOnlyCalls, call) || climbs(evt) {
+	alertOnly := slices.Contains(alertOnlyCalls, call) || marks.flags&traceEvtDetectOnly != 0
+	if evt.PathUnresolved || alertOnly || climbs(evt) {
 		return f
 	}
 	f.certain = call != traceCallSymlink // its Filename is only the text of the link

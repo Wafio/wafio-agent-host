@@ -3,6 +3,7 @@
 package ebpf
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
@@ -449,6 +450,116 @@ func TestKernelTruncatedL4MeetsIPLists(t *testing.T) {
 	})
 }
 
+// A client of a UDP service of this host stays out while it is jailed, also
+// after the host sends a datagram of its own on a flow that was quiet.
+func TestKernelJailPushKeepsUDPClientsOut(t *testing.T) {
+	for _, port := range []uint16{443, 8443, 51820} {
+		t.Run(fmt.Sprint(port), func(t *testing.T) {
+			xdp, tc := packetPair(t)
+			putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+			in, out := udp4(remote, local, 50000, port), udp4(local, remote, port, 50000)
+			if got := runPacket(t, xdp, in); got != xdpPas {
+				t.Fatalf("request before the jail: verdict %d", got)
+			}
+			if got := runTC(t, tc, out); got != tcOK {
+				t.Fatalf("answer before the jail: verdict %d", got)
+			}
+			m := &Manager{jailMap: xdp.Maps[mapJail]}
+			if err := m.PushToJail(remote, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			key := udpConnKey(remote, local, 50000, port)
+			var flow ConnVal
+			if err := xdp.Maps[mapConntrackIn].Lookup(key, &flow); err != nil {
+				t.Fatal(err)
+			}
+			for _, quiet := range []time.Duration{0, 31 * time.Second} {
+				flow.LastSeenNs = ktimeNowT(t) - uint64(quiet)
+				putPacketMap(t, xdp, mapConntrackIn, key, flow)
+				runTC(t, tc, out)
+				if got := runPacket(t, xdp, in); got != xdpDrp {
+					t.Errorf("quiet for %v, then a datagram of the host: the jailed client gets verdict %d", quiet, got)
+				}
+			}
+		})
+	}
+}
+
+// A flow with the same port on both sides (a WireGuard peer) whose first datagram
+// came from the peer: with a policy against inbound traffic switched on later, the
+// host's own datagrams bring the answers back once the peer was quiet.
+func TestKernelHostFlowWithFixedPortsAfterPolicy(t *testing.T) {
+	policies := map[string]func(*testing.T, *cebpf.Collection, string){
+		"default deny": func(t *testing.T, xdp *cebpf.Collection, _ string) {
+			putPacketMap(t, xdp, mapPortPolicyConfig, uint32(0), PortPolicyConfig{Enabled: 1, DefaultIngress: 1})
+		},
+		"family-wide block": func(t *testing.T, xdp *cebpf.Collection, all string) { putListEntry(t, xdp, false, all) },
+	}
+	for name, policy := range policies {
+		for _, f := range []struct{ local, remote, all string }{{local, remote, "0.0.0.0/0"}, {local6, remote6, "::/0"}} {
+			t.Run(name+" "+f.all, func(t *testing.T) {
+				udp := func(src, dst string) []byte {
+					if f.all == "::/0" {
+						return udp6n(src, dst, 51820, 51820, 16)
+					}
+					return udp4(src, dst, 51820, 51820)
+				}
+				in, out := udp(f.remote, f.local), udp(f.local, f.remote)
+				xdp, tc := packetPair(t)
+				putPacketMap(t, xdp, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+				if got := runPacket(t, xdp, in); got != xdpPas {
+					t.Fatalf("before the policy: verdict %d", got)
+				}
+				policy(t, xdp, f.all)
+				key := udpConnKey(f.remote, f.local, 51820, 51820)
+				var flow ConnVal
+				if err := xdp.Maps[mapConntrackIn].Lookup(key, &flow); err != nil {
+					t.Fatal(err)
+				}
+				flow.LastSeenNs = ktimeNowT(t) - uint64(31*time.Second)
+				putPacketMap(t, xdp, mapConntrackIn, key, flow)
+				if got := runTC(t, tc, out); got != tcOK {
+					t.Fatalf("datagram of the host: verdict %d", got)
+				}
+				if got := runPacket(t, xdp, in); got != xdpPas {
+					t.Errorf("the host sent and its peer's answer gets verdict %d", got)
+				}
+			})
+		}
+	}
+}
+
+// The answer of a pushed address passes when its connection entry is lost: the
+// socket of this host proves the connection. The client side of an accepted
+// connection has no such proof.
+func TestKernelJailPushAnswersWithoutEntry(t *testing.T) {
+	for i, host := range []string{"203.0.113.7", "2001:db8:2::7"} {
+		f := adoptFamilies[i]
+		t.Run(f.name, func(t *testing.T) {
+			lc := publicLoopback(t, f.network, host)
+			c := packetTestCollection(t)
+			putPacketMap(t, c, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+			m := &Manager{jailMap: c.Maps[mapJail]}
+			if err := m.PushToJail(host, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []struct {
+				name         string
+				sport, dport uint16
+				want         uint32
+			}{
+				{"client", lc.cliPort, lc.srvPort, xdpDrp},
+				{"answer", lc.srvPort, lc.cliPort, xdpPas},
+				{"no connection", 55555, freeTCPPort(t), xdpDrp},
+			} {
+				if got := runPacket(t, c, f.pkt(host, host, p.sport, p.dport, 0x18)); got != p.want {
+					t.Errorf("%s: verdict %d want %d", p.name, got, p.want)
+				}
+			}
+		})
+	}
+}
+
 // A push with the jail token never ends a jail earlier; the full token sets
 // whatever time it says.
 func TestKernelJailPushNeverShortens(t *testing.T) {
@@ -505,6 +616,132 @@ func TestKernelJailPushNeverShortens(t *testing.T) {
 	if got := entry("192.0.2.3"); got.RuleType != ruleJailPush {
 		t.Errorf("an entry past its time kept its kind: %+v", got)
 	}
+
+	// Either token may ask for a long time.
+	push("192.0.2.4", 365*24*time.Hour)
+	full("192.0.2.5", 365*24*time.Hour)
+	for _, ip := range []string{"192.0.2.4", "192.0.2.5"} {
+		if v := entry(ip); time.Duration(v.ExpiresNs-v.AddedNs) != 365*24*time.Hour {
+			t.Errorf("%s is jailed for %v, want a year", ip, time.Duration(v.ExpiresNs-v.AddedNs))
+		}
+	}
+}
+
+// The jail token does not jail what no web server's client is and what the host
+// must hear: its router and a cloud's metadata service on the link, multicast.
+func TestJailTokenRefusesAddressesOfNoClient(t *testing.T) {
+	h := &FastHTTPHandler{Manager: &Manager{running: true}}
+	refused := func(ip string, token bool) bool {
+		t.Helper()
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod("POST")
+		ctx.Request.SetRequestURI("/api/ebpf/blocklist")
+		ctx.Request.SetBodyString(`{"origin":"jail","entries":[{"ip":"` + ip + `","ttl_ms":1000}]}`)
+		if token {
+			MarkJailTokenPush(&ctx)
+		}
+		if !h.Handle(&ctx) {
+			t.Fatal("not handled")
+		}
+		no := strings.Contains(string(ctx.Response.Body()), "JAIL_ADDRESS_NOT_A_CLIENT")
+		if no && ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", ip, ctx.Response.StatusCode())
+		}
+		return no
+	}
+	for _, ip := range []string{"169.254.169.254", "::ffff:169.254.0.1", "fe80::1", "224.0.0.251", "ff02::2", "255.255.255.255"} {
+		if !refused(ip, true) {
+			t.Errorf("%s: jailed with the jail token", ip)
+		}
+		if refused(ip, false) {
+			t.Errorf("%s: refused to the full token", ip)
+		}
+	}
+	for _, ip := range []string{"203.0.113.7", "10.0.0.5", "fd00::5", "2001:db8::7"} {
+		if refused(ip, true) {
+			t.Errorf("%s: a client refused", ip)
+		}
+	}
+}
+
+// An entry of the jail-push token drops what an address starts and lets the
+// answers to what this host started, and what its network needs, pass. An entry
+// of the full token drops all of it.
+func TestKernelJailPushSparesAnswers(t *testing.T) {
+	const xid = 0x5eed1234
+	mac := net.HardwareAddr{0x02, 0, 0, 0, 0, 0x10}
+	bcast := net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	fragNeeded := icmp4(remote, local, 3)
+	fragNeeded[35] = 4
+	for _, fam := range []struct {
+		local, remote string
+		cases         []jailCase
+	}{
+		{local, remote, []jailCase{
+			{"new connection", tcp4(remote, local, 40000, 443, 0x02), 0, 0, 0, false},
+			{"data of a client", tcp4(remote, local, 40000, 443, 0x10), 0, 0, 0, false},
+			{"SYN-ACK of a database", tcp4(remote, local, 5432, 41000, 0x12), 6, 41000, 5432, true},
+			{"data of a database", tcp4(remote, local, 5432, 41000, 0x18), 6, 41000, 5432, true},
+			{"SYN on the ports of a host flow", tcp4(remote, local, 5432, 41000, 0x02), 6, 41000, 5432, false},
+			{"DNS answer", udp4(remote, local, 53, 41000), 17, 41000, 53, true},
+			{"datagram to port 443", udp4(remote, local, 50000, 443), 17, 443, 50000, false},
+			{"unasked datagram", udp4(remote, local, 53, 41000), 0, 0, 0, false},
+			{"echo request", icmp4(remote, local, 8), 0, 0, 0, false},
+			{"fragmentation needed", fragNeeded, 0, 0, 0, true},
+			{"DHCP offer", bootp(bcast, remote, "255.255.255.255", 67, 68, 2, xid, mac), 0, 0, 0, true},
+		}},
+		{local6, remote6, []jailCase{
+			{"new connection", tcp6(remote6, local6, 40000, 443, 0x02), 0, 0, 0, false},
+			{"SYN-ACK of a database", tcp6(remote6, local6, 5432, 41000, 0x12), 6, 41000, 5432, true},
+			{"DNS answer", udp6n(remote6, local6, 53, 41000, 16), 17, 41000, 53, true},
+			{"datagram to port 443", udp6n(remote6, local6, 50000, 443, 16), 17, 443, 50000, false},
+			{"neighbour advertisement from afar", icmp6(remote6, local6, 136, 64), 0, 0, 0, false},
+			{"packet too big", icmp6(remote6, local6, 2, 64), 0, 0, 0, true},
+			{"echo request", icmp6(remote6, local6, 128, 64), 0, 0, 0, false},
+		}},
+	} {
+		c := packetTestCollection(t)
+		putPacketMap(t, c, mapConfig, uint32(0), GlobalConfig{Enabled: 1, EnableConntrack: 1})
+		m := &Manager{jailMap: c.Maps[mapJail]}
+		// The token first: a push keeps the kind of a live entry of the full token.
+		for _, kind := range []struct {
+			name string
+			jail func(string, time.Duration) error
+		}{{"jail token", m.PushToJail}, {"full token", m.AddToJail}} {
+			if err := kind.jail(fam.remote, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range fam.cases {
+				key := ConnKey{Src: IPKeyFromIP(net.ParseIP(fam.local)), Dst: IPKeyFromIP(net.ParseIP(fam.remote)),
+					Sport: ntohs(tc.lport), Dport: ntohs(tc.rport), Proto: tc.proto}
+				if tc.proto != 0 {
+					putPacketMap(t, c, mapConntrack, key, ConnVal{LastSeenNs: monoNow(t), TCPState: 1, FlagsSeen: ConnOutbound})
+				}
+				// The key is the transaction ID as it stands in the packet.
+				putPacketMap(t, c, mapDHCPPending, binary.BigEndian.AppendUint32(nil, xid), dhcpPendingVal{SentNs: monoNow(t), Chaddr: [6]byte(mac)})
+				want := uint32(xdpDrp)
+				if tc.passes && kind.name == "jail token" {
+					want = xdpPas
+				}
+				if got := runPacket(t, c, tc.packet); got != want {
+					t.Errorf("%s, %s, %s: verdict %d, want %d", fam.remote, kind.name, tc.name, got, want)
+				}
+				if tc.proto != 0 {
+					_ = c.Maps[mapConntrack].Delete(key)
+				}
+			}
+		}
+	}
+}
+
+// jailCase is one packet of a jailed address. proto, lport and rport name the
+// flow this host opened that it answers; zero for none.
+type jailCase struct {
+	name         string
+	packet       []byte
+	proto        uint8
+	lport, rport uint16
+	passes       bool // past an entry of the jail token
 }
 
 // Jail entries live in wafio_jail. They drop like a specific block, the

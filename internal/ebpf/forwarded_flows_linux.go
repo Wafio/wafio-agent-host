@@ -44,6 +44,8 @@ var (
 	takeoverLimit = 30 * time.Second
 	// ctCountPath exists while the kernel keeps the table.
 	ctCountPath = "/proc/sys/net/netfilter/nf_conntrack_count"
+	// waitForPackets returns once the packet programs that ran at the call have ended.
+	waitForPackets = waitForHooks
 )
 
 // ctFlow is a TCP connection of the kernel's table: the addresses and ports of
@@ -150,7 +152,9 @@ func (f ctFlow) entries(over map[int]bool, route func(IPKey) ctRoute) []ctEntry 
 func (m *Manager) TakeOverForwarded(ctx context.Context) {
 	earlier, err := m.earlierConnections()
 	defer func() { _ = earlier.Close() }() // may be nil
-	err = errors.Join(err, m.dropRefused(earlier), m.keepHostOpened(earlier), m.copyForwarded(ctx, earlier), m.pinConnections())
+	var out refusedClients
+	err = errors.Join(err, m.dropRefused(earlier, &out), m.keepHostOpened(earlier), m.copyForwarded(ctx, earlier, &out))
+	err = errors.Join(err, m.keepOut(out), m.pinConnections()) // out is full by now
 	if err != nil && !errors.Is(err, errNotRunning) {
 		m.log.Printf("WARN: take over forwarded connections: %v; some may have to reconnect", err)
 	}
@@ -228,19 +232,19 @@ func (m *Manager) lockPolicy() (*flowPolicy, func(), error) {
 // inbound entry without a SYN was open before and has a socket here; an outbound
 // one comes back when it has. Only a connection that the earlier table does not
 // know is forgotten: who opened the others stays known.
-func (m *Manager) dropRefused(earlier *ebpf.Map) error {
+func (m *Manager) dropRefused(earlier *ebpf.Map, out *refusedClients) error {
 	policy, release, err := m.lockPolicy()
 	if err != nil {
 		return err
 	}
 	defer release()
 	for _, table := range m.flowTables() {
-		err = errors.Join(err, m.dropRefusedIn(table, policy, earlier))
+		err = errors.Join(err, m.dropRefusedIn(table, policy, earlier, out))
 	}
 	return err
 }
 
-func (m *Manager) dropRefusedIn(table *ebpf.Map, policy *flowPolicy, earlier *ebpf.Map) error {
+func (m *Manager) dropRefusedIn(table *ebpf.Map, policy *flowPolicy, earlier *ebpf.Map, out *refusedClients) error {
 	var refused []ctEntry
 	var k ConnKey
 	var v ConnVal
@@ -260,6 +264,7 @@ func (m *Manager) dropRefusedIn(table *ebpf.Map, policy *flowPolicy, earlier *eb
 		switch {
 		case r.mark&ConnVerified != 0:
 			m.holdInbound(r.key, policy.refusedVal())
+			*out = append(*out, r.key)
 		case r.key.Proto == unix.IPPROTO_TCP && hasOpened(earlier, r.key):
 			e = table.Update(r.key, openedVal(policy.now), ebpf.UpdateExist)
 		default:
@@ -408,7 +413,7 @@ func (m *Manager) holdInbound(k ConnKey, v ConnVal) (written bool) {
 // kernel's table does not tell where the client's packets came in. So only a
 // connection that the programs accepted gets one, before the restart or since, with
 // its age and state; the packets of any other meet the policy in both directions.
-func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOverCount) error {
+func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOverCount, out *refusedClients) error {
 	policy, release, err := m.lockPolicy()
 	if err != nil {
 		return err
@@ -435,6 +440,7 @@ func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOv
 		n.refused++
 		if !outbound {
 			m.holdInbound(e.key, policy.refusedVal())
+			*out = append(*out, e.key)
 		}
 	case outbound:
 		if m.conntrackMap.Update(e.key, v, ebpf.UpdateNoExist) == nil {
@@ -448,10 +454,47 @@ func (m *Manager) takeOver(e ctEntry, closing bool, earlier *ebpf.Map, n *takeOv
 	return nil
 }
 
+// refusedClients are the connections that holdInbound keeps out.
+type refusedClients []ConnKey
+
+// keepOut looks at them again once the packet programs have ended that ran while their
+// entries were written: one that read the table before can bring a connection back after
+// holdInbound last looked. A connection that the policy in force admits is left alone.
+func (m *Manager) keepOut(out refusedClients) error {
+	for range holdTries {
+		if len(out) == 0 {
+			return nil
+		}
+		if err := waitForPackets(); err != nil {
+			return fmt.Errorf("look at the refused connections again: %w", err)
+		}
+		policy, release, err := m.lockPolicy()
+		if err != nil {
+			return err
+		}
+		var back refusedClients
+		for _, k := range out {
+			var client, answers ConnVal
+			isOut := found(m.conntrackMap, k, &client) && client.LastSeenNs == neverFresh && client.FlagsSeen&ConnReply == 0 &&
+				!found(m.conntrackMap, reverseKey(k), &answers)
+			if !isOut && !policy.admits(k, false) {
+				m.holdInbound(k, policy.refusedVal())
+				back = append(back, k)
+			}
+		}
+		release()
+		out = back
+	}
+	if len(out) > 0 {
+		return fmt.Errorf("%d refused connections kept coming back", len(out))
+	}
+	return nil
+}
+
 type takeOverCount struct{ taken, refused, unseen int }
 
 // copyForwarded takes over the connections of the kernel's table.
-func (m *Manager) copyForwarded(ctx context.Context, earlier *ebpf.Map) error {
+func (m *Manager) copyForwarded(ctx context.Context, earlier *ebpf.Map, out *refusedClients) error {
 	// Asking a kernel without the table would load it.
 	if _, err := os.Stat(ctCountPath); err != nil {
 		return nil
@@ -507,7 +550,7 @@ func (m *Manager) copyForwarded(ctx context.Context, earlier *ebpf.Map) error {
 			return true
 		}
 		for _, e := range f.entries(over, route) {
-			if err := m.takeOver(e, f.closing, earlier, &n); err != nil {
+			if err := m.takeOver(e, f.closing, earlier, &n, out); err != nil {
 				failed = err
 				s.Close()
 				return false

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
 )
 
 // A connection to the socket of a stopped Docker starts it again where systemd
@@ -77,7 +79,7 @@ func dockerdServes(procRoot, path string) bool {
 			continue
 		}
 		dir := filepath.Join(procRoot, ent.Name())
-		if comm, err := os.ReadFile(filepath.Join(dir, "comm")); err != nil || string(comm) != "dockerd\n" {
+		if comm, err := wafebpf.ReadProcessFile(filepath.Join(dir, "comm")); err != nil || string(comm) != "dockerd\n" {
 			continue
 		}
 		if ns, err := os.Readlink(filepath.Join(dir, "ns", "pid")); err == nil && own != "" && ns != own {
@@ -106,7 +108,7 @@ func listenedOn(procRoot, path string) bool {
 // table lists as listening on the file.
 func listeningSockets(table string, file os.FileInfo) map[string]bool {
 	found := map[string]bool{}
-	data, err := os.ReadFile(table)
+	data, err := wafebpf.ReadProcessFile(table)
 	if err != nil {
 		return found
 	}

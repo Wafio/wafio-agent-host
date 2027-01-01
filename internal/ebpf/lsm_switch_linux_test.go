@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
+	"golang.org/x/sys/unix"
 )
 
 // A kernel booted without BPF-LSM still has its hook functions. One built without it
@@ -75,7 +78,7 @@ func TestSetKillBlockingWithoutAnObject(t *testing.T) {
 		tm.lsmPlan = lsmPlan{Attach: true, State: LSMStateActive}
 		tm.lsmState = tm.lsmPlan.idle()
 		if deny {
-			tm.attachLSM()
+			tm.wantLSM()
 		}
 		return tm
 	}
@@ -96,7 +99,7 @@ func TestSetKillBlockingWithoutAnObject(t *testing.T) {
 		loads = 0
 		tm := started(tc.deny, tc.hostOff)
 		for i, s := range tc.steps {
-			tm.SetKillBlocking(s.choice)
+			switchBlocking(t, tm, s.choice)
 			if got := tm.Status().LSMState; got != s.state || loads != s.loads {
 				t.Errorf("%s, step %d: lsm_state %s after %d loads, want %s after %d", name, i, got, loads, s.state, s.loads)
 			}
@@ -153,6 +156,20 @@ func killBlockingLab(t *testing.T) string {
 	return dir
 }
 
+// switchBlocking returns when the kernel has what choice asks for.
+func switchBlocking(t *testing.T, tm *TraceManager, choice *bool) {
+	t.Helper()
+	tm.SetKillBlocking(choice)
+	blockingSettled(t, tm)
+}
+
+func blockingSettled(t *testing.T, tm *TraceManager) {
+	t.Helper()
+	if limit := time.After(time.Minute); !tm.lsmSettled(limit) || !tm.demandSettled(limit) {
+		t.Fatal("the last change never came into force")
+	}
+}
+
 // startKillBlocking starts a trace manager on the objects in dir.
 func startKillBlocking(t *testing.T, dir string, cfg TraceManagerConfig) *TraceManager {
 	t.Helper()
@@ -168,6 +185,7 @@ func startKillBlocking(t *testing.T, dir string, cfg TraceManagerConfig) *TraceM
 		cancel()
 		_ = tm.Stop()
 	})
+	blockingSettled(t, tm)
 	if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat", "execve", "unlink"}, MinSeverity: "info", FilterSelf: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -241,8 +259,14 @@ func breakPolicy(t *testing.T, bin, victim string) (refused bool, took time.Dura
 }
 
 // checkBlocking compares the status, and what happens to a process that breaks the
-// policy on victim.
+// policy on victim, once the last change is in force.
 func checkBlocking(t *testing.T, tm *TraceManager, when, bin, victim, state string, ids []uint32) {
+	t.Helper()
+	blockingSettled(t, tm)
+	checkBlockingNow(t, tm, when, bin, victim, state, ids)
+}
+
+func checkBlockingNow(t *testing.T, tm *TraceManager, when, bin, victim, state string, ids []uint32) {
 	t.Helper()
 	before := tm.Status()
 	if before.LSMState != state || !slices.Equal(before.LSMPolicyIDs, ids) {
@@ -281,7 +305,7 @@ func offWhileDetaching(t *testing.T, tm *TraceManager, bin, victim string) {
 	}
 	time.Sleep(time.Second)
 	off, switched := false, make(chan struct{})
-	go func() { tm.SetKillBlocking(&off); close(switched) }()
+	go func() { tm.SetKillBlocking(&off); tm.lsmSettled(nil); close(switched) }()
 	if !waitFor(time.Minute, func() bool { return tm.lsm.Load() == nil }) {
 		t.Fatal("off never detached")
 	}
@@ -348,7 +372,7 @@ func TestKernelKillBlockingSwitch(t *testing.T) {
 		}
 		return load(path, protected, config, logf)
 	}
-	tm.SetKillBlocking(&on)
+	switchBlocking(t, tm, &on)
 	loadLSMObject = load
 	checkBlocking(t, tm, "changed during the load", bin, second, LSMStateActive, []uint32{1, 2})
 	tm.SetKillBlocking(nil)
@@ -368,8 +392,6 @@ func TestKernelKillBlockingSwitch(t *testing.T) {
 			}
 		})
 	}
-	// The pauses leave the tables in force for part of the time: each change of the
-	// policies turns matching off while it writes.
 	var switches [2]time.Duration // the slowest "on" and "off"
 	until(200*time.Millisecond, func(i int) {
 		choice, start := i%2 == 0, time.Now()
@@ -417,6 +439,133 @@ func TestKernelKillBlockingSwitch(t *testing.T) {
 	checkBlocking(t, tm, "on after the loop", bin, victim, LSMStateActive, []uint32{1})
 }
 
+// Kill blocking ends as soon as Stop begins, and what it refuses before that has an event,
+// also once the context of Start has ended. A shell tries the same open again and again.
+func TestKernelKillBlockingEndsAtStop(t *testing.T) {
+	dir := killBlockingLab(t)
+	shell, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, held := range map[string]bool{"a quiet kernel": false, "grace periods held": true} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			bin, victim := filepath.Join(tmp, "lsm-stop"), filepath.Join(tmp, "victim")
+			if err := os.WriteFile(bin, shell, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tm := NewTraceManager(TraceManagerConfig{ObjectPath: filepath.Join(dir, "wafio_trace.o"), LSMDeny: true}, log.New(io.Discard, "", 0))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := tm.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tm.Stop() })
+			blockingSettled(t, tm)
+			if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat"}, MinSeverity: "info", FilterSelf: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 1, Name: "lsm stop", Enabled: true, Action: "kill",
+				EventTypes: []string{"openat"}, MatchComm: "lsm-stop", MatchCommMode: CommMatchExact, MatchFilename: victim}}); err != nil {
+				t.Fatal(err)
+			}
+			if s := tm.Status(); s.LSMState != LSMStateActive || !slices.Equal(s.LSMPolicyIDs, []uint32{1}) {
+				t.Fatalf("lsm_state %s, lsm_policy_ids %v", s.LSMState, s.LSMPolicyIDs)
+			}
+
+			// A line in is one attempt: a subshell says its PID and truncates the victim.
+			cmd := exec.Command(bin, "-c", `while read -r go; do (read -r pid rest </proc/self/stat; echo "$pid"; : >"$0") 2>/dev/null; echo done; done`, victim)
+			cmd.Args[0] = "sh" // the name busybox knows its shell by
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			lines := bufio.NewScanner(stdout)
+			var refused []uint32
+			attempt := func() (through bool) {
+				if err := os.WriteFile(victim, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(stdin, "\n"); err != nil {
+					t.Fatal(err)
+				}
+				if !lines.Scan() {
+					t.Fatalf("the shell is gone: %v", lines.Err())
+				}
+				pid, err := strconv.ParseUint(lines.Text(), 10, 32)
+				if err != nil || !lines.Scan() {
+					t.Fatalf("attempt: %q, %v", lines.Text(), err)
+				}
+				left, err := os.ReadFile(victim)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(left) > 0 {
+					refused = append(refused, uint32(pid))
+				}
+				return len(left) == 0
+			}
+
+			// The agent is told to stop, which ends the context. Stop comes after its last batch.
+			cancel()
+			for range 100 {
+				if attempt() {
+					t.Fatal("let through before Stop")
+				}
+				time.Sleep(time.Millisecond)
+			}
+
+			release := func() {}
+			if held {
+				release = holdGracePeriod(t)
+			}
+			begun, stopped := time.Now(), make(chan error, 1)
+			go func() { stopped <- tm.Stop() }()
+			for !attempt() {
+				if time.Since(begun) > 10*time.Second {
+					t.Fatalf("still refused %v after Stop began", time.Since(begun))
+				}
+				time.Sleep(time.Millisecond)
+			}
+			through := time.Since(begun)
+			// With held grace periods Stop returns only after their release.
+			for range 100 {
+				if !attempt() {
+					t.Fatal("refused again during Stop")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			release()
+			if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("let through %v after Stop began, Stop took %v, %d attempts refused", through, time.Since(begun), len(refused))
+			if through > time.Second {
+				t.Errorf("an operation was refused for %v after Stop began", through)
+			}
+
+			recorded := map[uint32]bool{}
+			for _, e := range tm.FilterRecentEvents("", 0, 5000) {
+				if e.EventType == TraceOpen && e.Filename == victim {
+					recorded[e.PID] = true
+				}
+			}
+			silent := len(slices.DeleteFunc(slices.Clone(refused), func(pid uint32) bool { return recorded[pid] }))
+			if silent > 0 {
+				t.Errorf("%d of %d refused opens have no event", silent, len(refused))
+			}
+		})
+	}
+}
+
 // copyObject copies the object name from dir into to.
 func copyObject(t *testing.T, dir, to, name string) {
 	t.Helper()
@@ -440,7 +589,7 @@ func TestKernelKillBlockingFailures(t *testing.T) {
 	loadLSMObject = func(path string, protected, config *cebpf.Map, logf func(string, ...any)) (*lsmMaps, error) {
 		l, err := load(path, protected, config, logf)
 		if err == nil && freeze {
-			err = l.slots.Freeze()
+			err = l.coll.Maps[lsmMapSlots].Freeze()
 		}
 		return l, err
 	}
@@ -468,13 +617,13 @@ func TestKernelKillBlockingFailures(t *testing.T) {
 	freeze = false
 	tm.SetKillBlocking(&on)
 	checkBlocking(t, tm, "tried again", bin, victim, LSMStateActive, []uint32{1})
-	if err := tm.lsm.Load().slots.Freeze(); err != nil {
+	if err := tm.lsm.Load().coll.Maps[lsmMapSlots].Freeze(); err != nil {
 		t.Fatal(err)
 	}
 	if err := tm.ReplacePolicies([]EnforcementPolicy{switchPolicy(1, victim), switchPolicy(2, filepath.Join(tmp, "second"))}); err != nil {
 		t.Fatal(err)
 	}
-	checkBlocking(t, tm, "later table write refused", bin, victim, LSMStateActive, nil)
+	checkBlocking(t, tm, "later table write refused", bin, victim, LSMStateFailed, nil)
 	if err := tm.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +642,7 @@ func TestKernelKillBlockingFailures(t *testing.T) {
 func TestKernelKillBlockingOffWithAnArmedChain(t *testing.T) {
 	tm := startKillBlocking(t, killBlockingLab(t), TraceManagerConfig{})
 	on, off := true, false
-	tm.SetKillBlocking(&on)
+	switchBlocking(t, tm, &on)
 	bin, tmp := switchProgram(t), t.TempDir()
 	mark1, mark2, last := filepath.Join(tmp, "mark1"), filepath.Join(tmp, "mark2"), filepath.Join(tmp, "last-step")
 	for path, body := range map[string]string{mark1: "x", mark2: "x", last: "#!/bin/sh\nexec sleep 20\n"} {
@@ -527,6 +676,177 @@ func TestKernelKillBlockingOffWithAnArmedChain(t *testing.T) {
 	}
 }
 
+// The arms of running processes stay across edits that leave their chain as it
+// was, and go when it changes or is removed. Edits at the same time as the
+// steps lose no kill and add none.
+func TestKernelKillBlockingAcrossChainEdits(t *testing.T) {
+	tm := startKillBlocking(t, killBlockingLab(t), TraceManagerConfig{})
+	if err := tm.UpdateConfig(TraceConfigAPI{Enabled: true, EventTypes: []string{"openat", "rename", "unlink"}, MinSeverity: "info", FilterSelf: true}); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	switchBlocking(t, tm, &on)
+	bin, tmp := switchProgram(t), t.TempDir()
+	mark1, mark2 := filepath.Join(tmp, "mark1"), filepath.Join(tmp, "mark2")
+	file, victim := filepath.Join(tmp, "file"), filepath.Join(tmp, "victim")
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(mark1)
+	write(mark2)
+	stage := func(within time.Duration, name, filename string) tracefilter.CorrelationStage {
+		s := tracefilter.CorrelationStage{Within: within, Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: name}}}
+		if filename != "" {
+			s.Conditions = append(s.Conditions, tracefilter.CorrelationCondition{Field: "filename", Op: "eq", Value: filename})
+		}
+		return s
+	}
+	chain := func(id, name string, stages ...tracefilter.CorrelationStage) *tracefilter.CorrelationRule {
+		return &tracefilter.CorrelationRule{ID: id, Name: name, Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute, Action: tracefilter.CorrelationActionKill, Stages: stages}
+	}
+	// a ends with an unlink after two opens, c with a rename after the first.
+	a := func(name string, within time.Duration) *tracefilter.CorrelationRule {
+		return chain("a", name, stage(0, "openat", mark1), stage(time.Minute, "openat", mark2), stage(within, "unlink", ""))
+	}
+	c := func(within time.Duration) *tracefilter.CorrelationRule {
+		return chain("c", "c", stage(0, "openat", mark1), stage(within, "rename", ""))
+	}
+	type edit = []*tracefilter.CorrelationRule
+	var many []edit
+	for i := range 70 {
+		many = append(many, edit{a("a", time.Minute), chain("b", "b", stage(0, "openat", "/x"), stage(time.Duration(i+1)*time.Second, "rename", ""))})
+	}
+	for _, tc := range []struct {
+		name           string
+		before         edit
+		arms           uint64
+		edits          []edit
+		kills, renames bool // a kills at the unlink; the rename goes through
+	}{
+		{"70 edits of another chain", edit{a("a", time.Minute)}, 1, many, true, true},
+		{"renamed", edit{a("a", time.Minute)}, 1, []edit{{a("new name", time.Minute)}}, true, true},
+		{"another chain of the process changed", edit{a("a", time.Minute), c(time.Minute)}, 2, []edit{{a("a", time.Minute), c(50 * time.Second)}}, true, true},
+		{"nothing changed", edit{a("a", time.Minute), c(time.Minute)}, 2, nil, true, false},
+		{"changed", edit{a("a", time.Minute)}, 1, []edit{{a("a", 50*time.Second)}}, false, true},
+		{"removed", edit{a("a", time.Minute)}, 1, []edit{{c(time.Minute)}}, false, true},
+		{"changed and changed back", edit{a("a", time.Minute)}, 1, []edit{{a("a", 50*time.Second)}, {a("a", time.Minute)}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(file)
+			write(victim)
+			tm.SetCorrelationRules(nil)
+			tm.SetCorrelationRules(tc.before)
+			s0 := tm.Status()
+			cmd := switchCommand(bin, "open "+mark1+"\nopen "+mark2+"\nsleep 1500ms\nrename "+file+" "+file+"2\nsleep 100ms\nunlink "+victim+"\nsleep 500ms")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if !waitFor(4*time.Second, func() bool { return tm.Status().CorrelationArms-s0.CorrelationArms >= tc.arms }) {
+				t.Fatal("never armed")
+			}
+			for _, e := range tc.edits {
+				tm.SetCorrelationRules(e)
+			}
+			var v lsmArm // as the kernel holds it before the process goes on
+			_ = tm.lsm.Load().armTask.Lookup(u32FromInt(cmd.Process.Pid), &v)
+			hooks := uint64(0)
+			if tc.kills {
+				hooks |= 1 << lsmHookUnlink
+			}
+			if !tc.renames {
+				hooks |= 1 << lsmHookRename
+			}
+			if v.Hooks != hooks {
+				t.Errorf("arm after the edits: hooks %#x, want %#x", v.Hooks, hooks)
+			}
+			err := cmd.Wait()
+			s := tm.Status()
+			// A kill that reaches the process before its call reaches the hook
+			// makes the refusal count as lsm_denied_killed.
+			refused := s.LSMDeniedArmed+s.LSMDeniedKilled > s0.LSMDeniedArmed+s0.LSMDeniedKilled
+			_, kept := os.Lstat(file)
+			_, left := os.Lstat(victim)
+			if killedBySIGKILL(err) != tc.kills || refused != tc.kills || (left == nil) != tc.kills || (kept != nil) != tc.renames {
+				t.Errorf("exit %v, refused %t, victim left %t, renamed %t; want a killed %t, rename done %t", err, refused, left == nil, kept != nil, tc.kills, tc.renames)
+			}
+		})
+	}
+
+	stop, stopped := make(chan struct{}), make(chan int)
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				stopped <- n
+				return
+			case <-time.After(500 * time.Microsecond):
+				tm.SetCorrelationRules(edit{a(fmt.Sprint("a", n%2), time.Minute), c(time.Duration(40+n%2) * time.Second)})
+			}
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	for i := range 40 {
+		write(victim)
+		if i%4 == 3 { // the first steps only
+			if err := switchCommand(bin, "open "+mark1+"\nopen "+mark2+"\nsleep 50ms").Run(); err != nil {
+				t.Errorf("process %d, with the first steps only: %v", i, err)
+			}
+		} else if err := switchCommand(bin, "open "+mark1+"\nopen "+mark2+"\nunlink "+victim+"\nsleep 1500ms").Run(); !killedBySIGKILL(err) {
+			t.Errorf("process %d, which completed the chain: %v", i, err)
+		}
+	}
+	close(stop)
+	t.Logf("%d edits meanwhile", <-stopped)
+}
+
+// The wall clock is stepped while the agent runs: an arm refuses inside the
+// window of its step and not after it, as with a steady clock.
+func TestKernelKillBlockingAfterAClockStep(t *testing.T) {
+	tm := startKillBlocking(t, killBlockingLab(t), TraceManagerConfig{})
+	on := true
+	switchBlocking(t, tm, &on)
+	bin, tmp := switchProgram(t), t.TempDir()
+	mark, victim := filepath.Join(tmp, "mark"), filepath.Join(tmp, "victim")
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tm.SetCorrelationRules([]*tracefilter.CorrelationRule{{
+		ID: "c", Name: "c", Entity: tracefilter.CorrelateByProcess, MaxSpan: time.Minute, Action: tracefilter.CorrelationActionKill,
+		Stages: []tracefilter.CorrelationStage{
+			{Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "openat"}, {Field: "filename", Op: "eq", Value: mark}}},
+			{Within: time.Second, Conditions: []tracefilter.CorrelationCondition{{Field: "event_name", Op: "eq", Value: "unlink"}}},
+		},
+	}})
+	start := time.Now()
+	setClock := func(step time.Duration) {
+		tv := unix.NsecToTimeval(start.Round(0).Add(time.Since(start) + step).UnixNano())
+		if err := unix.Settimeofday(&tv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { setClock(0) })
+	for _, step := range []time.Duration{-time.Hour, time.Hour} {
+		setClock(step)
+		for _, wait := range []string{"300ms", "3s"} {
+			if err := os.WriteFile(victim, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inWindow, before := wait == "300ms", tm.Status()
+			err := switchCommand(bin, "open "+mark+"\nsleep "+wait+"\nunlink "+victim+"\nsleep 500ms").Run()
+			// The kill of the completed chain can reach the process before its
+			// unlink reaches the hook: that refusal counts as lsm_denied_killed.
+			after := tm.Status()
+			refused := after.LSMDeniedArmed+after.LSMDeniedKilled > before.LSMDeniedArmed+before.LSMDeniedKilled
+			if refused != inWindow || killedBySIGKILL(err) != inWindow {
+				t.Errorf("clock moved by %v, last step after %s of a 1s window: refused %t, exit %v", step, wait, refused, err)
+			}
+		}
+	}
+}
+
 const switchAgentEnv = "WAFIO_TEST_LSM_SWITCH_AGENT"
 
 // TestLSMSwitchAgent is the agent of TestKernelKillBlockingEndsWithTheAgent, not a test
@@ -541,7 +861,7 @@ func TestLSMSwitchAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	tm.SetKillBlocking(&on)
+	switchBlocking(t, tm, &on)
 	_, _ = os.Stdout.WriteString("agent " + tm.Status().LSMState + "\n")
 	time.Sleep(time.Minute) // until the parent kills this process
 }

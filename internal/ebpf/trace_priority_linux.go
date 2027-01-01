@@ -19,6 +19,8 @@ const (
 	traceMapPriorityStats  = "trace_priority_stats"
 	traceMapPriorityCtl    = "trace_priority_ctl"
 	traceMapPriorityNames  = "trace_priority_names"
+	// traceMapKillOpens: optional; objects without it route opens by type and name only.
+	traceMapKillOpens = "trace_kill_opens"
 	// traceMapShedStats: optional per-type shed counters (trace_shed_wanted).
 	traceMapShedStats = "trace_shed_stats"
 	// traceMapKeepNames: optional openat path components never shed
@@ -40,7 +42,7 @@ const (
 // priorityMaps are the agent-written maps of the kill-candidate ring
 // (trace_keep_names is TraceManager.keepMap).
 type priorityMaps struct {
-	rules, ctl, names *ebpf.Map
+	rules, ctl, names, opens *ebpf.Map
 }
 
 // writeKillRoutes writes every event type's kill-candidate route into
@@ -52,14 +54,12 @@ type priorityMaps struct {
 // serializes priorityNameKeys and keepNameKeys); it must not take tm.mu.
 func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	tm.lsmCandidates.Store(&routes.LSM.Policies)
-	// Before the tables, so that the first call they refuse leaves its event.
+	tm.writeLSM(routes.LSM)
+	// The caller waits for the probes with the engine's lock free (awaitDemand).
 	routes.Blocking = tm.lsm.Load() != nil
 	for _, d := range tm.demand {
-		if err := d.need(d.probe.onDemand(routes)); err != nil {
-			tm.log.Printf("probe on %s not attached: %v", d.probe.label(), err)
-		}
+		d.need(d.probe.onDemand(routes))
 	}
-	tm.writeLSM(routes.LSM)
 	// The push queue keeps what the kernel never sheds, and
 	// the kernel's own exemption is written whether or not the priority ring
 	// is read: neither touches the ring's maps or its attach flag.
@@ -68,6 +68,14 @@ func (tm *TraceManager) writeKillRoutes(routes killRoutes) {
 	m := tm.priorityMaps.Load()
 	if m == nil {
 		return
+	}
+	// Before the rules: a new policy's opens are candidates from its first event. A
+	// failed write leaves no entry, so no open is left out for an old policy set.
+	if m.opens != nil {
+		if err := m.opens.Update(uint32(0), &routes.Opens, ebpf.UpdateAny); err != nil {
+			tm.log.Printf("kill-candidate routing: opens: %v (every open of a candidate type stays one)", err)
+			_ = m.opens.Delete(uint32(0))
+		}
 	}
 	for et := uint32(1); et <= TraceEventMax; et++ {
 		var val [8]byte

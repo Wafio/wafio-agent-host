@@ -53,8 +53,9 @@ func (c TraceManagerConfig) ProtectedConfig() ProtectedProcessConfig {
 }
 
 // Raw BPF Trace Event (matches struct wafio_event in wafio_trace.h)
-// Total: 1440 bytes (1408 core + 8 signal + 8 exact process identity +
-// 8 identity flags); objects before the identity flags emit the first 1432.
+// Total: 1464 bytes (1408 core + 8 signal + 8 exact process identity +
+// 8 identity flags + 24 program); objects before the program emit the first
+// 1440, and those before the identity flags the first 1432.
 
 const TraceEventSize = 1432
 
@@ -62,6 +63,45 @@ const TraceEventSize = 1432
 // process identity flags (proc_flags + reserved u32). Shorter events
 // come from older objects and carry no flags.
 const TraceEventSizeWithIdentity = 1440
+
+// TraceEventSizeWithImage is an event that also names the file the process ran
+// and the mount namespace it ran in.
+const TraceEventSizeWithImage = 1464
+
+// recordBase is where the path of an opened file starts in a ring record: behind
+// the program, which records of older objects lack.
+func recordBase(sample []byte) int {
+	const filename = len(RawTraceEvent{}.Filename)
+	if n := len(sample); n == TraceEventSizeWithImage || n >= TraceEventSizeWithImage+filename {
+		return TraceEventSizeWithImage
+	}
+	return TraceEventSizeWithIdentity
+}
+
+// recordImage is the file the process of a ring record ran. It is zero for a
+// process without a memory map and for records of older objects.
+func recordImage(sample []byte) protectedImageKey {
+	if recordBase(sample) != TraceEventSizeWithImage {
+		return protectedImageKey{}
+	}
+	return protectedImageKey{
+		Ino: binary.LittleEndian.Uint64(sample[TraceEventSizeWithIdentity:]),
+		Dev: binary.LittleEndian.Uint32(sample[TraceEventSizeWithIdentity+8:]),
+		Gen: binary.LittleEndian.Uint32(sample[TraceEventSizeWithIdentity+12:]),
+	}
+}
+
+// recordMountNS is the mount namespace of the process of a ring record, 0 when
+// the record does not say.
+func recordMountNS(sample []byte) uint32 {
+	if recordBase(sample) != TraceEventSizeWithImage {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(sample[TraceEventSizeWithIdentity+16:])
+}
+
+// recordFilename is the path of a ring record as the process wrote it.
+func recordFilename(sample []byte) string { return cString(sample[96:352]) }
 
 // traceProcProtected mirrors TRACE_PROC_PROTECTED: when the kernel produced
 // the event, the process was PID 1 or in trace_protected_tgids: the
@@ -716,6 +756,9 @@ type TraceStatus struct {
 	// ProtectedKernelSet: the loaded object has trace_protected_tgids, so the
 	// kernel kill paths also skip protected processes (not only pid<=1/agent).
 	ProtectedKernelSet bool `json:"protected_kernel_set"`
+	// ProcOwnMount: the agent reads the files of processes through a mount of procfs of its
+	// own. Without it a Kill can wait until the files of its process are readable.
+	ProcOwnMount bool `json:"proc_own_mount"`
 	// ProtectedTGIDs: processes currently in trace_protected_tgids (0 when
 	// the object lacks the map).
 	ProtectedTGIDs int `json:"protected_tgids"`

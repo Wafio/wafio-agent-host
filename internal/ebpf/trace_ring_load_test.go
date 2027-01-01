@@ -14,14 +14,14 @@ import (
 )
 
 // Shared trace ring load model (report-only; asserts only the shed
-// invariants). The shared ring holds 16 MiB / (1440 + 8 header) records;
+// invariants). The shared ring holds 16 MiB / (1464 + 8 header) records;
 // the reader decodes, evaluates userspace policies and stores each event.
 // When a burst outpaces the reader, the ring fills and the kernel drops
 // (trace_stats[0]) or sheds (trace_shed_wanted, TRACE_SHED_*) events.
 //
 // TestTraceRingBurstLoad measures the reader's per-event cost on this machine
-// (the same pipeline as ringbufLoop: decodeTraceRecord, PolicyEngine.Evaluate,
-// traceEventStore.record), with and without the TraceAdmit hook the agent sets
+// (the same pipeline as ringbufLoop: decodeTraceRecord, the program lookup,
+// PolicyEngine.Evaluate, traceEventStore.record), with and without the TraceAdmit hook the agent sets
 // while a forwarding filter is in force, then replays a burst against the ring
 // model with and without shedding. Environment:
 //
@@ -35,7 +35,7 @@ import (
 // Run on the target host: cross-compile the package test binary and run
 // GOMAXPROCS=1 ./ebpf.test -test.run TestTraceRingBurstLoad -test.v.
 
-const traceRingRecords = (1 << 24) / (TraceEventSizeWithIdentity + 8)
+const traceRingRecords = (1 << 24) / (TraceEventSizeWithImage + 8)
 
 // loadEvent is one modelled event: severity and whether its type is in
 // TRACE_NOISE_TYPES.
@@ -128,7 +128,7 @@ func loadAdmit(tb testing.TB) TraceAdmit {
 	}
 	var mu sync.RWMutex
 	containers := map[uint64]string{1: "web", 2: "db"}
-	return func(evt TraceEvent) ([]byte, bool) {
+	return func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		mu.RLock()
 		_ = containers[evt.CgroupID]
 		mu.RUnlock()
@@ -146,7 +146,7 @@ func loadAdmit(tb testing.TB) TraceAdmit {
 // openatRecord is the raw ring record of an openat of file; the file name sits
 // in raw[96:352].
 func openatRecord(file string) []byte {
-	raw := make([]byte, TraceEventSizeWithIdentity)
+	raw := make([]byte, TraceEventSizeWithImage)
 	binary.LittleEndian.PutUint64(raw[0:8], 123456789)
 	binary.LittleEndian.PutUint32(raw[16:20], 4242)
 	binary.LittleEndian.PutUint32(raw[20:24], 4242)
@@ -167,6 +167,8 @@ func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
 	_, _ = pe.AddPolicy(EnforcementPolicy{Name: "shadow", Enabled: true, Action: "alert", EventTypes: []string{"openat"}, MatchFilename: "/etc/shadow"})
 	st := newTraceEventStore(5000, 1000, 8192)
 	st.setAdmit(admit)
+	var programs programCache
+	binary.LittleEndian.PutUint64(raw[TraceEventSizeWithIdentity:], 1) // a program: its inode
 	start := time.Now()
 	for i := 0; i < n; i++ {
 		if i%2000 == 0 {
@@ -180,8 +182,9 @@ func measureReaderCost(tb testing.TB, n int, admit TraceAdmit) time.Duration {
 		if err != nil {
 			panic(err)
 		}
+		program := programs.of("/proc", &evt, recordImage(raw), recordMountNS(raw))
 		pe.Evaluate(evt)
-		st.record(evt, traceEventCategory(evt.EventType))
+		st.recordProgram(evt, traceEventCategory(evt.EventType), program)
 	}
 	return time.Since(start) / time.Duration(n)
 }
@@ -274,9 +277,9 @@ func BenchmarkTraceReaderFlood(b *testing.B) {
 			var calls atomic.Int64
 			st := newTraceEventStore(5000, 1000, tracePushQueueCap)
 			st.admitBacklog = traceAdmitBacklog
-			st.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+			st.setAdmit(func(evt TraceEvent, program *Program) ([]byte, bool) {
 				calls.Add(1)
-				return hook(evt)
+				return hook(evt, program)
 			})
 			b.ReportAllocs()
 			for i := 0; b.Loop(); i++ {

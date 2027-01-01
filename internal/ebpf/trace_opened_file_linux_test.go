@@ -390,6 +390,39 @@ func TestKernelOpenedFileKills(t *testing.T) {
 		}
 	}
 
+	// The file is judged by who opens it too: by the name of the process and by its user.
+	// Nothing writes to the FIFO, so the kill comes while the open waits.
+	tool, other := filepath.Join(dir, "zz-guarded-tool"), uint32(65534)
+	writeFile(t, tool, string(image), 0o755)
+	if err := errors.Join(os.Chmod(filepath.Dir(dir), 0o755), os.Chmod(filepath.Join(dir, "watched", "fifo"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		program string
+		as      *syscall.Credential
+		who     EnforcementPolicy
+	}{
+		{tool, nil, EnforcementPolicy{MatchComm: "zz-guarded-tool", MatchCommMode: CommMatchExact}},
+		{testBinary(t), &syscall.Credential{Uid: other, Gid: other}, EnforcementPolicy{MatchUID: &other}},
+	} {
+		p := tc.who
+		p.ID, p.Name, p.Enabled, p.Action, p.KillAcknowledged = 7, "who", true, "kill", true
+		p.EventTypes, p.MatchFilename, p.EnforcementCoverage = []string{"openat"}, filepath.Join(dir, "watched")+"/", "full"
+		if err := tm.ReplacePolicies([]EnforcementPolicy{p}); err != nil {
+			t.Fatal(err)
+		}
+		cmd := openedFileCommand(tc.program, dir, "fifo")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: tc.as}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		late := time.AfterFunc(10*time.Second, func() { _ = cmd.Process.Kill() })
+		_ = cmd.Wait()
+		if status, _ := cmd.ProcessState.Sys().(syscall.WaitStatus); !late.Stop() || status.Signal() != syscall.SIGKILL {
+			t.Errorf("%s: the process ended with %v after its time or by another signal", filepath.Base(tc.program), cmd.ProcessState)
+		}
+	}
+
 	// After the last such policy a Kill policy does not wait for the file again.
 	if err := tm.ReplacePolicies([]EnforcementPolicy{{ID: 7, Name: "link", Enabled: true, Action: "kill", KillAcknowledged: true,
 		EventTypes: []string{"openat"}, MatchFilename: filepath.Join(dir, "link") + "/"}}); err != nil {
@@ -488,7 +521,7 @@ func TestKernelProbesUnderLoad(t *testing.T) {
 
 // openedFileLab starts a trace manager and makes a directory with watched/f, watched/fifo,
 // a link to watched and one to /etc/shadow.
-func openedFileLab(t *testing.T, cfg TraceManagerConfig) (*TraceManager, string) {
+func openedFileLab(t *testing.T, cfg TraceManagerConfig, beforeStart ...func(dir string)) (*TraceManager, string) {
 	t.Helper()
 	objects := os.Getenv("WAFIO_TEST_BPF_DIR")
 	if objects == "" || os.Geteuid() != 0 || os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
@@ -512,6 +545,9 @@ func openedFileLab(t *testing.T, cfg TraceManagerConfig) (*TraceManager, string)
 	}
 	cfg.ObjectPath = filepath.Join(objects, "wafio_trace.o")
 	tm := NewTraceManager(cfg, log.New(io.Discard, "", 0))
+	for _, run := range beforeStart {
+		run(dir)
+	}
 	if err := tm.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -573,6 +609,17 @@ func TestOpenedFileHelper(t *testing.T) {
 		err = open(filepath.Join(dir, "link", "fifo"))
 	case "shadow":
 		err = open(filepath.Join(dir, "shadow"))
+	case "repeat": // until stdin ends, a file that is not there
+		ended := make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, os.Stdin); close(ended) }()
+		for {
+			_ = open(filepath.Join(dir, "missing"))
+			select {
+			case <-ended:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
 	case "relative":
 		err = errors.Join(unix.Chdir(dir), open("link/f"))
 	case "exec":
@@ -749,7 +796,11 @@ func uringSubmit(requests ...uringRequest) (ring uintptr, wait func() error, err
 	}
 	return ring, func() error {
 		defer func() { _ = errors.Join(unix.Munmap(queue), unix.Munmap(entries), unix.Close(int(ring))) }()
-		if err := enter(0, n); err != nil {
+		err := enter(0, n)
+		for err == unix.EINTR { // a signal of the Go runtime ended the wait
+			err = enter(0, n)
+		}
+		if err != nil {
 			return err
 		}
 		for i := range n {

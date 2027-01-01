@@ -653,10 +653,10 @@ tc_bare_rst(__u8 off_flags, __u8 flags, __u32 l4_offset, __u32 skb_len, int frag
            doff >= 5 && doff <= 10 && skb_len == l4_offset + doff * 4;
 }
 
-/* tc_drop_event: the drop event is built in a per-CPU scratch
+/* tc_event: the event is built in a per-CPU scratch
  * value, not on the stack. wafio_tc_egress plus parse_packet sit near the
  * 512-byte BPF stack limit (TestTCStackHeadroom), and the event (64 bytes) is
- * only needed on the drop paths. Every field is written each time, so a
+ * needed on a few paths only. Every field is written each time, so a
  * stale value never leaks. */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -666,9 +666,9 @@ struct {
 } wafio_tc_evt_buf SEC(".maps");
 
 static __always_inline void
-tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
-              struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
-              __u8 proto, __u8 icmp_type, __u32 pkt_len, __u64 now_ns, __u8 reason) {
+tc_event(struct __sk_buff *skb, __u8 action,
+         struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
+         __u8 proto, __u8 icmp_type, __u32 pkt_len, __u64 now_ns, __u8 reason) {
     __u32 zero = 0;
     struct perf_event_data *evt = bpf_map_lookup_elem(&wafio_tc_evt_buf, &zero);
     if (!evt)
@@ -681,10 +681,18 @@ tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
     evt->dst_port = dport;
     evt->proto = proto;
     evt->tcp_flags = icmp_type;
-    evt->action = cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP;
+    evt->action = action;
     evt->reason = reason;
     evt->pkt_len = pkt_len;
     tc_emit_event(skb, evt);
+}
+
+static __always_inline void
+tc_drop_event(struct __sk_buff *skb, struct global_config *cfg,
+              struct ip_key *src, struct ip_key *dst, __be16 sport, __be16 dport,
+              __u8 proto, __u8 icmp_type, __u32 pkt_len, __u64 now_ns, __u8 reason) {
+    tc_event(skb, cfg->mode == 1 ? ACTION_WOULD_DROP : ACTION_DROP, src, dst, sport, dport,
+             proto, icmp_type, pkt_len, now_ns, reason);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1439,6 +1447,13 @@ int wafio_tc_egress(struct __sk_buff *skb) {
             if (cfg->mode == 1) return TC_ACT_OK;
             return TC_ACT_SHOT;
         }
+        /* As port_rule_first in wafio_xdp.c: once for a connection. */
+        if (action == ACTION_LOG && cfg->log_allowed &&
+            (headers.proto == IPPROTO_TCP
+                 ? (tcp_flags & 0x12) == 0x02
+                 : track && !(cv && ct_fresh(now_ns, cv->last_seen_ns, CONN_UDP_TTL_NS))))
+            tc_event(skb, ACTION_LOG, &ck.src, &ck.dst, sport, dport,
+                     headers.proto, 0, pkt_len, now_ns, EVENT_REASON_PORT_POLICY);
     }
 
     /* ── 5. Track outbound flows for stateful reply handling ───────────── */

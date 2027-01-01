@@ -5,9 +5,12 @@ package ebpf
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -665,7 +668,7 @@ func TestKernelImagesMergesSources(t *testing.T) {
 	if v := got[childKey]; v != (protectedImage{Flags: protectedImageRoot | protectedImageKeepOnSetuid}) {
 		t.Errorf("the image of a verified sshd-session: %+v, want root and keep on setuid", v)
 	}
-	if !systemDirOnly(protectedImage{Flags: protectedImageRoot | protectedImageKeepOnSetuid}) || systemDirOnly(protectedImage{Flags: protectedImageAny}) {
+	if !s.systemDirOnly("/usr/sbin/sshd") || s.systemDirOnly(agent) {
 		t.Error("a protected name is no longer searched without symlinks")
 	}
 	if got := (*ProtectedProcessSet)(nil).kernelImages(proc, nil); len(got) != 0 {
@@ -775,6 +778,21 @@ func TestKernelImagesIgnoresAProcessThatExecutedSinceTheScan(t *testing.T) {
 	if got := s.kernelImages(proc, verified); got[scannedKey] != rootImage("sshd") || len(got) != 1 {
 		t.Fatalf("the image of the process the scan verified: %+v, want %+v alone", got, rootImage("sshd"))
 	}
+	// What the kernel is given also names the account OpenSSH uses before a
+	// login.
+	prevAccounts := accountFiles
+	accounts := writeFile(t, filepath.Join(dir, "passwd"), "sshd:x:986:65534::/run/sshd:/usr/sbin/nologin\n", 0o644)
+	accountFiles = []string{strings.TrimPrefix(accounts, "/")}
+	t.Cleanup(func() { accountFiles = prevAccounts })
+	var ops []string
+	images := newFakeKernelMap("images", uint32(len(protectedImage{}.Unit))+8, &ops)
+	tm := &TraceManager{log: log.New(io.Discard, "", 0), protected: s, procRoot: proc, protectedImagesMap: images, protectedVerified: verified}
+	tm.syncProtectedImages()
+	named := rootImage("sshd")
+	named.Flags |= 986 << protectedImageLoginShift
+	if got := images.data[scannedKey]; got != named {
+		t.Errorf("the image the kernel is given: %+v, want %+v", got, named)
+	}
 	// The process runs another program now, with the PID and the start time the
 	// scan recorded: neither program is lent.
 	run(executed.Process.Pid)
@@ -865,6 +883,59 @@ func TestKernelImagesNameDerivedPaths(t *testing.T) {
 	// searched through it, the file is listed once by its real directory.
 	if link, err := os.Readlink("/bin"); err == nil {
 		t.Logf("/bin is a symlink to %s: not followed for a protected name", link)
+	}
+}
+
+// The kernel trusts the file of a built-in root path only while every directory
+// on the way to it is root's alone, as for a configured path, and a host without
+// the file has nothing to report.
+func TestBuiltinRootExeImageNeedsRootOnlyDirectories(t *testing.T) {
+	asTrustedOwner(t)
+	const exe = "/usr/local/qcloud/YunJing/YDEyes/YDService"
+	host := imageTestDir(t)
+	proc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proc, "1", "ns"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{"root": host, "mountinfo": "/proc/self/mountinfo", "ns/mnt": "/proc/self/ns/mnt"} {
+		if err := os.Symlink(to, filepath.Join(proc, "1", link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{})
+	// The state of the path after a refresh: what stopped its walk, and whether
+	// the file is among the images.
+	state := func() ([]string, protectedImage) {
+		t.Helper()
+		s.refreshExeLeads(proc)
+		var img protectedImage
+		if key, ok := identityOf(filepath.Join(host, exe), "/proc/self/mountinfo"); ok {
+			img = s.kernelImages(proc, nil)[key]
+		}
+		return s.leads.Load().untrusted, img
+	}
+	loose := filepath.Join(host, "usr/local")
+	if err := os.MkdirAll(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if untrusted, _ := state(); len(untrusted) != 0 {
+		t.Errorf("a host without the file reports %v", untrusted)
+	}
+	if err := os.Chmod(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(host, exe), "agent", 0o755)
+	if untrusted, img := state(); len(untrusted) != 0 || img != (protectedImage{Flags: protectedImageRoot}) {
+		t.Fatalf("a root-only path: untrusted %v, image %+v", untrusted, img)
+	}
+	if err := os.Chmod(filepath.Join(host, "usr/local/qcloud"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if untrusted, img := state(); !slices.Equal(untrusted, []string{"/usr/local/qcloud"}) || img.Flags != 0 {
+		t.Errorf("a directory others can write above the file: untrusted %v, image %+v", untrusted, img)
 	}
 }
 

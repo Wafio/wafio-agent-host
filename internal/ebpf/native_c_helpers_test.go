@@ -10,7 +10,7 @@ import (
 )
 
 // bpfSourceHelper returns the body of a `static __always_inline` (or
-// `static __noinline`) helper from a BPF C source under bpf/, so a test can
+// `__noinline`) helper from a BPF C source under bpf/, so a test can
 // compile the kernel logic natively with the BPF helpers and maps mocked.
 // Verifier acceptance is a separate question, answered on the Linux lab,
 // not here.
@@ -20,7 +20,7 @@ func bpfSourceHelper(t *testing.T, file, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := regexp.MustCompile(`(?s)static (?:__always_inline|__noinline) [\w *]+?\s*\n?\b` + name + `\(.*?\n\}`).FindString(string(source))
+	body := regexp.MustCompile(`(?s)(?:static __always_inline|(?:static )?__noinline) [\w *]+?\s*\n?\b` + name + `\(.*?\n\}`).FindString(string(source))
 	if body == "" {
 		t.Fatalf("%s: missing helper %s", file, name)
 	}

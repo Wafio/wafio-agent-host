@@ -35,6 +35,8 @@ User=root
 # Root holds no CAP_CHOWN here, so it can only hand a file to a group it is
 # in. Set WAFIO_LOCAL_API_TOKEN_GROUP=wafio in the env file to use it.
 SupplementaryGroups=wafio
+# Runtime security tracing is on unless the env file says WAFIO_TRACE=false.
+Environment=WAFIO_TRACE=true
 EnvironmentFile=-/etc/wafio/host-agent.env
 ExecStart=/usr/local/bin/wafio-host-agent \
   --interface         ${WAFIO_INTERFACE} \
@@ -42,7 +44,7 @@ ExecStart=/usr/local/bin/wafio-host-agent \
   --xdp-obj           ${WAFIO_EBPF_XDP_OBJ} \
   --tc-obj            ${WAFIO_EBPF_TC_OBJ} \
   --geoip-db          ${WAFIO_GEOIP_DB} \
-  --trace=true \
+  --trace=${WAFIO_TRACE} \
   --trace-obj         ${WAFIO_TRACE_OBJ}
 Restart=on-failure
 RestartSec=5

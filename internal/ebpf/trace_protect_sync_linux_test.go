@@ -257,8 +257,8 @@ func TestSyncProtectedTGIDsDropsProcessChangedAfterScan(t *testing.T) {
 // A process the scan read as root can call setuid before the refresh writes its
 // entry, and then the kernel hook for setuid has no entry to drop: the refresh
 // reads the UIDs again after the write and applies the rule of that hook. An
-// image for root alone loses the entry; one that keeps it through its own switch
-// of user (the OpenSSH names), a configured path and a child of PID 1 do not.
+// image for root alone loses the entry, and so does a session of OpenSSH; the
+// account before a login, a configured path and a child of PID 1 do not.
 func TestSyncProtectedTGIDsAppliesTheSetuidRuleAfterTheWrite(t *testing.T) {
 	asTrustedOwner(t)
 	dir := imageTestDir(t)
@@ -267,6 +267,11 @@ func TestSyncProtectedTGIDsAppliesTheSetuidRuleAfterTheWrite(t *testing.T) {
 	prevDirs := trustedExeDirs
 	trustedExeDirs = []string{dir + "/"}
 	t.Cleanup(func() { trustedExeDirs = prevDirs })
+
+	prevAccounts := accountFiles
+	accounts := writeFile(t, filepath.Join(dir, "passwd"), "sshd:x:105:65534::/run/sshd:/usr/sbin/nologin\n", 0o644)
+	accountFiles = []string{strings.TrimPrefix(accounts, "/")}
+	t.Cleanup(func() { accountFiles = prevAccounts })
 
 	byName := NewProtectedProcessSet([]string{"svc"}, nil)
 	byPath := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{svc}, ReplaceDefaults: true})
@@ -282,7 +287,10 @@ func TestSyncProtectedTGIDsAppliesTheSetuidRuleAfterTheWrite(t *testing.T) {
 		{"name, status unreadable", byName, svc, "", 800, false},
 		{"name, still root", byName, svc, "0", 800, true},
 		{"name, child of PID 1", byName, svc, "33", 1, true},
-		{"OpenSSH name", byName, sshd, "33", 800, true},
+		{"OpenSSH name, a session", byName, sshd, "33", 800, false},
+		{"OpenSSH name, the account before a login", byName, sshd, "105", 800, true},
+		{"OpenSSH name, still root", byName, sshd, "0", 800, true},
+		{"OpenSSH name, root working as a user", byName, sshd, "0\t33\t0\t33", 800, true},
 		{"configured path", byPath, svc, "999", 800, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,7 +308,11 @@ func TestSyncProtectedTGIDsAppliesTheSetuidRuleAfterTheWrite(t *testing.T) {
 				if tc.to == "" {
 					err = os.Remove(status)
 				} else {
-					body := fmt.Sprintf("Name:\t%s\nPPid:\t%d\nUid:\t%[3]s\t%[3]s\t%[3]s\t%[3]s\n", comm, tc.ppid, tc.to)
+					uids := tc.to
+					if !strings.Contains(uids, "\t") { // one UID for all four
+						uids = strings.Repeat(uids+"\t", 3) + uids
+					}
+					body := fmt.Sprintf("Name:\t%s\nPPid:\t%d\nUid:\t%s\n", comm, tc.ppid, uids)
 					err = os.WriteFile(status, []byte(body), 0o644)
 				}
 				if err != nil {
@@ -697,6 +709,13 @@ func TestSyncProtectedTGIDsKeepsTheEntryOfAnUnsettledProcess(t *testing.T) {
 	short("700")
 	if got := entries(); !slices.Equal(got, []uint32{700}) || kernel.data[uint32(700)] != uint64(1234) {
 		t.Fatalf("entries %v (%v) while 700 is unsettled, want its entry kept", got, kernel.data[uint32(700)])
+	}
+	// The same for a program that the kernel is still loading.
+	for _, pid := range []uint32{700, 701} {
+		stillLoading(t, proc, pid, "")
+	}
+	if got := entries(); !slices.Equal(got, []uint32{700}) {
+		t.Fatalf("entries %v while both are being loaded, want 700 alone", got)
 	}
 }
 

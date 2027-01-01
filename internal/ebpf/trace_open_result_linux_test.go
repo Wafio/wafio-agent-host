@@ -3,14 +3,22 @@
 package ebpf
 
 import (
+	"encoding/binary"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/rlimit"
 )
 
 // The kernel holds open events for their result only while every attached
@@ -162,5 +170,81 @@ func TestOpenResultConstantsMatchHeader(t *testing.T) {
 	}
 	if n := value("TRACE_OPEN_STATS"); n != traceOpenNoRestart+1 {
 		t.Errorf("TRACE_OPEN_STATS is %d, the last counter is %d", n, traceOpenNoRestart)
+	}
+}
+
+// The exit probes of the open calls attach first, so the kernel can hold opens
+// before any entry probe runs.
+func TestOpenExitProbesAttachFirst(t *testing.T) {
+	for i, syscall := range openResultSyscalls {
+		if got := traceProbes[i].name; got != "sys_exit_"+syscall {
+			t.Errorf("probe %d is %s, want sys_exit_%s", i, got, syscall)
+		}
+	}
+}
+
+// An open made while the probes attach is stored with its result too.
+func TestKernelOpenResultFromTheStart(t *testing.T) {
+	var stop func()
+	var pid uint32
+	var missing string
+	tm, _ := openedFileLab(t, TraceManagerConfig{}, func(dir string) {
+		cmd := openedFileCommand(testBinary(t), dir, "repeat")
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid, missing = uint32(cmd.Process.Pid), filepath.Join(dir, "missing")
+		stop = func() {
+			_ = stdin.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		}
+		time.Sleep(time.Second) // it opens before the first probe attaches
+	})
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	time.Sleep(time.Second) // the readers take what is left
+	stored, without := 0, 0
+	for _, e := range tm.FilterRecentEvents("file", 0, 0) {
+		if e.PID != pid || e.Filename != missing {
+			continue
+		}
+		stored++
+		if e.ActivityOutcome != "failure" {
+			without++
+		}
+	}
+	if stored == 0 || without != 0 {
+		t.Errorf("%d of %d opens stored without their result", without, stored)
+	}
+}
+
+// Where results are off, the hold that holdOpens set during the start ends too.
+func TestKernelOpenResultOffEndsTheHold(t *testing.T) {
+	if os.Getenv("WAFIO_EBPF_VM_SCENARIOS") != "1" {
+		t.Skip("a test for the kernel lab")
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Array, KeySize: 4, ValueSize: uint32(binary.Size(traceOpenCtl{})), MaxEntries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	if err := m.Put(uint32(0), traceOpenCtl{Defer: 1}); err != nil {
+		t.Fatal(err)
+	}
+	tm := NewTraceManager(TraceManagerConfig{}, log.New(io.Discard, "", 0))
+	tm.openCtlMap = m
+	tm.armOpenResult() // no probe is attached
+	var got traceOpenCtl
+	if err := m.Lookup(uint32(0), &got); err != nil || got != (traceOpenCtl{}) {
+		t.Errorf("trace_open_ctl = %+v (%v), want all off", got, err)
 	}
 }

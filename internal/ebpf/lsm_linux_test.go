@@ -112,12 +112,20 @@ func TestBPFLSMObjectLoads(t *testing.T) {
 // processedInsns reads what the verifier counted from its log (every kernel writes it).
 func processedInsns(t *testing.T, verifierLog string) int {
 	t.Helper()
-	_, rest, _ := strings.Cut(verifierLog, "processed ")
+	// The total comes last: 7.0 first lists "insns processed a+b", one count a function.
+	_, rest, _ := strings.Cut(verifierLog[max(strings.LastIndex(verifierLog, "processed "), 0):], "processed ")
 	var n int
 	if _, err := fmt.Sscan(rest, &n); err != nil {
 		t.Fatalf("no count in the verifier log %q", verifierLog)
 	}
 	return n
+}
+
+func TestProcessedInsnsIsTheTotal(t *testing.T) {
+	const log = "stack depth 72+16\ninsns processed 2617+65002\nprocessed 164035 insns (limit 1000000)\n"
+	if n := processedInsns(t, log); n != 164035 {
+		t.Errorf("counted %d instructions, want 164035", n)
+	}
 }
 
 func kernelAtLeast(release string, major, minor int) bool {
@@ -155,8 +163,7 @@ func TestKernelLSMDenies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
-	tm.lsm.Store(l)
+	tm := quietManager(l)
 	t.Cleanup(tm.stopLSM)
 	// 5.10 refuses bpf_d_path in exec and open: those ops are not denied there.
 	t.Logf("attached: %v", l.attached)
@@ -497,6 +504,14 @@ func testLSMLongPaths(t *testing.T, tm *TraceManager, l *lsmMaps, program []byte
 			}
 		}
 	}
+	// The first name of a rename being too long to know does not change how the second is
+	// judged.
+	if slices.Contains(l.attached, "wafio_lsm_rename") {
+		long := below(t.TempDir(), 5, 60)
+		if got := runLSMHelper(t, []string{"rename " + long + "/moved " + filepath.Join(denyDir, "from-long")}, nil)[0]; got != "EPERM" {
+			t.Errorf("a long name moved to a denied one: %s", got)
+		}
+	}
 	// A prefix of 255 bytes, the longest a policy has in the kernel, is compared to its end.
 	got := runLSMHelper(t, []string{"rename " + edge + " " + edge + "2", "rename " + other + " " + other + "2"}, nil)
 	if got[0] != "EPERM" || got[1] != "ok" {
@@ -522,8 +537,7 @@ func TestKernelLSMScratchClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
-	tm.lsm.Store(l)
+	tm := quietManager(l)
 	t.Cleanup(tm.stopLSM)
 	tmp := t.TempDir()
 	tm.writeLSM(compileLSMTables(map[uint32]*EnforcementPolicy{
@@ -659,6 +673,8 @@ func TestLSMHelper(t *testing.T) {
 			if c, err = net.DialTimeout("tcp", arg, 2*time.Second); err == nil {
 				_ = c.Close()
 			}
+		case "judge":
+			err = lsmHelperJudge(strings.Fields(arg))
 		case "send":
 			var c net.PacketConn
 			if c, err = net.ListenPacket("udp", ":0"); err == nil {
@@ -727,6 +743,25 @@ func TestLSMHelper(t *testing.T) {
 }
 
 // lsmHelperSocket opens a TCP socket from a thread named name.
+// lsmHelperJudge changes the modes of two files over and over, and renames the second, for
+// 4 seconds. The first change and the rename must be refused each time, the second never.
+func lsmHelperJudge(files []string) error {
+	calls := 0
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); calls++ {
+		if err := os.Chmod(files[0], 0o600); !errors.Is(err, unix.EPERM) {
+			return fmt.Errorf("round %d: a mode change that every version names: %v", calls, err)
+		}
+		if err := os.Chmod(files[1], 0o600); err != nil {
+			return fmt.Errorf("round %d: a mode change that no version names: %v", calls, err)
+		}
+		if err := os.Rename(files[1], files[1]+".moved"); !errors.Is(err, unix.EPERM) {
+			return fmt.Errorf("round %d: a rename that is armed: %v", calls, err)
+		}
+	}
+	fmt.Println(calls, "rounds")
+	return nil
+}
+
 func lsmHelperSocket(name string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -784,6 +819,7 @@ func TestKernelLSMDeniesBeforeKill(t *testing.T) {
 		cancel()
 		_ = tm.Stop()
 	})
+	blockingSettled(t, tm)
 	if st := tm.Status(); st.LSMState != LSMStateActive {
 		t.Fatalf("lsm_state = %q, want %q", st.LSMState, LSMStateActive)
 	}
@@ -920,8 +956,7 @@ func TestKernelLSMArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm := &TraceManager{log: log.New(io.Discard, "", 0)}
-	tm.lsm.Store(l)
+	tm := quietManager(l)
 	t.Cleanup(tm.stopLSM)
 	tm.correlationKills.Store(true) // the gate is on with kill chains alone
 	tm.writeLSM(compileLSMTables(nil))
@@ -948,7 +983,7 @@ func TestKernelLSMArms(t *testing.T) {
 		return func(pid uint32, ticks uint64) {
 			for _, id := range rules {
 				spec := lsmArmSpec{Key: lsmArmKey{TGID: pid, StartTicks: ticks}, Hooks: hooks, Public: pub, Within: time.Minute}
-				if err := tm.armLSM(spec, id); err != nil {
+				if err := tm.armLSM(spec, id, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -991,7 +1026,7 @@ func TestKernelLSMArms(t *testing.T) {
 	// Disarmed again: nothing denied.
 	got = runLSMHelper(t, ops, func(pid uint32, ticks uint64) {
 		armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks)
-		if err := tm.disarmLSM(lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain"); err != nil {
+		if err := tm.disarmLSM(lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain", nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -1012,13 +1047,13 @@ func TestKernelLSMArms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: before}, key, "egress-chain"); err != nil || d {
+		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: before}, key, "egress-chain", nil); err != nil || d {
 			t.Errorf("step before the arm: denied %v, %v", d, err)
 		}
-		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: after}, key, "egress-chain"); err != nil || !d {
+		if d, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect", MonotonicNs: after}, key, "egress-chain", nil); err != nil || !d {
 			t.Errorf("step after the arm: denied %v, %v", d, err)
 		}
-		if d, _ := tm.releaseLSMArm(&TraceEvent{EventName: "openat", MonotonicNs: after}, key, "egress-chain"); d {
+		if d, _ := tm.releaseLSMArm(&TraceEvent{EventName: "openat", MonotonicNs: after}, key, "egress-chain", nil); d {
 			t.Error("a step on a hook the arm does not cover reported denied")
 		}
 	})
@@ -1031,7 +1066,7 @@ func TestKernelLSMArms(t *testing.T) {
 	}
 	got = runLSMHelper(t, []string{"connect " + public}, func(pid uint32, ticks uint64) {
 		armTask(1<<lsmHookConnect, false, "egress-chain")(pid, ticks)
-		if _, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect"}, lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain"); err != nil {
+		if _, err := tm.releaseLSMArm(&TraceEvent{EventName: "connect"}, lsmArmKey{TGID: pid, StartTicks: ticks}, "egress-chain", nil); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(lsmArmCompletionGrace + 50*time.Millisecond)
@@ -1049,7 +1084,7 @@ func TestKernelLSMArms(t *testing.T) {
 		t.Errorf("lsm_denied_armed = %d, want %d", armed, denied)
 	}
 	// Clearing every arm (new kill chains) leaves none behind.
-	tm.clearLSMArms()
+	tm.clearLSMArms(nil, func() {})
 	// The gate was on for the kill chains alone; without them it goes off.
 	gate := func() uint32 {
 		var ctl lsmCtl
@@ -1076,7 +1111,7 @@ func TestKernelLSMArms(t *testing.T) {
 		t.Skipf("no cgroup v2 id: %v", err)
 	}
 	// Connect, not exec: an exec arm would stop this test starting its helper.
-	if err := tm.armLSM(lsmArmSpec{Key: lsmArmKey{Cgroup: cg}, Hooks: 1 << lsmHookConnect, Public: true, Within: time.Minute}, "cgroup-chain"); err != nil {
+	if err := tm.armLSM(lsmArmSpec{Key: lsmArmKey{Cgroup: cg}, Hooks: 1 << lsmHookConnect, Public: true, Within: time.Minute}, "cgroup-chain", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got = runLSMHelper(t, ops, nil); got[0] == "EPERM" || got[1] == "EPERM" || got[2] != "EPERM" {

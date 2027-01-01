@@ -154,8 +154,9 @@ func egressKeyMap(key string) string {
 }
 
 // sameDeadline: a live entry already enforces the desired deadline. Live
-// deadlines come back through the boot-time offset, so a second of slack
-// keeps an unchanged entry from being rewritten on every push.
+// deadlines come back through the present offset of the wall clock, so a second
+// of slack keeps an unchanged entry from being rewritten on every push. After a
+// change of the wall clock a push rewrites the entries that have a deadline.
 func sameDeadline(live, want time.Time) bool {
 	if live.IsZero() || want.IsZero() {
 		return live.IsZero() == want.IsZero()

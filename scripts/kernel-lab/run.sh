@@ -24,9 +24,9 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 lab=$root/scripts/kernel-lab
 out=$root/build/kernel-lab
 cache=${LAB_CACHE:-$HOME/.cache/wafio-kernel-lab}
-tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPFTraceVerifierBudget|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelKillBlocking[A-Za-z]+|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelAnsweredCalls|TestKernelConnect(Race|Rewritten)|TestKernelRefused[A-Za-z]+|TestKernelOpenAfterARefusedCreate|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTraceUserNamespace(|Package|SetID)|TestKernelAcceptProbeFollowsThePolicies|TestKernelDemandProbesFollowThePolicies|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad)$'}
-scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AgentKills|AgentLSMDeny|AcceptedConnections|ControlPlaneFor(Agents|Containers))$'}
-image=wafio-kernel-lab:5
+tests=${LAB_TESTS:-'^(TestBPFObjectsPassVerifier|TestBPF(Trace|Firewall)VerifierBudget|TestKernelMapFull[A-Za-z]*|TestKernelPortRuleLog(|UnderLoad)|TestKernelRateLimitReason|TestBPFLSMObjectLoads|TestKernelLSMDenies|TestKernelLSMScratchClaims|TestKernelLSMArms|TestKernelLSMDeniesBeforeKill|TestKernelLSMJudgesByOneVersion|TestKernelLSMChangesUnderLoad|TestKernelKillBlocking[A-Za-z]+|TestKernelKillCandidateNeedsAMatch|TestKernelOpenResult(FromTheStart|OffEndsTheHold)|TestKernelOpenPathOnUntouchedPage|TestKernelTraceCalls|TestKernelAnsweredCalls|TestKernelConnect(Race|Rewritten)|TestKernelRefused[A-Za-z]+|TestKernelOpenAfterARefusedCreate|TestKernelTraceTerminalOwner|TestKernelTraceForeignCalls|TestKernelTrace32Bit[A-Za-z]+|TestKernelTraceUringSockets|TestKernelTraceUserNamespace(|Package|SetID)|TestKernelAcceptProbeFollowsThePolicies|TestKernelDemandProbes[A-Za-z]+|TestKernelTraceExecOnUntouchedPages|TestKernelTraceExecDirectory|TestKernelAttachFunction|TestKernelRawSendInstead|TestKernelUnitCapabilities|TestKernelServiceFacts|TestKernelRulesKeepTheirScope|TestKernelFlowPolicyMatchesPrograms|TestKernelJail[A-Za-z]+|TestKernelTraceTimeAfterAClockStep|TestKernelHostFlowWithFixedPortsAfterPolicy|TestKernelTakeOver(Forwarded|KeepsAge|WhileRunning|FollowsPush|KeepsOutWhatComesBack)|TestKernelImages[A-Za-z]+|TestKernelEarlierConnections|TestKernelAttachToAReplacedInterface|TestExecLoopWithALoaderVariableIsNeverProtected|TestProcessReadJustAfterItsStartIsProtected|TestKernelInbound(UDPKeepsHostFlows|UDPUnderSynPressure|TableOnlyWhenShared)|TestKernelAcceptedAfterHandshake|TestKernelAgentUIDsStay|TestKernelControlPlaneForAgents|TestKernelOpenedFile(|Kills|Names|FromAnyDirectory)|TestKernelProbesUnderLoad|TestKernelProgram(Path|OfAScript|OfTwoThreads)|TestKernelProtected[A-Za-z]+|TestKernelOwnProcMount|TestKernelProcessFilesHeld|TestKernelKillWithoutOwnProc|TestKernelRequestOfAWaitingKill)$'}
+scenarios=${LAB_SCENARIOS:-'^TestVMScenario(LostConnectionIsReset|TimeWaitPortsReused|IPv6Neighbours|ResetsReachClients|HalfClosedClientGetsAnswer|ContainerFlowsSurvive(Restart|Kill)|RestartKeepsThePolicy|TakeOverSparesOpenSessions|RestartWithoutControlPlane|RestartUnderStreams|NativeXDPRefused|StartFailsAndPasses|LostHooks|AgentKeepsTheFirewall|AgentKills|AgentSSH|AgentLSMDeny|AcceptedConnections|JailPushSparesAnswers|ControlPlaneFor(Agents|Containers))$'}
+image=wafio-kernel-lab:6
 mods='veth sch_ingress cls_bpf nft_chain_nat nft_masq nft_nat nf_conntrack_netlink bridge bonding macvlan dummy can_raw loop ext4 overlay dm_delay'
 kernels=("$@")
 [ ${#kernels[@]} -gt 0 ] || kernels=(debian11 ubuntu2204 debian12 ubuntu2404 debian13 ubuntu2604)
@@ -120,17 +120,20 @@ docker run --rm -v "$work":/w -e OWNER="$(id -u):$(id -g)" "$image" bash -c '
   mkdir -p $r/bin $r/proc $r/sys $r/dev $r/tmp
   cp /bin/busybox $r/bin/busybox
   for a in sh mount uname ls cat echo poweroff mkdir grep ip insmod true tee awk chmod gzip; do ln -s busybox $r/bin/$a; done
-  # The user namespace test unpacks a package with GNU tar and coreutils.
-  cp /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/tar /bin/chown /usr/sbin/chroot $r/bin/
+  # The user namespace test unpacks a package with GNU tar and coreutils; env starts a script.
+  cp /usr/bin/env /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/tar /bin/chown /usr/sbin/chroot $r/bin/
   cp /package.tar.gz $r/
   cp -L --parents $(ldd /usr/sbin/nft /usr/sbin/dmsetup /bin/sleep /bin/bash /bin/tar /bin/chown /usr/sbin/chroot | grep -o "/[^ ]*\.so[^ :]*" | sort -u) $r/
   # Copies of bash that stand in for protected programs, on a disk the tests slow down.
-  mkdir -p /tmp/slow/usr/sbin /tmp/slow/usr/bin /tmp/slow/usr/local/bin
+  mkdir -p /tmp/slow/usr/sbin /tmp/slow/usr/bin /tmp/slow/usr/local/bin /tmp/slow/usr/local/qcloud/YunJing/YDEyes
   cp /bin/bash /tmp/slow/usr/sbin/sshd; cp /bin/bash /tmp/slow/usr/bin/dockerd; cp /bin/bash /tmp/slow/usr/local/bin/wafio-waf-agent
+  cp /bin/bash /tmp/slow/usr/local/qcloud/YunJing/YDEyes/YDService
   truncate -s 16M $r/slow.ext4; mke2fs -q -t ext4 -O ^has_journal -d /tmp/slow $r/slow.ext4
   # usr-bin/true is mounted over /usr/bin: a program there on a file system with generations.
   mkdir -p $r/images /tmp/seed/usr-bin; cp /bin/busybox /tmp/seed/usr-bin/true
-  truncate -s 16M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal -d /tmp/seed $r/images.ext4
+  truncate -s 64M $r/images.ext4; mke2fs -q -t ext4 -O ^has_journal -d /tmp/seed $r/images.ext4
+  # The SSH scenario; its newer C library also runs the programs above.
+  cp -a /ssh/. $r/
   (cd $r && find . | cpio -o -H newc --quiet | gzip -1 > /w/initramfs.cpio.gz)
   rm -rf $r  # root-owned here; the host cannot remove it
   chown "$OWNER" /w/initramfs.cpio.gz'
@@ -142,7 +145,7 @@ for k in "${kernels[@]}"; do
   log=$out/$k.log
   docker run --rm "${kvm[@]}" --cpus 2 --memory 2g --memory-swap 2g \
     -v "$cache/$k":/kernel:ro -v "$work":/w:ro "$image" \
-    timeout 1800 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
+    timeout 2400 nice -n 10 qemu-system-x86_64 "${accel[@]}" -smp 2 -m 1536 \
       -display none -monitor none -serial stdio -no-reboot \
       -kernel /kernel/vmlinuz -initrd /w/initramfs.cpio.gz \
       -append "console=ttyS0 rdinit=/init panic=1 loglevel=4 lsm=${LAB_LSM:-lockdown,yama,bpf} lab=$k" > "$log" 2>&1 || true
@@ -153,4 +156,6 @@ for k in "${kernels[@]}"; do
     failed=$((failed + 1))
   fi
 done
+# A skip is no failure: name what did not run.
+for k in "${kernels[@]}"; do sed -n "s/^ *--- SKIP: \([^ ]*\).*/kernel-lab: $k skipped \1/p" "$out/$k.log"; done
 exit "$failed"

@@ -138,11 +138,6 @@ func bareManager(t *testing.T, sizes MapSizes, xdp, tc *cebpf.Collection) (*Mana
 	if tc != nil {
 		m.bandwidthMap = tc.Maps[mapBandwidth]
 	}
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
-		t.Fatal(err)
-	}
-	m.bootTimeOffset = time.Duration(time.Now().UnixNano()) - time.Duration(ts.Nano())
 	return m, &logs
 }
 
@@ -738,8 +733,8 @@ func TestKernelMapFullJail(t *testing.T) {
 	})
 }
 
-// In a full jail a push with the jail token takes the place of the entries that
-// token pushed longest ago. Entries of the full token stay, and it evicts none.
+// In a full jail a new entry, of either token, takes the place of the entries
+// the jail token pushed longest ago. Entries of the full token stay.
 func TestKernelMapFullJailPushMakesRoom(t *testing.T) {
 	sizes := floorSizes(t)
 	c := sizedObjectCollection(t, "wafio_xdp.o", sizes)
@@ -769,10 +764,9 @@ func TestKernelMapFullJailPushMakesRoom(t *testing.T) {
 			t.Fatalf("push %d: %v", n, err)
 		}
 	}
-	if err := mgr.AddToJail(jailed(capacity), time.Hour); !errors.Is(err, ErrJailFull) {
-		t.Fatalf("the full token into a full jail: %v, want ErrJailFull", err)
+	if err := mgr.AddToJail(jailed(capacity), time.Hour); err != nil {
+		t.Fatalf("the full token into a jail full of pushes: %v", err)
 	}
-	push(capacity)
 	if got := countEntries(t, c.Maps[mapJail]); got != uint64(capacity-batch+1) {
 		t.Errorf("jail holds %d entries, want %d", got, capacity-batch+1)
 	}
@@ -793,8 +787,8 @@ func TestKernelMapFullJailPushMakesRoom(t *testing.T) {
 			t.Fatalf("push %d of the last ones was evicted", i)
 		}
 	}
-	if got := mgr.jailFull.Load(); got != 1 {
-		t.Errorf("jail full counter %d, want 1", got)
+	if got := mgr.jailFull.Load(); got != 0 {
+		t.Errorf("jail full counter %d, want 0", got)
 	}
 
 	t.Run("nothing to evict", func(t *testing.T) {
@@ -835,6 +829,9 @@ func TestKernelMapFullJailSweepsOnceASecond(t *testing.T) {
 	swept := mgr.jailSweptAt.Load()
 	if swept == 0 {
 		t.Fatal("the first refusal did not sweep the jail")
+	}
+	if now, err := monotonicNow(); err != nil || swept > i64FromU64(now) {
+		t.Errorf("sweep time %d is not on the kernel's clock (%d, %v)", swept, now, err)
 	}
 	// An entry runs out right after that sweep. The next adds within the
 	// second do not sweep, so its slot stays taken.

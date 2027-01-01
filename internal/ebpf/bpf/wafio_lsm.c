@@ -39,6 +39,7 @@
 char LICENSE[] SEC("license") = "GPL";
 
 #define LSM_SLOTS     64
+#define LSM_SETS      2  /* of tables: one in force, one the agent can write */
 #define LSM_PATH_LEN  256
 #define LSM_DEPTH     32 /* directories and mount points a walked path crosses */
 #define LSM_NAME_LEN  64
@@ -102,14 +103,25 @@ static const __u32 lsm_hook_floor[LSM_HOOKS] = { 0, 0, 0, 0, 4, 4, 0, 1, 1, 1, 1
 #define TRACE_MAX_PROTECTED 1024
 #define TRACE_NSEC_PER_USER_HZ_TICK 10000000ULL
 
-/* Written last by the agent at every policy change (layout in lsm_linux.go). */
-struct lsm_ctl {
-    __u32 enabled;
-    __u32 agent_pid;
+/* The masks of one set of tables. */
+struct lsm_masks {
     __u64 hook_mask[LSM_HOOKS]; /* slots that apply at each hook */
     __u64 need_name;            /* slots with a process name condition */
     __u64 need_path;            /* slots with a path condition */
     __u64 need_extra;           /* slots with a uid, IP or port condition */
+};
+
+/* Written last by the agent at every policy change (layout in lsm_policy.go). A hook
+ * reads set once and works on the masks, slots, names and paths of that set. The agent
+ * writes a set that is not in force, and only once no hook can still read it: an update
+ * of a map of maps returns after the hooks that run have ended. Of the set in force it
+ * changes the hook masks alone, to 0. */
+struct lsm_ctl {
+    __u32 enabled;
+    __u32 agent_pid;
+    __u32 set; /* the one in force */
+    __u32 pad;
+    struct lsm_masks masks[LSM_SETS];
 };
 
 struct lsm_slot {
@@ -131,8 +143,9 @@ struct trace_config {
 };
 
 /* What a hook read from wafio_lsm_ctl, once: the agent rewrites the control
- * while hooks run. */
+ * while hooks run. A hook that checks two names reads it once for both. */
 struct lsm_view {
+    __u32 set;
     __u64 cand;
     __u64 need_name;
     __u64 need_path;
@@ -170,7 +183,8 @@ struct lsm_scratch {
     __u32 uid;
     __be32 ip;
     __u16 port;
-    __u16 pad[3];
+    __u16 pad;
+    __u32 first; /* slot of the set in force */
     /* lsm_walk_path: the dentry of each level, 0 for a mount crossing, and
      * the path it builds, twice the key's size so every write is in bounds. */
     __u64 comp[LSM_DEPTH];
@@ -188,26 +202,26 @@ struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, __u32);
     __type(value, struct lsm_slot);
-    __uint(max_entries, LSM_SLOTS);
+    __uint(max_entries, LSM_SETS * LSM_SLOTS);
 } wafio_lsm_slots SEC(".maps");
 
-/* Lower-cased process name or exec basename, NUL padded -> slot mask. */
+/* Lower-cased process name or exec basename, NUL padded -> slot mask. One map a set. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key, char[LSM_NAME_LEN]);
     __type(value, __u64);
     __uint(max_entries, 1024);
-} wafio_lsm_names SEC(".maps");
+} wafio_lsm_names SEC(".maps"), wafio_lsm_names2 SEC(".maps");
 
 /* Path prefix -> mask of every slot whose prefix it starts with, so the
- * longest match carries the shorter ones too (the agent computes it). */
+ * longest match carries the shorter ones too (the agent computes it). One map a set. */
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __type(key, struct lsm_path_key);
     __type(value, __u64);
     __uint(map_flags, BPF_F_NO_PREALLOC);
     __uint(max_entries, 1024);
-} wafio_lsm_paths SEC(".maps");
+} wafio_lsm_paths SEC(".maps"), wafio_lsm_paths2 SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -295,10 +309,12 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;
     if (tgid <= 1 || tgid == ctl->agent_pid)
         return 0;
-    v->cand = ctl->hook_mask[hook];
-    v->need_name = ctl->need_name;
-    v->need_path = ctl->need_path;
-    v->need_extra = ctl->need_extra;
+    v->set = *(volatile __u32 *)&ctl->set & (LSM_SETS - 1);
+    struct lsm_masks *m = &ctl->masks[v->set];
+    v->cand = m->hook_mask[hook];
+    v->need_name = m->need_name;
+    v->need_path = m->need_path;
+    v->need_extra = m->need_extra;
     struct task_struct *task = (void *)bpf_get_current_task();
     int killed = (BPF_CORE_READ(task, pending.signal.sig[0]) & SIGKILL_BIT) != 0;
     __u64 *until = bpf_map_lookup_elem(&wafio_lsm_arm_until, &zero);
@@ -340,13 +356,19 @@ static __always_inline int lsm_gate(__u32 hook, struct lsm_view *v)
     return killed;
 }
 
+static __always_inline __u64 *lsm_name(__u32 set, const char *name)
+{
+    return set ? bpf_map_lookup_elem(&wafio_lsm_names2, name)
+               : bpf_map_lookup_elem(&wafio_lsm_names, name);
+}
+
 /* Slots the current process name rules out: those with a name condition the
  * comm (and, for exec, the basename in s->name) does not meet. */
-static __always_inline __u64 lsm_name_mask(struct lsm_scratch *s, int exec)
+static __always_inline __u64 lsm_name_mask(struct lsm_scratch *s, __u32 set, int exec)
 {
     __u64 mask = 0;
     if (exec) {
-        __u64 *m = bpf_map_lookup_elem(&wafio_lsm_names, s->name);
+        __u64 *m = lsm_name(set, s->name);
         if (m)
             mask |= *m;
     }
@@ -361,7 +383,7 @@ static __always_inline __u64 lsm_name_mask(struct lsm_scratch *s, int exec)
     #pragma clang loop unroll(full)
     for (int i = 0; i < LSM_COMM_LEN; i++)
         s->name[i] = lsm_lower(s->name[i]);
-    __u64 *m = bpf_map_lookup_elem(&wafio_lsm_names, s->name);
+    __u64 *m = lsm_name(set, s->name);
     if (m)
         mask |= *m;
     return mask;
@@ -387,7 +409,7 @@ static __always_inline int lsm_extra(struct lsm_scratch *s)
     for (__u32 i = 0; i < LSM_SLOTS; i++) {
         if (!(v->cand & (1ULL << i)))
             continue;
-        __u32 key = i; /* i itself stays out of the stack */
+        __u32 key = v->first + i;
         struct lsm_slot *slot = bpf_map_lookup_elem(&wafio_lsm_slots, &key);
         if (!slot)
             continue;
@@ -438,9 +460,9 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
         lsm_count(LSM_STAT_ARMED);
         return lsm_deny();
     }
-    __u64 cand = v->cand, unsure = 0;
+    __u64 cand = v->cand, full = v->full, unsure = 0;
     if (cand & v->need_name) {
-        __u64 names = s ? lsm_name_mask(s, exec > 0) : 0;
+        __u64 names = s ? lsm_name_mask(s, v->set, exec > 0) : 0;
         if ((!s || exec < 0) && (cand & v->need_name & ~names))
             lsm_count(LSM_STAT_UNSURE);
         cand &= ~v->need_name | names;
@@ -451,17 +473,18 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
             lsm_count(LSM_STAT_UNSURE);
         if (path > 0 && s) {
             s->path.prefixlen = LSM_PATH_LEN * 8;
-            __u64 *m = bpf_map_lookup_elem(&wafio_lsm_paths, &s->path);
+            __u64 *m = v->set ? bpf_map_lookup_elem(&wafio_lsm_paths2, &s->path)
+                              : bpf_map_lookup_elem(&wafio_lsm_paths, &s->path);
             if (m)
                 pmask = *m;
         }
         cand &= ~v->need_path | pmask;
         if (path == LSM_PATH_CUT) {
-            unsure = cand & v->need_path & ~v->full;
-            v->full |= v->need_path;
+            unsure = cand & v->need_path & ~full;
+            full |= v->need_path;
         }
     }
-    if (!(cand & ~(v->need_extra | v->full))) {
+    if (!(cand & ~(v->need_extra | full))) {
         if (!cand)
             return lsm_allow();
         if (!s) {
@@ -469,7 +492,8 @@ static __always_inline int lsm_verdict(struct lsm_view *v, int pending, struct l
             return lsm_allow();
         }
         s->cand = cand;
-        s->full = v->full;
+        s->full = full;
+        s->first = v->set * LSM_SLOTS;
         s->uid = (__u32)bpf_get_current_uid_gid();
         s->ip = ip;
         s->port = port;
@@ -838,29 +862,34 @@ static __always_inline int lsm_walk_path(struct lsm_scratch *s, struct vfsmount 
     return got;
 }
 
-/* A hook on a path: dir and name, a path itself (name 0), or the file at on the mount of
- * p. link: the hook makes a link, which only policies with full coverage deny. */
-static __always_inline int lsm_file_hook(__u32 hook, const struct path *p, struct dentry *at,
-                                         struct dentry *name, int link)
+/* The gate of a hook that makes a link, which only policies with full coverage deny. */
+static __always_inline int lsm_link_gate(struct lsm_view *v)
 {
-    struct lsm_view v;
-    int pending = lsm_gate(hook, &v);
-    if (link) {
-        v.full = ~0ULL;
-        v.armed = 0;
-    }
-    if (!v.cand && !pending && !v.armed)
+    int pending = lsm_gate(LSM_HOOK_RENAME, v);
+    v->full = ~0ULL;
+    v->armed = 0;
+    return pending;
+}
+
+/* What the gate let through, for a path: dir and name, a path itself (name 0), or the file
+ * at on the mount of p. */
+static __always_inline int lsm_file(struct lsm_view *v, int pending, const struct path *p,
+                                    struct dentry *at, struct dentry *name)
+{
+    if (!v->cand && !pending && !v->armed)
         return lsm_allow();
     struct lsm_scratch *s = lsm_scratch();
     if (!s)
-        return lsm_decide(&v, pending, 0, 0, -1, 0, 0);
+        return lsm_decide(v, pending, 0, 0, -1, 0, 0);
     int path = lsm_walk_path(s, BPF_CORE_READ(p, mnt), at ? at : BPF_CORE_READ(p, dentry), name);
-    return lsm_decide(&v, pending, s, 0, path, 0, 0);
+    return lsm_decide(v, pending, s, 0, path, 0, 0);
 }
 
 static __always_inline int lsm_path_hook(__u32 hook, const struct path *p, struct dentry *name)
 {
-    return lsm_file_hook(hook, p, 0, name, 0);
+    struct lsm_view v;
+    int pending = lsm_gate(hook, &v);
+    return lsm_file(&v, pending, p, 0, name);
 }
 
 /* The creation of a new file by an open with O_CREAT (may_o_create): file_open
@@ -897,9 +926,11 @@ SEC("lsm/path_rename")
 int BPF_PROG(wafio_lsm_rename, const struct path *old_dir, struct dentry *old_dentry,
              const struct path *new_dir, struct dentry *new_dentry)
 {
-    if (lsm_path_hook(LSM_HOOK_RENAME, old_dir, old_dentry))
+    struct lsm_view v; /* the same one for both names */
+    int pending = lsm_gate(LSM_HOOK_RENAME, &v);
+    if (lsm_file(&v, pending, old_dir, 0, old_dentry))
         return lsm_deny();
-    return lsm_path_hook(LSM_HOOK_RENAME, new_dir, new_dentry);
+    return lsm_file(&v, pending, new_dir, 0, new_dentry);
 }
 
 /* As for a rename, the file and the new name; both are on one mount. */
@@ -907,16 +938,20 @@ SEC("lsm/path_link")
 int BPF_PROG(wafio_lsm_link, struct dentry *old_dentry, const struct path *new_dir,
              struct dentry *new_dentry)
 {
-    if (lsm_file_hook(LSM_HOOK_RENAME, new_dir, old_dentry, 0, 1))
+    struct lsm_view v;
+    int pending = lsm_link_gate(&v);
+    if (lsm_file(&v, pending, new_dir, old_dentry, 0))
         return lsm_deny();
-    return lsm_file_hook(LSM_HOOK_RENAME, new_dir, 0, new_dentry, 1);
+    return lsm_file(&v, pending, new_dir, 0, new_dentry);
 }
 
 /* The new name only: the text of a symlink is not certain to name a file. */
 SEC("lsm/path_symlink")
 int BPF_PROG(wafio_lsm_symlink, const struct path *dir, struct dentry *dentry)
 {
-    return lsm_file_hook(LSM_HOOK_RENAME, dir, 0, dentry, 1);
+    struct lsm_view v;
+    int pending = lsm_link_gate(&v);
+    return lsm_file(&v, pending, dir, 0, dentry);
 }
 
 SEC("lsm/path_chmod")

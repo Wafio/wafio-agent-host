@@ -142,6 +142,7 @@ func TestProtectedSetMatchIdentity(t *testing.T) {
 		{"host binary unverified", with(hostRoot("/usr/sbin/sshd", "sshd"), func(i *procIdentity) { i.hostExe = triUnknown }), false},
 		// Genuine binary started by an unprivileged user, or with an injected library.
 		{"non-root sshd", with(hostRoot("/usr/sbin/sshd", "sshd"), func(i *procIdentity) { i.rootUIDs = triNo }), false},
+		{"sshd before the login", with(hostRoot("/usr/sbin/sshd", "sshd"), func(i *procIdentity) { i.rootUIDs = triNo; i.loginUIDs = triYes }), true},
 		{"uid unknown", with(hostRoot("/usr/sbin/sshd", "sshd"), func(i *procIdentity) { i.rootUIDs = triUnknown }), false},
 		{"preloaded sshd", with(hostRoot("/usr/sbin/sshd", "sshd"), func(i *procIdentity) { i.preload = true }), false},
 		{"preloaded configured exe", with(hostRoot("/opt/acme/bin/agentd", "agentd"), func(i *procIdentity) { i.preload = true }), false},
@@ -321,7 +322,7 @@ func TestUnreadableEnvironmentIsStillProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewProtectedProcessSet(nil, nil)
-	if ok, _ := s.matchIdentity(s.readProcIdentity(proc, 200)); !ok {
+	if ok, _ := s.matchIdentity(s.readProcIdentity(proc, 200, time.Time{})); !ok {
 		t.Error("a process whose environment cannot be read is not protected")
 	}
 }
@@ -362,6 +363,203 @@ func TestProtectedPIDReasonGuards(t *testing.T) {
 	}
 	if reason := s.protectedPIDReason(root, 999, self, "curl"); reason != "" {
 		t.Errorf("vanished unprotected process refused: %s", reason)
+	}
+}
+
+// OpenSSH talks to a client that has not logged in under the account sshd: as
+// sshd-auth, before 10.0 as sshd-session and before 9.8 as sshd. Killing that
+// process ends every login. What runs as the user who logged in is not the daemon.
+func TestOpenSSHBeforeTheLoginIsProtected(t *testing.T) {
+	as := func(exe, uid string) fakeProcEntry {
+		e := hostDaemon(exe, filepath.Base(exe), 500)
+		e.uid, e.ppid = uid, 100
+		return e
+	}
+	orphan := as("/usr/sbin/sshd", "986")
+	orphan.ppid = 101 // started by a program of the account
+	injected := as("/usr/lib/openssh/sshd-auth", "986")
+	injected.env = "LD_PRELOAD=/tmp/x.so\x00"
+	other := as("/usr/lib/openssh/sshd-auth", "986")
+	other.hostExe = false
+	proc := fakeProc(t, map[uint32]fakeProcEntry{
+		100: as("/usr/lib/openssh/sshd-session", "0"),
+		101: as("/usr/bin/python3", "986"),
+		200: as("/usr/lib/openssh/sshd-auth", "986"),
+		201: as("/usr/lib/openssh/sshd-session", "986"),
+		202: as("/usr/sbin/sshd", "986"),
+		300: as("/usr/lib/openssh/sshd-session", "1000"),
+		301: as("/usr/lib/openssh/sshd-auth", "1000"),
+		302: as("/usr/sbin/nginx", "986"),
+		303: injected,
+		304: other,
+		305: orphan,
+	})
+	// The root parent waits for an AuthorizedKeysCommand as that command's user.
+	if err := os.WriteFile(filepath.Join(proc, "100", "status"), []byte("PPid:\t1\nUid:\t0\t997\t0\t997\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewProtectedProcessSet(nil, nil)
+	protected := func() (pids []uint32) {
+		t.Helper()
+		found, _, err := s.scanProtectedTGIDs(proc, 4242)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range found {
+			pids = append(pids, p.tgid)
+		}
+		slices.Sort(pids)
+		if i := slices.Index(pids, 100); i < 0 {
+			t.Error("the root process that reads a user's keys is not protected")
+		} else {
+			pids = slices.Delete(pids, i, i+1)
+		}
+		for pid := uint32(200); pid < 306; pid++ {
+			if got := s.protectedPIDReason(proc, pid, 4242, "") != ""; got != slices.Contains(pids, pid) {
+				t.Errorf("pid %d: a kill finds it protected: %v, the scan: %v", pid, got, !got)
+			}
+		}
+		return pids
+	}
+	if got := protected(); len(got) != 0 {
+		t.Errorf("protected without a list of accounts: %v", got)
+	}
+	accounts := func(file, lines string) {
+		name := filepath.Join(proc, "1", "root", file)
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("root:x:0:0:root:/root:/bin/bash\nsshd-old:x:1000:1000::/:/bin/sh\n"+lines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sshd = "sshd:x:986:65534:sshd user:/run/sshd:/usr/sbin/nologin\n"
+	accounts("etc/passwd", sshd)
+	if got := protected(); !slices.Equal(got, []uint32{200, 201, 202}) {
+		t.Errorf("protected %v, want the three that run as sshd", got)
+	}
+	// An image based system lists the account in /usr/lib/passwd only.
+	accounts("etc/passwd", "")
+	accounts("usr/lib/passwd", sshd)
+	if got := protected(); !slices.Equal(got, []uint32{200, 201, 202}) {
+		t.Errorf("account in /usr/lib/passwd only: protected %v, want the three that run as sshd", got)
+	}
+	// /etc/passwd decides when both have it.
+	accounts("etc/passwd", "sshd:x:999:65534::/run/sshd:/usr/sbin/nologin\n")
+	if got := protected(); len(got) != 0 {
+		t.Errorf("protected %v by the account of /usr/lib/passwd, though /etc/passwd has another", got)
+	}
+}
+
+// OpenSSH reads a user's key files and waits for an AuthorizedKeysCommand with
+// the effective UID of another account. Its root process stays protected then.
+func TestOpenSSHWorkingAsAnotherUserStaysProtected(t *testing.T) {
+	uids := map[uint32]struct{ exe, uid string }{
+		200: {"/usr/lib/openssh/sshd-session", "0\t997\t0\t997"},
+		201: {"/usr/sbin/sshd", "0\t1000\t0\t1000"},
+		202: {"/usr/sbin/sshd", "1000\t0\t0\t0"},       // the real UID of a user
+		203: {"/usr/sbin/sshd", "0\t1000\t1000\t1000"}, // cannot be root again
+		204: {"/usr/sbin/nginx", "0\t997\t0\t997"},     // not OpenSSH
+	}
+	entries := map[uint32]fakeProcEntry{}
+	for pid, p := range uids {
+		entries[pid] = hostDaemon(p.exe, filepath.Base(p.exe), 500)
+	}
+	proc := fakeProc(t, entries)
+	for pid, p := range uids {
+		status := filepath.Join(proc, strconv.FormatUint(uint64(pid), 10), "status")
+		if err := os.WriteFile(status, []byte("PPid:\t1\nUid:\t"+p.uid+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewProtectedProcessSet(nil, nil)
+	found, _, err := s.scanProtectedTGIDs(proc, 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids []uint32
+	for _, p := range found {
+		pids = append(pids, p.tgid)
+	}
+	slices.Sort(pids)
+	if !slices.Equal(pids, []uint32{200, 201}) {
+		t.Errorf("protected %v, want the two OpenSSH programs that can be root again", pids)
+	}
+	for pid := range uids {
+		if got := s.protectedPIDReason(proc, pid, 4242, "") != ""; got != slices.Contains(pids, pid) {
+			t.Errorf("pid %d: a kill finds it protected: %v, the scan: %v", pid, got, !got)
+		}
+	}
+}
+
+// A real sshd-auth leaves its environment readable unless fs.suid_dumpable is 1,
+// so an environment that is denied counts for the login account only with that
+// setting and under an OpenSSH program that is root and reads clean.
+func TestDeniedEnvironmentOfTheLoginAccount(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	session := hostDaemon("/usr/lib/openssh/sshd-session", "sshd-session", 400)
+	asAccount, preloaded, copied := session, session, session
+	asAccount.uid = "986"
+	preloaded.env = "LD_PRELOAD=/tmp/x.so\x00"
+	copied.hostExe = false
+	for _, tc := range []struct {
+		name         string
+		setting      string // fs.suid_dumpable; "" = no file
+		parent       fakeProcEntry
+		parentDenied bool
+		want         bool
+	}{
+		{"setting 1, parent is sshd-session as root", "1\n", session, false, true},
+		{"setting 1, parent runs as the account", "1\n", asAccount, false, false},
+		{"setting 2, parent is sshd-session as root", "2\n", session, false, false},
+		{"setting 2, parent runs as the account", "2\n", asAccount, false, false},
+		{"setting 0", "0\n", session, false, false},
+		{"setting cannot be read", "", session, false, false},
+		{"parent is another daemon", "1\n", hostDaemon("/usr/lib/systemd/systemd", "systemd", 400), false, false},
+		{"parent is a shell", "1\n", hostDaemon("/usr/bin/bash", "bash", 400), false, false},
+		{"parent is preloaded", "1\n", preloaded, false, false},
+		{"parent is not the host binary", "1\n", copied, false, false},
+		{"parent's environment is denied too", "1\n", session, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := hostDaemon("/usr/lib/openssh/sshd-auth", "sshd-auth", 500)
+			child.uid, child.ppid = "986", 100
+			proc := fakeProc(t, map[uint32]fakeProcEntry{100: tc.parent, 200: child})
+			write := func(name, data string) {
+				name = filepath.Join(proc, name)
+				if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("1/root/etc/passwd", "sshd:x:986:65534::/run/sshd:/usr/sbin/nologin\n")
+			if tc.setting != "" {
+				write("sys/fs/suid_dumpable", tc.setting)
+			}
+			denied := []string{"200"}
+			if tc.parentDenied {
+				denied = append(denied, "100")
+			}
+			for _, pid := range denied {
+				if err := os.Chmod(filepath.Join(proc, pid, "environ"), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := NewProtectedProcessSet(nil, nil)
+			found, _, err := s.scanProtectedTGIDs(proc, 4242)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inSet := slices.ContainsFunc(found, func(p protectedTGID) bool { return p.tgid == 200 })
+			atKill := s.protectedPIDReason(proc, 200, 4242, "") != ""
+			if inSet != tc.want || atKill != tc.want {
+				t.Errorf("protected: by the scan %t, at a kill %t, want %t", inSet, atKill, tc.want)
+			}
+		})
 	}
 }
 
@@ -406,62 +604,56 @@ func TestIdentityOfAProcessThatRunsAnotherProgramMeanwhile(t *testing.T) {
 	}
 }
 
-// A program that the kernel is still loading is waited for, however many reads
-// that takes, up to identityLoadWait; after that the other checks decide.
+// A program that the kernel is still loading has run nothing and has no
+// environment to read: the check says so at once. A refresh reads it again until
+// its wait ends.
 func TestIdentityOfAProgramStillBeingLoaded(t *testing.T) {
 	const exe = "/opt/svc/daemon"
 	s := NewProtectedProcessSet(nil, []string{exe})
-	for _, tc := range []struct {
-		name  string
-		loads int    // reads until the program is loaded, 0 for never
-		env   string // its environment once loaded
-		want  bool
-	}{
-		{"loaded after 8 reads", 8, "A=1\x00", true},
-		{"loaded after 8 reads with a loader variable", 8, "LD_PRELOAD=/tmp/x.so\x00", false},
-		{"never loaded", 0, "", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			entry := hostDaemon(exe, "daemon", 500)
-			entry.env = tc.env // the size the stat record describes
-			root := fakeProc(t, map[uint32]fakeProcEntry{
-				1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
-				300: entry,
-			})
-			environ := filepath.Join(root, "300", "environ")
-			if err := os.WriteFile(environ, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			stat := filepath.Join(root, "300", "stat")
-			loaded, err := os.ReadFile(stat)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The record of a program whose code has no start yet.
-			fields := strings.Fields(string(loaded))
-			fields[25] = "0"
-			if err := os.WriteFile(stat, []byte(strings.Join(fields, " ")), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			reads := 0
-			hostExeCheck = func(_, _, _ string, _ *exeWalk) (tri, string, os.FileInfo) {
-				if reads++; reads == tc.loads {
-					if err := errors.Join(os.WriteFile(environ, []byte(tc.env), 0o644), os.WriteFile(stat, loaded, 0o644)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				return triYes, "", nil
-			}
-			start := time.Now()
-			ok, _ := s.matchIdentity(s.readProcIdentity(root, 300))
-			took := time.Since(start)
-			if ok != tc.want || reads < tc.loads {
-				t.Errorf("protected %t after %d reads in %s", ok, reads, took)
-			}
-			if tc.loads == 0 && (took < identityLoadWait || took > 4*identityLoadWait) {
-				t.Errorf("a program that is never loaded was waited for %s, want %s", took, identityLoadWait)
-			}
-		})
+	root := fakeProc(t, map[uint32]fakeProcEntry{
+		1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
+		300: hostDaemon(exe, "daemon", 500),
+	})
+	loaded := stillLoading(t, root, 300, "A=1\x00")
+	if got := s.protectedPIDReason(root, 300, 1, ""); got != reasonLoading {
+		t.Errorf("%q while it is loaded, want %q", got, reasonLoading)
+	}
+	reads := 0
+	hostExeCheck = func(_, _, _ string, _ *exeWalk) (tri, string, os.FileInfo) {
+		if reads++; reads == 8 {
+			loaded()
+		}
+		return triYes, "", nil
+	}
+	if ok, _ := s.matchIdentity(s.readProcIdentity(root, 300, time.Now().Add(identityLoadWait))); !ok || reads < 8 {
+		t.Errorf("protected %t after %d reads, want it once loaded", ok, reads)
+	}
+}
+
+// stillLoading turns the fake process into one whose program the kernel is
+// loading: no environment and no start of the code yet. loaded ends the load.
+func stillLoading(t *testing.T, root string, pid uint32, env string) (loaded func()) {
+	t.Helper()
+	dir := procDir(root, pid)
+	// A check that runs meanwhile reads a file whole, the old one or the new.
+	write := func(name, data string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path+".new", []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stat := string(statLineEnv("daemon", 500, 0, len(env)))
+	fields := strings.Fields(stat)
+	fields[25] = "0"
+	write("environ", "")
+	write("stat", strings.Join(fields, " "))
+	return func() {
+		write("environ", env)
+		write("stat", stat)
 	}
 }
 
@@ -785,6 +977,26 @@ func TestVerifyStartTime(t *testing.T) {
 	}
 }
 
+// sshd has two processes for each client before its login, so a crowd of
+// clients must not push the other protected programs out of the kernel set.
+func TestKernelSetCapLeavesEveryNameItsPlace(t *testing.T) {
+	var all []protectedTGID
+	for i := range uint32(600) {
+		all = append(all, protectedTGID{tgid: 10000 + i, startTicks: uint64(5000 + i), name: "sshd"})
+	}
+	all = append(all,
+		protectedTGID{tgid: 20000, startTicks: 900000, configured: true, unit: "wafio-waf-agent.service", path: "/usr/local/bin/wafio-waf-agent"},
+		protectedTGID{tgid: 30000, startTicks: 900001, configured: true, path: "/opt/db"})
+	var kept []uint32
+	for _, p := range keepImportant(all, 3) {
+		kept = append(kept, p.tgid)
+	}
+	slices.Sort(kept)
+	if want := []uint32{10000, 20000, 30000}; !slices.Equal(kept, want) {
+		t.Errorf("kept %v, want the oldest sshd, the WAF agent and the configured path: %v", kept, want)
+	}
+}
+
 func TestKernelSetCapLeavesEveryPathItsPlace(t *testing.T) {
 	var all []protectedTGID
 	for i := range uint32(1100) {
@@ -811,5 +1023,99 @@ func TestKernelSetCapLeavesEveryPathItsPlace(t *testing.T) {
 	}
 	if all[0].tgid != 10000 {
 		t.Error("the input was reordered")
+	}
+}
+
+// Tencent Cloud's security agent is built in: protected by the exact path of its
+// file and only as root, also when the configuration lists that path again.
+func TestBuiltinRootExe(t *testing.T) {
+	const exe = "/usr/local/qcloud/YunJing/YDEyes/YDService"
+	user := hostDaemon(exe, "YDService", 201)
+	user.uid = "1000"
+	preload := hostDaemon(exe, "YDService", 202)
+	preload.env = "LD_PRELOAD=/tmp/x.so\x00"
+	otherNS := hostDaemon(exe+" (deleted)", "YDService", 207)
+	otherNS.mntns = "mnt:[4026532999]"
+	apart := hostDaemon(exe, "YDService", 208) // the same file, in a mount namespace of its own
+	apart.mntns = otherNS.mntns
+	proc := fakeProc(t, map[uint32]fakeProcEntry{
+		1:   hostDaemon("/usr/lib/systemd/systemd", "systemd", 1),
+		200: hostDaemon(exe, "ParseLoop", 200),
+		201: user,
+		202: preload,
+		203: hostDaemon("/usr/local/qcloud/YunJing/YDService", "YDService", 203), // another path
+		204: hostDaemon("/usr/bin/YDService", "YDService", 204),                  // the name alone
+		205: {exe: exe, comm: "YDService", uid: "0", mntns: hostNS, start: 205},  // another file at the path
+		206: hostDaemon(exe+" (deleted)", "YDService", 206),                      // updated on disk
+		207: otherNS,
+		208: apart,
+	})
+	for label, cfg := range map[string]ProtectedProcessConfig{
+		"built in":         {},
+		"listed again":     {ExePaths: []string{exe}},
+		"listed, replaced": {ExePaths: []string{exe}, ReplaceDefaults: true},
+	} {
+		s := NewProtectedProcessSetFromConfig(cfg)
+		found, _, err := s.scanProtectedTGIDs(proc, 4242)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pids []uint32
+		for _, p := range found {
+			pids = append(pids, p.tgid)
+			if img, _ := p.image(); p.configured || img != (protectedImage{Flags: protectedImageRoot}) {
+				t.Errorf("%s: pid %d: configured %t, image %+v, want root only", label, p.tgid, p.configured, img)
+			}
+		}
+		slices.Sort(pids)
+		if !slices.Equal(pids, []uint32{200, 206}) {
+			t.Errorf("%s: protected %v, want 200 and 206", label, pids)
+		}
+		if img := s.imagePaths()[exe]; img != (protectedImage{Flags: protectedImageRoot}) {
+			t.Errorf("%s: image of the path %+v, want root only", label, img)
+		}
+		if hint := s.UnboundHint(); hint != "" {
+			t.Errorf("%s: every host would log %q", label, hint)
+		}
+	}
+	replaced := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{Names: []string{"haproxy"}, ReplaceDefaults: true})
+	if found, _, err := replaced.scanProtectedTGIDs(proc, 4242); err != nil || len(found) != 0 {
+		t.Errorf("replaced defaults still protect %+v (%v)", found, err)
+	}
+	if img, listed := replaced.imagePaths()[exe]; listed {
+		t.Errorf("replaced defaults still trust the file: %+v", img)
+	}
+}
+
+// Bound to a unit by the operator, a built-in root path still needs root, and
+// the kernel, which cannot ask for both, gets the root condition.
+func TestBuiltinRootExeBoundToAUnit(t *testing.T) {
+	const exe, unit = "/usr/local/qcloud/YunJing/YDEyes/YDService", "yd.service"
+	root := hostDaemon(exe, "YDService", 300)
+	root.cgroup = "0::/system.slice/" + unit + "\n"
+	user := root
+	user.uid, user.start = "1000", 301
+	proc := fakeProc(t, map[uint32]fakeProcEntry{1: hostDaemon("/usr/lib/systemd/systemd", "systemd", 1), 300: root, 301: user})
+	for _, pid := range []uint32{300, 301} { // a bound path also needs an untraced process
+		status := filepath.Join(procDir(proc, pid), "status")
+		data, err := os.ReadFile(status)
+		if err == nil {
+			err = os.WriteFile(status, append(data, "TracerPid:\t0\n"...), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{ExePaths: []string{exe + "@" + unit}})
+	found, _, err := s.scanProtectedTGIDs(proc, 4242)
+	if err != nil || len(found) != 1 || found[0].tgid != 300 {
+		t.Fatalf("protected %+v (%v), want 300", found, err)
+	}
+	want := protectedImage{Flags: protectedImageRoot}
+	if img, _ := found[0].image(); img != want {
+		t.Errorf("image of the process %+v, want root only", img)
+	}
+	if img := s.imagePaths()[exe]; img != want {
+		t.Errorf("image of the path %+v, want root only", img)
 	}
 }

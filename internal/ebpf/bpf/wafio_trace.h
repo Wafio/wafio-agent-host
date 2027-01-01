@@ -147,6 +147,32 @@ struct trace_priority_ctl {
     __u32 open_names;
 };
 
+/* trace_kill_opens[0], written by the agent: who and what the enabled Kill policies can
+ * match an open of (trace_open_kill_match). A term is looked for with shift-and: the
+ * table of a byte has the bit of every term position that holds it (both letter cases),
+ * starts the first bit of every term, a slot the last bit of each of its terms. */
+#define TRACE_KILL_SLOTS 16
+#define TRACE_KILL_USED  1 /* the slots in use come first */
+#define TRACE_KILL_UID   2 /* only this uid */
+#define TRACE_KILL_FULL  4 /* full coverage: matches other paths and severities too */
+struct trace_kill_slot {
+    __u64 comm_ends; /* 0: any process name */
+    __u64 path_ends; /* 0: any path */
+    __u32 uid;
+    __u32 min_severity;
+    __u32 flags; /* TRACE_KILL_* */
+    __u32 _pad;
+};
+struct trace_kill_opens {
+    __u32 all; /* more policies than slots: every open may be killed for */
+    __u32 _pad;
+    __u64 comm_starts;
+    __u64 path_starts;
+    __u64 comm_table[256];
+    __u64 path_table[256];
+    struct trace_kill_slot slots[TRACE_KILL_SLOTS];
+};
+
 /* trace_priority_names keys: FNV-1a 64 of a final path component, ASCII
  * lowercased (the agent hashes the same way). */
 #define TRACE_FNV64_OFFSET  0xcbf29ce484222325ULL
@@ -247,6 +273,14 @@ struct trace_open_ctl {
  *  TRACE EVENT (sent via BPF ringbuf to userspace)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* A file as the kernel has it: the device of its superblock (major<<20 | minor),
+ * its inode number and generation. */
+struct protected_image_key {
+    __u64 ino;
+    __u32 dev;
+    __u32 gen;
+};
+
 struct wafio_event {
     /* ── identity (32 bytes) ──────────────────────────────────────────── */
     __u64 timestamp_ns;          /* bpf_ktime_get_ns(): monotonic         */
@@ -290,10 +324,17 @@ struct wafio_event {
     /* ── identity flags (8 bytes) ─────────────────────────────────────── */
     __u32 proc_flags;       /* TRACE_PROC_* | TRACE_EVT_* */
     __u32 aux;              /* event-specific; a second dirfd (TRACE_EVT_DIRFDS) */
+
+    /* ── program (24 bytes) ───────────────────────────────────────────── */
+    /* The file the process ran when the event was produced (mm->exe_file), all
+     * zero without a memory map (the exit of a process, a kernel thread), and the
+     * mount namespace it was in, as /proc/<pid>/ns/mnt numbers it. */
+    struct protected_image_key image;
+    __u64 mnt_ns;
 };
-/* 1440 bytes total: 1408-byte core, 8-byte signal result, 8-byte exact process
- * identity, 8-byte identity flags. Userspace accepts 1432-byte events from
- * older objects (no flags). */
+/* 1464 bytes total: 1408-byte core, 8-byte signal result, 8-byte exact process
+ * identity, 8-byte identity flags, 24-byte program. Userspace accepts 1432-byte
+ * events from older objects (no flags) and 1440-byte ones (no program). */
 
 /* proc_flags: the process was PID 1 or in trace_protected_tgids when the event
  * was produced: the agent-verified protected set, or a child forked by it
@@ -342,6 +383,9 @@ struct wafio_event {
  * namespace whose ID 0 is not the host's root. severity stays that of the call on the host,
  * for policies and kill chains; the agent reports the event LOW when none of them acts on it. */
 #define TRACE_EVT_NO_HOST_RIGHT   (1u << 17)
+/* chmod, chown or set-ID call of a 32-bit program, or socket, bind or listen of io_uring: a
+ * policy with full coverage only alerts for it, no Kill policy kills. */
+#define TRACE_EVT_DETECT_ONLY     (1u << 18)
 /* Bits 24-31: the call, when it is not one of those the event type stood for
  * before (0). Such an event is recorded and correlated for alerts; only a policy
  * with full coverage matches it. */
@@ -370,9 +414,9 @@ struct wafio_event {
 #define TRACE_CALL_ABI32        22  /* prctl event: first 32-bit or x32 call, flags = its number */
 #define TRACE_CALL_OPENED       23  /* open event of trace_opened_file; filename = the file it reached */
 #define TRACE_CALL_CONNECTED    24  /* connect event without connect(), or with an address changed during one */
-#define TRACE_CALL_IA32         25  /* exec, unlink or rename event of a 32-bit call */
+#define TRACE_CALL_IA32         25  /* a 32-bit call, when that of a 64-bit program has no name of its own here */
 #define TRACE_CALL_UNASKED      26  /* as TRACE_CALL_OPENED, for a file no call named */
-#define TRACE_CALL_URING        27  /* unlink or rename event of io_uring, but TRACE_CALL_LINK or _SYMLINK of a link */
+#define TRACE_CALL_URING        27  /* a call through io_uring, but TRACE_CALL_LINK or _SYMLINK of a link */
 
 /* The last 255 bytes of a cut path. */
 struct trace_path_tail {

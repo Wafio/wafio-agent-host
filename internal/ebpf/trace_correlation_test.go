@@ -78,8 +78,8 @@ func TestApplyCorrelation(t *testing.T) {
 	var deniedKills []bool
 	releaseDenies := false
 	fx := correlationEffects{
-		kill: func(_ *TraceEvent, label string, stepDenied bool) {
-			kills = append(kills, label)
+		kill: func(_ *TraceEvent, rule *tracefilter.CorrelationRule, stepDenied bool) {
+			kills = append(kills, rule.Label())
 			deniedKills = append(deniedKills, stepDenied)
 		},
 		arm:    func(_ *TraceEvent, a lsmArmSpec, id string) { armed = append(armed, id) },
@@ -89,7 +89,7 @@ func TestApplyCorrelation(t *testing.T) {
 			return releaseDenies && id == "k2" // one of two chains held the step
 		},
 	}
-	apply := func(evt *TraceEvent) { applyCorrelation(evt, correlationEventOf(evt), engine, fx) }
+	apply := func(evt *TraceEvent) { ev := correlationEventOf(evt); applyCorrelation(evt, ev, engine.Steps(ev), fx) }
 	base := time.Now()
 	apply(corrEvent("openat", base))
 	if len(armed) != 0 || len(kills) != 0 || len(disarmed) != 2 {

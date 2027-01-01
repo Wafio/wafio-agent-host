@@ -28,7 +28,7 @@ func TestTraceSyscallSeverity(t *testing.T) {
 #define AF_RXRPC 33
 #define IPPROTO_ESP 50
 struct syscall_enter_ctx { unsigned long args[6]; };
-struct wafio_event { __u32 detail, flags, severity, uid, gid; __u16 addr_family; char filename[256]; char args[1024]; __u32 proc_flags, aux; };
+struct wafio_event { __u32 event_type, detail, flags, severity, uid, gid; __u16 addr_family; char filename[256]; char args[1024]; __u32 proc_flags, aux; };
 static struct wafio_event event;
 static __u64 identity;
 struct uid_gid_extent { __u32 first, lower_first, count; };
@@ -47,7 +47,7 @@ static unsigned long failed_read; /* the size of the kernel reads that fail */
 static void *bpf_get_current_task(void) { return &task; }
 static __u64 bpf_get_current_uid_gid(void) { return identity; }
 static int should_trace(__u32 type, __u32 sev) { return 1; }
-static struct wafio_event *new_event(__u32 type, __u32 sev) { memset(&event,0,sizeof(event)); event.severity=sev; event.uid=identity; event.gid=identity>>32; return &event; }
+static struct wafio_event *new_event(__u32 type, __u32 sev) { memset(&event,0,sizeof(event)); event.event_type=type; event.severity=sev; event.uid=identity; event.gid=identity>>32; return &event; }
 static void bump_stat(__u32 type) {}
 static void enforce_check(struct wafio_event *e) {}
 static void submit_event(struct wafio_event *e) {}
@@ -92,6 +92,14 @@ static long bpf_probe_read_user(void *dst, unsigned long n, const void *src) { i
 		t.Fatal("missing helper trace_is_pts_path")
 	}
 	c.WriteString(pts + "\n")
+	// The hooks share these with the 32-bit and io_uring calls.
+	for _, name := range []string{"trace_path_leaves", "trace_setuid", "trace_setgid", "trace_socket"} {
+		body := regexp.MustCompile(`(?s)static __always_inline int ` + name + `\(.*?\n\}`).FindString(string(source))
+		if body == "" {
+			t.Fatalf("missing helper %s", name)
+		}
+		c.WriteString(body + "\n")
+	}
 	// The file hooks share one helper per event type.
 	for _, name := range []string{"trace_open_path", "trace_unlink_path", "trace_rename_paths", "trace_chmod_path", "trace_chown_path"} {
 		body := regexp.MustCompile(`(?s)static __always_inline int\n` + name + `\(.*?\n\}`).FindString(string(source))

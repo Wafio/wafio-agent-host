@@ -247,7 +247,7 @@ func TestTraceForwardBatchAsIngestReadsIt(t *testing.T) {
 	}
 	p := &PushPayload{}
 	for i := range events {
-		if !p.addTraceEvent(&events[i], f) {
+		if !p.addTraceEvent(&events[i], nil, 0, f) {
 			t.Fatalf("event %d not encoded", i)
 		}
 	}
@@ -284,7 +284,7 @@ func TestTraceForwardBatchAsIngestReadsIt(t *testing.T) {
 	var none *traceForwardFilter
 	q := &PushPayload{}
 	for i := range events {
-		q.addTraceEvent(&events[i], none)
+		q.addTraceEvent(&events[i], nil, 0, none)
 	}
 	q.TraceForward = none.report()
 	body, err = json.Marshal(q)

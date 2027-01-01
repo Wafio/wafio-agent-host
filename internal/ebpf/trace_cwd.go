@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // procCWDFn reads the current working directory of a PID via /proc. Variadic
@@ -201,9 +203,18 @@ func resolveRelativeFileEvent(r *RawTraceEvent, te *TraceEvent) {
 
 // noteExecDirectory records the directory a relative exec path starts from: the one
 // the kernel recorded, else read after the fact like that of a file event. Filename
-// stays as the process wrote it: a policy with full coverage joins the two.
+// stays as the process wrote it: a policy with full coverage joins the two. A relative
+// script of an interpreter gets the directory too.
 func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
-	if !isExecEventType(r.EventType) || te.Filename == "" || filepath.IsAbs(te.Filename) {
+	if !isExecEventType(r.EventType) || te.Filename == "" {
+		return
+	}
+	if filepath.IsAbs(te.Filename) {
+		if script := scriptFile(te.Filename, te.Args); script != "" && !filepath.IsAbs(script) {
+			if cwd, err := procCWDFn(r.PID); err == nil {
+				te.Cwd = cwd
+			}
+		}
 		return
 	}
 	if dir := r.recordedDir(); dir != "" {
@@ -215,6 +226,15 @@ func noteExecDirectory(r *RawTraceEvent, te *TraceEvent) {
 	} else if cwd, err := procCWDFn(r.PID); err == nil {
 		te.Cwd = cwd
 	}
+}
+
+// scriptFile is the script the program at file is given, as written. BusyBox is the program its
+// first argument names.
+func scriptFile(file, args string) string {
+	if filepath.Base(file) == "busybox" {
+		file, args, _ = strings.Cut(args, " ")
+	}
+	return tracefilter.ScriptArgument(file, args)
 }
 
 // dirfdPath is the directory a dirfd names, read from /proc when the event is

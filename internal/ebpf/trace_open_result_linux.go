@@ -71,9 +71,18 @@ func exitProbesReady(attached, syscalls []string) bool {
 	return entered
 }
 
+// holdOpens has the kernel hold opens for their result from here on, when the exit
+// probes of the open calls, the first of traceProbes, are all attached: an open during
+// the rest of the start is stored with its result too. armOpenResult has the last word.
+func (tm *TraceManager) holdOpens(coll *ebpf.Collection) {
+	if m := coll.Maps[traceMapOpenCtl]; m != nil && len(tm.probeFailures) == 0 {
+		_ = m.Put(uint32(0), traceOpenCtl{Defer: 1}) // armOpenResult reports a failing map
+	}
+}
+
 // armOpenResult tells the kernel to hold opens for their result once every
-// probe is attached; it leaves the object as it was loaded otherwise. Called
-// from Start with tm.mu held, after the probes attach.
+// probe is attached, and not to where one is missing, whatever holdOpens set.
+// Called from Start with tm.mu held, after the probes attach.
 func (tm *TraceManager) armOpenResult() {
 	tm.openResultArmed = false
 	if tm.openCtlMap == nil {
@@ -90,9 +99,6 @@ func (tm *TraceManager) armOpenResult() {
 		ctl.Late = 1
 	} else {
 		tm.log.Printf("late paths off: an exit probe is not attached; an exec, unlink, rename, chmod or chown whose path is unreadable at entry is recorded without it")
-	}
-	if ctl == (traceOpenCtl{}) {
-		return
 	}
 	if err := tm.openCtlMap.Put(uint32(0), ctl); err != nil {
 		tm.log.Printf("open results off: arming the kernel failed: %v", err)

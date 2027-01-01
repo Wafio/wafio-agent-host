@@ -99,8 +99,9 @@ var traceCategories = [...]string{"process", "file", "network", "security"}
 // tell yet which container the event belongs to. The store treats JSON longer
 // than TraceAdmitMaxEncoded as nil. It runs on the goroutine that records the
 // event, outside the store's lock, and only while the queue holds
-// traceAdmitBacklog events or more and no pause runs.
-type TraceAdmit func(evt TraceEvent) (encoded []byte, hold bool)
+// traceAdmitBacklog events or more and no pause runs. program is the program of
+// the event's process, nil when there is none to tell of.
+type TraceAdmit func(evt TraceEvent, program *Program) (encoded []byte, hold bool)
 
 // TraceAdmitMaxEncoded is the longest JSON the push queue keeps for an event
 // the hook decided to send. The queue is bounded by events, not bytes, and
@@ -131,12 +132,21 @@ const (
 	traceAdmitPause   = 16 * traceAdmitWindow
 )
 
+// TraceMarks are the agent's say in which events a full queue keeps: the first of their kind
+// lately. Mark gives such an event a number (0: not one). The number goes with the event through
+// the queue (QueuedTraceEvent.Mark), and Unmark takes it back when the event is dropped.
+type TraceMarks struct {
+	Mark   func(evt TraceEvent, program *Program) uint64
+	Unmark func(mark uint64)
+}
+
 // traceEventStore holds the query rings and the push queue.
 type traceEventStore struct {
 	mu     sync.Mutex
 	recent *eventRing[TraceEvent]
 	cat    map[string]*eventRing[TraceEvent]
 	push   *tracePushQueue
+	mark   atomic.Pointer[func(TraceEvent, *Program) uint64]
 
 	// admit is the TraceAdmit hook; a decision holds admitMu for reading, so
 	// setAdmit returns only when no call of the old hook is still running.
@@ -163,6 +173,22 @@ func newTraceEventStore(recent, perCategory, pushCap int) *traceEventStore {
 	return s
 }
 
+// setMarks sets the marker. It stays between streams, so that what waits for one is kept too.
+func (s *traceEventStore) setMarks(m TraceMarks) {
+	s.mark.Store(&m.Mark)
+	s.push.setUnmark(m.Unmark)
+}
+
+// markQueued marks evt on its way into a long queue. A short queue drops nothing, and its
+// events are marked when a batch takes them.
+func (s *traceEventStore) markQueued(evt TraceEvent, program *Program) uint64 {
+	mark := s.mark.Load()
+	if mark == nil || *mark == nil || s.push.len() < s.admitBacklog {
+		return 0
+	}
+	return (*mark)(evt, program)
+}
+
 // setAdmit sets the hook (nil: none) and waits for a decision in flight. A new
 // hook starts a new window.
 func (s *traceEventStore) setAdmit(fn TraceAdmit) {
@@ -177,7 +203,7 @@ func (s *traceEventStore) setAdmit(fn TraceAdmit) {
 // decide asks the hook about evt. It leaves the decision to the drain with no
 // hook, while the queue is short, in a pause after a window that held back
 // little, and for JSON over TraceAdmitMaxEncoded.
-func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
+func (s *traceEventStore) decide(evt TraceEvent, program *Program) (encoded []byte, hold bool) {
 	s.admitMu.RLock()
 	defer s.admitMu.RUnlock()
 	if s.admit == nil {
@@ -197,7 +223,7 @@ func (s *traceEventStore) decide(evt TraceEvent) (encoded []byte, hold bool) {
 		s.admitPause.Add(-1)
 		return nil, false
 	}
-	encoded, hold = s.admit(evt)
+	encoded, hold = s.admit(evt, program)
 	// (nil, false) leaves the event to the drain: no decision to count.
 	if hold || encoded != nil {
 		s.noteDecision(hold)
@@ -231,7 +257,19 @@ func (s *traceEventStore) noteDecision(hold bool) {
 // holds it back and, when category is one of traceCategories, that
 // category's ring.
 func (s *traceEventStore) record(evt TraceEvent, category string) {
-	encoded, hold := s.decide(evt)
+	s.recordProgram(evt, category, nil)
+}
+
+// recordProgram is record for an event of a process whose program is known. Only
+// the push queue keeps the program, for the event it sends.
+func (s *traceEventStore) recordProgram(evt TraceEvent, category string, program *Program) {
+	_, pending := program.Answer()
+	mark := s.markQueued(evt, program) // before the hook, which sends what was marked
+	var encoded []byte
+	var hold bool
+	if !pending { // else the drain decides, also when the answer has come since: it may change the mark
+		encoded, hold = s.decide(evt, program)
+	}
 	s.mu.Lock()
 	s.recent.push(evt)
 	if r := s.cat[category]; r != nil {
@@ -239,7 +277,7 @@ func (s *traceEventStore) record(evt TraceEvent, category string) {
 	}
 	s.mu.Unlock()
 	if !hold {
-		s.push.pushEncoded(evt, encoded)
+		s.push.pushMarked(evt, program, encoded, mark)
 	}
 }
 

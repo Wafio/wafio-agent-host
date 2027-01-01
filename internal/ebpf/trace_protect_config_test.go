@@ -86,7 +86,8 @@ func TestProtectedProcessConfigEffective(t *testing.T) {
 	// The WAF agent's two install paths and systemd-networkd's two are built in, so they are in every list that keeps the defaults.
 	const waf, wafBundle = "/usr/local/bin/wafio-waf-agent", "/opt/wafio/wafio-waf-agent"
 	const networkd, networkdLib = "/usr/lib/systemd/systemd-networkd", "/lib/systemd/systemd-networkd"
-	builtinExes := []string{networkdLib, wafBundle, networkd, waf}
+	const cloud = "/usr/local/qcloud/YunJing/YDEyes/YDService"
+	builtinExes := []string{networkdLib, wafBundle, networkd, waf, cloud}
 	for _, tc := range []struct {
 		name      string
 		cfg       ProtectedProcessConfig
@@ -99,7 +100,7 @@ func TestProtectedProcessConfigEffective(t *testing.T) {
 			withDefaults("envoy"), builtinExes},
 		{"invalid entries dropped",
 			ProtectedProcessConfig{Names: []string{"bad/name", "", "haproxy"}, ExePaths: []string{"rel/x", "/opt/b", "/opt/a", "/opt/b", "/opt/../x"}},
-			withDefaults("haproxy"), []string{networkdLib, "/opt/a", "/opt/b", wafBundle, networkd, waf}},
+			withDefaults("haproxy"), []string{networkdLib, "/opt/a", "/opt/b", wafBundle, networkd, waf, cloud}},
 		{"configured copy of a built-in path is not doubled",
 			ProtectedProcessConfig{ExePaths: []string{waf, wafBundle}},
 			withDefaults(), builtinExes},
@@ -205,7 +206,7 @@ func TestTraceManagerConfigProtectedConfig(t *testing.T) {
 func TestProtectedSetSummary(t *testing.T) {
 	s := NewProtectedProcessSetFromConfig(ProtectedProcessConfig{Names: []string{"haproxy"}, ExePaths: []string{"/opt/b", "/opt/a"}})
 	got := s.Summary()
-	want := "names=[containerd,dockerd,haproxy,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald] exe_paths=[/lib/systemd/systemd-networkd,/opt/a,/opt/b,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent] builtin_defaults=merged"
+	want := "names=[containerd,dockerd,haproxy,kubelet,nginx,sshd,sshd-auth,sshd-session,systemd,systemd-executor,systemd-journald,unix_chkpwd] exe_paths=[/lib/systemd/systemd-networkd,/opt/a,/opt/b,/opt/wafio/wafio-waf-agent,/usr/lib/systemd/systemd-networkd,/usr/local/bin/wafio-waf-agent,/usr/local/qcloud/YunJing/YDEyes/YDService] builtin_defaults=merged"
 	if got != want {
 		t.Errorf("Summary() = %q\nwant        %q", got, want)
 	}
@@ -434,5 +435,36 @@ func TestUnitBoundExePath(t *testing.T) {
 		if got := untraced(path); got != want {
 			t.Errorf("untraced(%q) = %v, want %v", status, got, want)
 		}
+	}
+}
+
+// The README's lines that leave out the Tencent Cloud agent name every other
+// built-in entry.
+func TestReadmeLinesKeepTheOtherBuiltins(t *testing.T) {
+	const cloud = "/usr/local/qcloud/YunJing/YDEyes/YDService"
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(name string) []string {
+		_, rest, found := strings.Cut(string(readme), "\n"+name+"=")
+		if !found {
+			t.Fatalf("README has no %s line", name)
+		}
+		value, _, _ := strings.Cut(rest, "\n")
+		return strings.Split(value, ",")
+	}
+	cfg := ProtectedProcessConfig{Names: list("WAFIO_PROTECTED_PROCESSES"),
+		ExePaths: list("WAFIO_PROTECTED_EXE_PATHS"), ReplaceDefaults: true}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	left, all := NewProtectedProcessSetFromConfig(cfg), NewProtectedProcessSetFromConfig(ProtectedProcessConfig{})
+	if got, want := left.Names(), all.Names(); !slices.Equal(got, want) {
+		t.Errorf("names %v, want %v", got, want)
+	}
+	want := slices.DeleteFunc(all.ExePaths(), func(p string) bool { return p == cloud })
+	if got := left.ExePaths(); !slices.Equal(got, want) {
+		t.Errorf("paths %v, want %v", got, want)
 	}
 }

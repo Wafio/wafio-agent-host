@@ -29,7 +29,9 @@ import (
 //                outcomes, which ingest always stores.
 //
 // Within significant, two groups drop after the rest: urgent events (HIGH, or
-// with an enforced action), and last of all kills and kill outcomes.
+// with an enforced action), and last of all kills and kill outcomes. Events of
+// any class that are the first of their kind lately (TraceMarks) drop after
+// significant and before urgent: they are few, and nothing sends them again.
 //
 // A full queue drops the oldest event of the most droppable group it holds,
 // or the new event when that is more droppable than everything queued. So a
@@ -39,15 +41,16 @@ import (
 // HIGH events cannot push out a kill.
 
 // tracePushQueueCap bounds the push queue (all classes together) by event
-// count, not bytes. A queued event takes a 528-byte slot plus its strings, or
+// count, not bytes. A queued event takes a 536-byte slot plus its strings, or
 // plus its JSON when TraceAdmit decided it (the strings are then not kept):
-// 525 bytes for a plain file event, 717 with container fields, at most
-// TraceAdmitMaxEncoded (2 KiB). A full queue of decided events holds at most
-// 32,768 x (528 B + 2 KiB), about 80 MiB. An event queued undecided keeps its
-// strings: a file event with a long working directory path takes about 9 KiB,
-// so the count alone lets a full queue of them hold about 290 MiB. The slot
-// buffers grow only while a burst outruns the telemetry loop and are released
-// once a class drains empty.
+// 525 bytes for a plain file event and 717 with container fields, both about 50
+// more with the path of the program, at most TraceAdmitMaxEncoded (2 KiB). A
+// full queue of decided events holds at most 32,768 x (536 B + 2 KiB), about
+// 81 MiB. An event queued undecided keeps its strings: a file event with a long
+// working directory path takes about 9 KiB, so the count alone lets a full
+// queue of them hold about 290 MiB. It also keeps its Program, which the events
+// of one program share. The slot buffers grow only while a burst outruns the
+// telemetry loop and are released once a class drains empty.
 const tracePushQueueCap = 32768
 
 // tracePushInitialCap is the first allocation of each class; a class grows
@@ -58,22 +61,26 @@ const tracePushInitialCap = 64
 // class drains empty, so a burst's memory does not stay with the agent.
 const tracePushShrinkAbove = 1024
 
-// The queue keeps one ring per class, and two more that split the urgent
-// events off the significant class.
+// The queue keeps one ring per class, one for marked events, and two more that
+// split the urgent events off the significant class.
 const (
-	pushRingUrgent = int(traceClassCount) + iota // HIGH, or an enforced action
+	pushRingMarked = int(traceClassCount) + iota // the first of their kind lately
+	pushRingUrgent                               // HIGH, or an enforced action
 	pushRingKill                                 // kills and kill outcomes
 	pushRingCount
 )
 
 // pushDropOrder lists the rings from the first dropped to the last.
-var pushDropOrder = [pushRingCount]int{int(TraceClassNoise), int(TraceClassWatched), int(TraceClassSignificant), pushRingUrgent, pushRingKill}
+var pushDropOrder = [pushRingCount]int{int(TraceClassNoise), int(TraceClassWatched), int(TraceClassSignificant), pushRingMarked, pushRingUrgent, pushRingKill}
 
 // pushRing is the ring of an event of class. An urgent event is never noise or
 // watched, so only the significant class splits.
-func pushRing(class TraceClass, evt *TraceEvent) int {
+func pushRing(class TraceClass, evt *TraceEvent, marked bool) int {
 	switch {
 	case class != TraceClassSignificant || !traceEventUrgent(evt):
+		if marked {
+			return pushRingMarked
+		}
 		return int(class)
 	case evt.Action == ActionKill || evt.OutcomeUpdate:
 		return pushRingKill
@@ -85,22 +92,26 @@ func pushRing(class TraceClass, evt *TraceEvent) int {
 func pushDropRank(ring int) int { return slices.Index(pushDropOrder[:], ring) }
 
 type queuedTraceEvent struct {
-	seq uint64
-	evt TraceEvent
+	seq     uint64
+	evt     TraceEvent
+	program *Program
 	// encoded: the event's JSON, when TraceAdmit decided it before the push;
 	// evt then holds only its class, so the queue keeps the bytes in place of
 	// the event's strings.
 	encoded []byte
+	mark    uint64 // TraceMarks: 0 when not marked
 }
 
 // QueuedTraceEvent is one event drained for sending. Encoded, when set, is
 // the JSON the TraceAdmit hook made when it decided to send the event: Event
 // is then empty and Class says what the queue gave it. Without Encoded the
-// caller encodes Event and decides.
+// caller encodes Event, with what Program answers, and decides.
 type QueuedTraceEvent struct {
 	Class   TraceClass
 	Event   TraceEvent
+	Program *Program
 	Encoded []byte
+	Mark    uint64
 }
 
 // traceEventUrgent reports whether evt makes the telemetry loop send at its
@@ -166,6 +177,8 @@ type tracePushQueue struct {
 	// depth is total() for readers that must not take mu: the ring reader
 	// asks the queue's depth for every event it records. Written under mu.
 	depth atomic.Int64
+	// unmark takes back the mark of a dropped event (TraceMarks).
+	unmark atomic.Pointer[func(uint64)]
 	// keep: the shed-exemption names in force (shedKeepNames of the
 	// current policies; traceKeepBuiltin until the first policy sync).
 	keep atomic.Pointer[map[string]uint8]
@@ -187,6 +200,8 @@ func (q *tracePushQueue) setKeepNames(names map[string]uint8) {
 	q.keep.Store(&names)
 }
 
+func (q *tracePushQueue) setUnmark(fn func(uint64)) { q.unmark.Store(&fn) }
+
 // classOf is the push-queue class of evt with the names in force.
 func (q *tracePushQueue) classOf(evt *TraceEvent) TraceClass {
 	return classifyTraceEvent(evt, *q.keep.Load())
@@ -203,17 +218,33 @@ func (q *tracePushQueue) total() int {
 // push queues evt. With the queue full it drops the oldest event of the most
 // droppable ring queued when that ring is at least as droppable as evt's,
 // else evt itself.
-func (q *tracePushQueue) push(evt TraceEvent) { q.pushEncoded(evt, nil) }
+func (q *tracePushQueue) push(evt TraceEvent) { q.pushEncoded(evt, nil, nil) }
 
-// pushEncoded is push for an event whose JSON is already made (nil: not
-// yet). The queue keeps the bytes in place of evt.
-func (q *tracePushQueue) pushEncoded(evt TraceEvent, encoded []byte) {
+// pushEncoded is push with the program of the event's process and, when it is
+// already made, the event's JSON (nil: not yet). The queue keeps the bytes in
+// place of evt and program.
+func (q *tracePushQueue) pushEncoded(evt TraceEvent, program *Program, encoded []byte) {
+	q.pushMarked(evt, program, encoded, 0)
+}
+
+// pushMarked is pushEncoded for an event with a mark (0: none).
+func (q *tracePushQueue) pushMarked(evt TraceEvent, program *Program, encoded []byte, mark uint64) {
 	class := q.classOf(&evt)
 	evt.QueuedClass = class
-	ring := pushRing(class, &evt)
+	ring := pushRing(class, &evt, mark != 0)
 	if encoded != nil {
-		evt = TraceEvent{QueuedClass: class}
+		evt, program = TraceEvent{QueuedClass: class}, nil
 	}
+	if dropped := q.add(queuedTraceEvent{evt: evt, program: program, encoded: encoded, mark: mark}, ring); dropped != 0 {
+		if unmark := q.unmark.Load(); unmark != nil && *unmark != nil {
+			(*unmark)(dropped)
+		}
+	}
+}
+
+// add puts item into ring and returns the mark of the event that made room for it, or of
+// item itself when there was none.
+func (q *tracePushQueue) add(item queuedTraceEvent, ring int) (dropped uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.total() >= q.max {
@@ -222,16 +253,20 @@ func (q *tracePushQueue) pushEncoded(evt TraceEvent, encoded []byte) {
 				continue
 			}
 			if pushDropRank(victim) > pushDropRank(ring) {
-				q.lost[class]++
-				return
+				q.lost[item.evt.QueuedClass]++
+				return item.mark
 			}
-			q.lost[q.rings[victim].pop().evt.QueuedClass]++
+			old := q.rings[victim].pop()
+			q.lost[old.evt.QueuedClass]++
+			dropped = old.mark
 			break
 		}
 	}
 	q.seq++
-	q.rings[ring].push(queuedTraceEvent{seq: q.seq, evt: evt, encoded: encoded}, q.max)
+	item.seq = q.seq
+	q.rings[ring].push(item, q.max)
 	q.depth.Store(int64(q.total()))
+	return dropped
 }
 
 // drain removes and returns at most limit events (limit <= 0: all), oldest
@@ -271,7 +306,7 @@ func (q *tracePushQueue) drainQueued(limit int) []QueuedTraceEvent {
 			}
 		}
 		item := from.pop()
-		out = append(out, QueuedTraceEvent{Class: item.evt.QueuedClass, Event: item.evt, Encoded: item.encoded})
+		out = append(out, QueuedTraceEvent{Class: item.evt.QueuedClass, Event: item.evt, Program: item.program, Encoded: item.encoded, Mark: item.mark})
 	}
 	q.depth.Store(int64(q.total()))
 	return out

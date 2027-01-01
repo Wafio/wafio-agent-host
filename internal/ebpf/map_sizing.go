@@ -37,7 +37,7 @@ const (
 )
 
 // ErrJailFull: the jail refused an address because every slot holds a live
-// entry that stays (PushToJail makes room among its own). It wraps
+// entry that stays (only those of the jail token make room). It wraps
 // ErrIPListCapacity, so the local API answers it as IP_LIST_FULL.
 var ErrJailFull = fmt.Errorf("%w: the jail is full", ErrIPListCapacity)
 

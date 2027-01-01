@@ -24,6 +24,9 @@ import (
 //     opened it, or the path is longer than the kernel records.
 //   - traceEvtNoHostRight (TRACE_EVT_NO_HOST_RIGHT): the call was made in a user
 //     namespace and gives no right on the host (reportNoHostRight).
+//   - traceEvtDetectOnly (TRACE_EVT_DETECT_ONLY): a mode, owner or ID call of a
+//     32-bit program, or a socket, bind or listen of io_uring. No Kill policy
+//     kills for it.
 //   - bits 24 to 31 (traceEvtCallShift): the call behind the event, when policies
 //     made for its type did not cover it (traceCallNames).
 const (
@@ -35,6 +38,7 @@ const (
 	traceEvtCallShift        = 24
 
 	traceEvtNoHostRight uint32 = 1 << 17
+	traceEvtDetectOnly  uint32 = 1 << 18
 
 	traceAddrOff     = 64  // struct wafio_event.addr
 	traceFilenameOff = 96  // struct wafio_event.filename
@@ -95,10 +99,11 @@ func (r *RawTraceEvent) recordedDir() string {
 // openedFile is the path of the file an open reached, "" when it is not known or the
 // one in Filename. It is what a ring record has behind the event.
 func openedFile(sample []byte) string {
-	if len(sample) <= TraceEventSizeWithIdentity {
+	base := recordBase(sample)
+	if len(sample) <= base {
 		return ""
 	}
-	return cString(sample[TraceEventSizeWithIdentity:])
+	return cString(sample[base:])
 }
 
 // longPath is a path that did not fit Filename. Up to twice that length it is

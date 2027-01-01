@@ -70,6 +70,8 @@ type killRoutes struct {
 	FullTypes map[uint32]uint32
 	OpenNames map[string]uint8
 	KeepNames map[string]uint8
+	// Opens: who and what a Kill policy can match an open of (trace_kill_opens).
+	Opens killOpens
 	// LSM: the BPF-LSM tables of the Kill policies (lsm_policy.go).
 	LSM lsmTables
 	// Accept: a policy can match the events of accept().
@@ -128,9 +130,7 @@ func killCandidateOpenNames(policies map[uint32]*EnforcementPolicy) map[string]u
 			strings.TrimSpace(p.MatchDestIP) != "" || ParseSeverityName(p.MinSeverity) == SevInfo {
 			continue
 		}
-		if len(p.EventTypes) > 0 && !slices.ContainsFunc(p.EventTypes, func(n string) bool {
-			return strings.EqualFold(strings.TrimSpace(n), TraceEventTypes[TraceOpen].Name)
-		}) {
+		if !selectsOpen(p) {
 			continue
 		}
 		if p.MatchFilename == "" {
@@ -235,6 +235,7 @@ func (pe *PolicyEngine) syncKillRoutingLocked() {
 		FullTypes: killCandidateRoutes(full),
 		OpenNames: killCandidateOpenNames(pe.policies),
 		KeepNames: shedKeepNames(pe.policies),
+		Opens:     compileKillOpens(pe.policies),
 		LSM:       compileLSMTables(pe.policies),
 		Accept:    fullPolicyMatches(pe.policies, TraceAccept, SevInfo),
 		OpenFiles: fullPolicyMatches(pe.policies, TraceOpen, SevHigh),
@@ -388,9 +389,7 @@ func shedKeepNames(policies map[uint32]*EnforcementPolicy) map[string]uint8 {
 		default:
 			continue
 		}
-		if len(p.EventTypes) > 0 && !slices.ContainsFunc(p.EventTypes, func(n string) bool {
-			return strings.EqualFold(strings.TrimSpace(n), TraceEventTypes[TraceOpen].Name)
-		}) {
+		if !selectsOpen(p) {
 			continue
 		}
 		for _, term := range matchTerms(p.MatchFilename) {

@@ -29,7 +29,7 @@ func packetObjectCollection(t *testing.T, object string) *cebpf.Collection {
 // sizedObjectCollection loads an object with its maps capped at 4096 entries,
 // except the sized maps (see ComputeMapSizes), which get the sizes of sizes. A
 // zero MapSizes sizes none.
-func sizedObjectCollection(t *testing.T, object string, sizes MapSizes) *cebpf.Collection {
+func sizedObjectCollection(t *testing.T, object string, sizes MapSizes, options ...cebpf.CollectionOptions) *cebpf.Collection {
 	t.Helper()
 	dir := os.Getenv("WAFIO_TEST_BPF_DIR")
 	if dir == "" {
@@ -54,7 +54,11 @@ func sizedObjectCollection(t *testing.T, object string, sizes MapSizes) *cebpf.C
 			t.Fatal(err)
 		}
 	}
-	coll, err := cebpf.NewCollection(spec)
+	var opts cebpf.CollectionOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	coll, err := cebpf.NewCollectionWithOptions(spec, opts)
 	if err != nil {
 		t.Fatalf("%+v", err)
 	}

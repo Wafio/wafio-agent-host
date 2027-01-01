@@ -17,7 +17,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/cilium/ebpf/rlimit"
 	"github.com/spf13/cobra"
 	"github.com/wafio/wafio-agent-host/internal/agent"
 	wafebpf "github.com/wafio/wafio-agent-host/internal/ebpf"
@@ -89,7 +88,9 @@ func init() {
 	rootCmd.Flags().StringSliceVar(&cfg.ProtectedExePaths, flagProtectedExePaths, nil,
 		"absolute executable paths never killed by enforcement, comma-separated (env "+agent.EnvProtectedExePaths+")")
 	rootCmd.Flags().BoolVar(&cfg.ProtectedReplaceDefaults, flagProtectedReplaceDefaults, false,
-		"replace the built-in protected names and unit-bound paths (WAF agent, systemd-networkd) instead of extending them (env "+agent.EnvProtectedReplaceDefaults+")")
+		"replace the built-in protected names ("+strings.Join(wafebpf.DefaultProtectedProcessNames, ",")+
+			") and paths (WAF agent, systemd-networkd, Tencent Cloud security agent) instead of extending them; "+
+			"a Kill policy can then stop any of them that you do not list again, the SSH server included (env "+agent.EnvProtectedReplaceDefaults+")")
 
 	// Local control/callback listener. Only used for ops callbacks from the
 	// control plane (block-ip, reload, etc.), NOT for HTTP analysis.
@@ -127,12 +128,10 @@ func run(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("wafio-host-agent requires Linux (eBPF XDP/TC); current OS=%s", runtime.GOOS)
 	}
 
-	// Kernels before 5.11 charge BPF maps to RLIMIT_MEMLOCK, and a map create
-	// fails with EPERM once the limit is used up. The unit sets
-	// LimitMEMLOCK=infinity; raising it here too covers a start without it.
-	// A failure is not fatal: newer kernels do not need it.
-	if err := rlimit.RemoveMemlock(); err != nil {
-		log.Printf("[wafio-host-agent] WARN: remove memlock rlimit: %v (relying on LimitMEMLOCK)", err)
+	// The unit sets LimitMEMLOCK=infinity; raising the limit here too covers a
+	// start without it. A failure is not fatal: newer kernels need no limit.
+	if err := raiseMemlock(); err != nil {
+		log.Printf("[wafio-host-agent] WARN: remove memlock rlimit: %v (only kernels before 5.11 need it)", err)
 	}
 
 	applyEnvFallbacks()

@@ -229,7 +229,7 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 	time.Sleep(time.Second) // a kill that should not happen has happened by now
 
 	var refused, killed, undone []string
-	wanted, answered, mayAdd := uint64(0), uint64(0), uint64(0)
+	wanted, mayAdd, mayMiss := uint64(0), uint64(0), uint64(0)
 	for i, op := range ops {
 		p := procs[i]
 		got := strings.TrimSpace(p.text())
@@ -248,8 +248,10 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 		}
 		if refuses(op) {
 			wanted++
-			if got == "EPERM" {
-				answered++
+			// With a kill pending the kernel can end an exec while it copies the
+			// arguments, before its check: nothing runs and nothing counts.
+			if unanswered && strings.HasPrefix(op.try, "exec") {
+				mayMiss++
 			}
 			if got != "EPERM" && !unanswered || op.took != nil && op.took() {
 				t.Errorf("%s: not refused: answered %q", op.name, got)
@@ -285,8 +287,8 @@ func (h *killLab) try(t *testing.T, ops []lsmOp, refuses func(lsmOp) bool, kills
 	if wanted == 0 {
 		mayAdd = 0
 	}
-	if n := byPolicy + pending; n < answered || n > wanted+mayAdd || byPolicy > wanted || answered > 0 && byPolicy == 0 {
-		t.Errorf("%d calls to refuse, %d answered, counted %d by policy and %d with a pending kill", wanted, answered, byPolicy, pending)
+	if n := byPolicy + pending; n+mayMiss < wanted || n > wanted+mayAdd || byPolicy > wanted || wanted > 0 && byPolicy == 0 {
+		t.Errorf("%d calls to refuse, counted %d by policy and %d with a pending kill", wanted, byPolicy, pending)
 	}
 }
 
@@ -387,7 +389,8 @@ func TestVMScenarioAgentLSMDeny(t *testing.T) {
 	}
 	state := func(t *testing.T, want string) {
 		t.Helper()
-		if s := h.status(t); !s.Running || s.LSMState != want {
+		var s ebpf.TraceStatus
+		if !within(10*time.Second, func() bool { s = h.status(t); return s.Running && s.LSMState == want }) {
 			t.Fatalf("running %v, lsm_state %q, want %q", s.Running, s.LSMState, want)
 		}
 	}

@@ -10,7 +10,6 @@ import (
 	"slices"
 
 	"github.com/cilium/ebpf"
-	"golang.org/x/sys/unix"
 )
 
 // The ingress allowlist and blocklist operations (prefixes in LPM tries)
@@ -328,13 +327,9 @@ func (s geoMapStore) setGeoConfig(cfg GeoConfig) error {
 	return s.mode.Update(uint32(0), &cfg, ebpf.UpdateAny)
 }
 
-// ktimeNow reads CLOCK_MONOTONIC, the clock bpf_ktime_get_ns() reads.
 func (s geoMapStore) ktimeNow() uint64 {
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
-		return 0
-	}
-	return u64FromInt64(ts.Nano())
+	now, _ := monotonicNow()
+	return now
 }
 
 // liveGeoMode reads wafio_geo_config (block when the object has none).

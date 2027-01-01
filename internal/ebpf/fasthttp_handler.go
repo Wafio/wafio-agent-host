@@ -271,6 +271,10 @@ func (h *FastHTTPHandler) addBlocklist(ctx *fasthttp.RequestCtx) {
 			return
 		}
 	}
+	if JailTokenPush(ctx) && slices.ContainsFunc(req.Entries, namesNoClient) {
+		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "the jail token does not jail link-local, multicast or broadcast addresses", "code": "JAIL_ADDRESS_NOT_A_CLIENT"})
+		return
+	}
 	if refuseHugeTTL(ctx, req.Entries...) || !h.requireRunning(ctx) {
 		return
 	}
@@ -352,6 +356,18 @@ func refuseHugeTTL(ctx *fasthttp.RequestCtx, entries ...IPEntry) bool {
 		"code":  "TTL_TOO_LARGE",
 	})
 	return true
+}
+
+// namesNoClient reports an address that is no client of a web server, and that
+// the host needs to hear: its router, a cloud's metadata service, a multicast
+// group.
+func namesNoClient(e IPEntry) bool {
+	a, err := netip.ParseAddr(e.IP)
+	if err != nil {
+		return false // the manager reports malformed entries
+	}
+	a = a.Unmap()
+	return a.IsLinkLocalUnicast() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }
 
 // blocklistEntryIsLocal reports whether an ingress blocklist entry (address,

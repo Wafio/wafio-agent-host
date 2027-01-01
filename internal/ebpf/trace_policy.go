@@ -125,6 +125,34 @@ func (pe *PolicyEngine) retimeLocked(now uint64) {
 	}
 }
 
+// version is the policy of id as it matches now, the zero one when it is gone.
+func (pe *PolicyEngine) version(id uint32) (v EnforcementPolicy) {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	if p := pe.policies[id]; p != nil {
+		v = versionOf(*p)
+	}
+	return v
+}
+
+// killsNow reports whether a Kill of the policy was is still wanted: the policy
+// with its ID kills, or one with another ID matches what it matched.
+func (pe *PolicyEngine) killsNow(was EnforcementPolicy) bool {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	for id, p := range pe.policies {
+		if !p.Enabled || ParseActionName(p.Action) != ActionKill {
+			continue
+		}
+		v := versionOf(*p)
+		v.ID = was.ID
+		if id == was.ID || reflect.DeepEqual(v, was) {
+			return true
+		}
+	}
+	return false
+}
+
 // takeLocked reports whether p matches an event, and whether certainly enough
 // for a Kill policy to kill; standard and full are those of evaluate.
 func (pe *PolicyEngine) takeLocked(p *EnforcementPolicy, evt, standard *TraceEvent, marks recordMarks, full **fullReading) (matched, certain bool) {
@@ -539,7 +567,7 @@ func (pe *PolicyEngine) evaluate(evt, standard *TraceEvent, marks recordMarks) (
 			entry.awaitingSince = time.Now()
 		}
 		if bestHeld {
-			entry.FailureReason = "alert only, no kill: the path or argument that matched is not certain, or ordinary programs make this call too"
+			entry.FailureReason = "alert only, no kill: the path or argument that matched is not certain, or this call never kills"
 		}
 		entry.FailureReason = cmp.Or(note, entry.FailureReason)
 

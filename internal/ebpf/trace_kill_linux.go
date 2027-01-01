@@ -5,13 +5,16 @@ package ebpf
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,9 +45,12 @@ func pidfdSupported() bool {
 //  4. starttime must equal the event's process_start_ns (USER_HZ precision).
 //  5. pidfd_send_signal(SIGKILL) targets the pinned process, never a number.
 //
+// held is the stat opened earlier, nil to open it now: it stays that of the
+// process it was opened for, and reads as an error once that one is gone.
+//
 // Protection checks (pid<=1, self, protected set) are the caller's job and
 // run before this.
-func killVerifiedPidfd(pid uint32, startNs uint64) error {
+func killVerifiedPidfd(pid uint32, startNs uint64, held *os.File) error {
 	if startNs == 0 {
 		return fmt.Errorf("%w: event has no process start time", errPidfdFallback)
 	}
@@ -56,13 +62,21 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 		return fmt.Errorf("%w: pidfd_open: %v", errPidfdFallback, err)
 	}
 	defer func() { _ = unix.Close(fd) }() // read-only pidfd
-	stat, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
+	if pidfdExited(fd) {
+		return fmt.Errorf("%w: not reaped yet", errProcessExited) // a signal to it would be taken
+	}
+	var stat []byte
+	if held != nil {
+		stat, err = io.ReadAll(io.NewSectionReader(held, 0, math.MaxInt64))
+	} else {
+		stat, err = ReadProcessFile(procDir("/proc", pid) + "/stat")
+	}
 	if err != nil {
 		// Reaped between pidfd_open and the read: the pinned process is gone.
 		if errors.Is(unix.PidfdSendSignal(fd, 0, nil, 0), unix.ESRCH) {
 			return fmt.Errorf("%w: %w", errProcessExited, unix.ESRCH)
 		}
-		return fmt.Errorf("%w: read stat: %v", errPidfdFallback, err)
+		return fmt.Errorf("%w: read stat: %w", errPidfdFallback, err)
 	}
 	if err := unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		if errors.Is(err, unix.ESRCH) {
@@ -86,6 +100,62 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 	return nil
 }
 
+// pidfdExited reports whether the process of fd has ended, reaped or not.
+func pidfdExited(fd int) bool {
+	n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+	return err == nil && n > 0
+}
+
+// processEnded reports whether no process has the number pid, or one that has ended.
+func processEnded(pid uint32) bool {
+	fd, err := unix.PidfdOpen(int(pid), 0)
+	if err != nil {
+		return errors.Is(err, unix.ESRCH) // else it is asked again
+	}
+	defer func() { _ = unix.Close(fd) }() // read-only pidfd
+	return pidfdExited(fd)
+}
+
+// killOrder is a userspace Kill of the process of evt: by a Kill policy, or by
+// the kill chain that evt completed (policy 0).
+type killOrder struct {
+	evt      TraceEvent
+	policyID uint32
+	policy   EnforcementPolicy // as it matched when the kill was ordered
+	chain    *tracefilter.CorrelationRule
+	stat     *os.File // the stat of the process, once awaitStat has it open
+	asked    bool     // the kernel was asked too, and that request got the entry of evt
+}
+
+// sameSource reports whether o and other are of one policy, or of kill chains
+// with one definition, also one made again under another ID: a waiting kill of a
+// chain that changed since is left out, so it cannot stand for the kill of the
+// chain in force.
+func (o killOrder) sameSource(other killOrder) bool {
+	return o.policyID == other.policyID &&
+		(o.chain == other.chain || o.chain != nil && other.chain != nil && sameChain(o.chain, other.chain))
+}
+
+// procKey names a process: its start time tells a reused PID apart.
+type procKey struct {
+	pid   uint32
+	start uint64
+}
+
+// loadWait is the kills of one process that wait for the end of the load of its
+// program: none of it has run and its environment cannot be read yet.
+type loadWait struct {
+	kills []killOrder // one for each policy and chain
+	loads int         // the different loads the process was found in
+	found uint64      // when it was last found loading, CLOCK_MONOTONIC
+	seen  uint64      // when awaitLoad saw it loaded since, 0 when it did not
+}
+
+// maxLoadsWaited is how many different loads of one process its kills wait for.
+// A daemon that starts is met in one, or two behind systemd-executor. A process
+// met in more runs one program after the other and is killed as it is.
+const maxLoadsWaited = 3
+
 // userspaceKill terminates the process behind a userspace-matched Kill
 // decision and records the outcome in the enforcement log. Order:
 // protection guards → verified pidfd kill → deferred kernel request.
@@ -95,20 +165,31 @@ func killVerifiedPidfd(pid uint32, startNs uint64) error {
 // reader (boundedChecks); such a kill that outlasts the wait is "requested" in
 // the event and gets its outcome in the log when the checks answer.
 func (tm *TraceManager) userspaceKill(evt *TraceEvent, policyID uint32) {
+	tm.killUnlessProtected(evt, policyID, nil)
+}
+
+// killUnlessProtected is userspaceKill for a policy or, with chain, for a kill
+// chain.
+func (tm *TraceManager) killUnlessProtected(evt *TraceEvent, policyID uint32, chain *tracefilter.CorrelationRule) {
+	order := killOrder{evt: *evt, policyID: policyID, policy: tm.policyEngine.version(policyID), chain: chain}
+	if protectedAtEvent(evt) {
+		tm.deliverKill(&order, "it was one when it did this")
+		evt.SignalOutcome = order.evt.SignalOutcome
+		return
+	}
 	proc := tm.proc()
 	// Without an answer in time, the leads of the last refresh stand.
 	tm.checks.run(0, func() { tm.protected.refreshExeLeads(proc) })
 	reason, verify := tm.protected.protectedByLinks(proc, evt.PID, os.Getpid(), evt.Comm)
 	if !verify {
-		tm.deliverKill(evt, policyID, reason)
+		tm.deliverKill(&order, reason)
+		evt.SignalOutcome = order.evt.SignalOutcome
 		return
 	}
-	target := *evt
-	switch tm.checks.run(evt.PID, func() {
-		tm.deliverKill(&target, policyID, tm.protected.protectedPIDReason(proc, target.PID, os.Getpid(), target.Comm))
-	}) {
+	key := procKey{evt.PID, evt.ProcessStartNs}
+	switch tm.checks.run(evt.PID, func() { tm.judgeKills(key, &order, order.evt.Comm) }) {
 	case checkDone:
-		evt.SignalOutcome = target.SignalOutcome
+		evt.SignalOutcome = order.evt.SignalOutcome
 	case checkPending:
 		evt.SignalOutcome = "requested"
 		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d waits for the protection check", evt.PID, policyID)
@@ -120,8 +201,193 @@ func (tm *TraceManager) userspaceKill(evt *TraceEvent, policyID uint32) {
 	}
 }
 
-// deliverKill kills the process of evt unless reason says it is protected.
-func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason string) {
+// protectedAtEvent reports whether a protected process did what evt tells, as
+// root. Since then it may have switched to the user who logs in, or to its own
+// worker's, or run another program, and none of those did it. An exec is about
+// the program that runs since, so the checks decide. They also do for what any
+// other user did, except a setuid or setgid of a marked process, whatever it
+// asks for: OpenSSH keeps the mark while it proves with setgid(0) and setuid(0)
+// that root is gone.
+func protectedAtEvent(evt *TraceEvent) bool {
+	switch evt.EventType {
+	case TraceExecve, TraceExecveat:
+		return false
+	case TraceSetuid, TraceSetgid:
+		return evt.ExeVerified
+	}
+	return evt.ExeVerified && evt.UID == 0
+}
+
+// judgeKills runs the protection checks of a process for o (nil: for awaitLoad)
+// and for the kills that wait: they are refused or delivered, or, while its
+// program is being loaded, they wait on. The wait holds no place among the
+// checks.
+func (tm *TraceManager) judgeKills(key procKey, o *killOrder, comm string) {
+	started, _ := monotonicNow()
+	reason := tm.protected.protectedPIDReason(tm.proc(), key.pid, os.Getpid(), comm)
+	tm.loadMu.Lock()
+	w := tm.loading[key]
+	if reason == reasonLoading && (w != nil || o != nil) {
+		if w == nil {
+			w = &loadWait{loads: 1}
+			if tm.loading == nil {
+				tm.loading = make(map[procKey]*loadWait)
+			}
+			tm.loading[key] = w
+			go tm.awaitLoad(key, w, tm.stopped)
+		}
+		// These checks began after it was seen loaded, or the event is from after
+		// it was last found loading: none of a program runs during its load, so
+		// this is another load.
+		if w.found != 0 && (w.seen != 0 && started > w.seen || o != nil && o.evt.MonotonicNs > w.found) {
+			w.loads++
+			w.seen = 0
+		}
+		w.found, _ = monotonicNow()
+		if w.loads <= maxLoadsWaited {
+			queued := false
+			if o != nil {
+				o.evt.SignalOutcome = "requested"
+				if queued = !slices.ContainsFunc(w.kills, o.sameSource); queued {
+					w.kills = append(w.kills, *o)
+				} else {
+					tm.policyEngine.RecordSignalCoalesced(o.policyID, o.evt)
+				}
+			}
+			tm.loadMu.Unlock()
+			if queued {
+				tm.logProcess(&o.evt, o.policyID, "userspace kill pid=%d policy=%d waits until the program is loaded", o.evt.PID, o.policyID)
+			}
+			return
+		}
+		reason = "" // one program after the other is no daemon that starts
+	}
+	var waited []killOrder
+	if w != nil {
+		waited = w.kills
+		delete(tm.loading, key)
+	}
+	tm.loadMu.Unlock()
+	for i := range waited {
+		tm.deliverLate(&waited[i], reason)
+	}
+	if o != nil {
+		tm.deliverLate(o, reason)
+	}
+}
+
+// awaitLoad looks at a process until the kernel has loaded its program, or it is
+// gone, and then has it checked for the kills that wait. Between two looks it
+// holds no thread.
+func (tm *TraceManager) awaitLoad(key procKey, w *loadWait, stopped <-chan struct{}) {
+	dir := procDir(tm.proc(), key.pid)
+	// The memory map of the load waited for. It stays with that program: once
+	// another one replaces it, it reads empty, however short the first one ran.
+	var held *os.File
+	var counted int // the loads counted before it was opened
+	defer func() { _ = held.Close() }()
+	for wait := identityRetryWait; ; wait = min(2*wait, identitySlowLoadWait) {
+		select {
+		case <-stopped:
+			tm.loadMu.Lock()
+			if tm.loading[key] == w {
+				delete(tm.loading, key)
+			}
+			tm.loadMu.Unlock()
+			return
+		case <-time.After(wait):
+		}
+		if held == nil {
+			tm.loadMu.Lock()
+			counted = w.loads
+			tm.loadMu.Unlock()
+		}
+		if stillBeingLoaded(dir) {
+			if held == nil {
+				held, _ = OpenProcessFile(filepath.Join(dir, "maps"))
+				continue
+			}
+			if !replaced(held) {
+				continue
+			}
+		}
+		_ = held.Close()
+		held = nil
+		tm.loadMu.Lock()
+		current := tm.loading[key] == w
+		// Marked as seen loaded, the next load found counts as another one. Not so when
+		// an event of a program that ran between has counted it since the look began.
+		if w.seen == 0 && w.loads == counted {
+			w.seen, _ = monotonicNow()
+		}
+		tm.loadMu.Unlock()
+		if !current {
+			return // answered meanwhile
+		}
+		done := make(chan struct{})
+		if tm.checks.run(key.pid, func() {
+			defer close(done)
+			tm.judgeKills(key, nil, "") // the comm counts for kernel threads, which load nothing
+		}) != checkRefused {
+			<-done
+		}
+	}
+}
+
+// stillBeingLoaded reports whether the process under dir runs a program with no
+// start of its code yet, as readProcIdentityOnce tells a load. It reads nothing
+// from a disk.
+func stillBeingLoaded(dir string) bool {
+	_, err := os.Readlink(filepath.Join(dir, "exe"))
+	p := programAt(dir)
+	return err == nil && p.startTicks != 0 && p.startCode == 0
+}
+
+// replaced reports whether the program of the held memory map is gone: the map
+// reads empty once no process runs on it.
+func replaced(held *os.File) bool {
+	var b [1]byte
+	n, err := held.ReadAt(b[:], 0)
+	return n == 0 && errors.Is(err, io.EOF)
+}
+
+// deliverLate is deliverKill after checks that can take as long as a program
+// takes to load: a policy or chain that is gone by then kills no more.
+func (tm *TraceManager) deliverLate(o *killOrder, reason string) {
+	if why := tm.withdrawn(o); reason == "" && why != "" {
+		err := errors.New("not killed: " + why)
+		o.evt.SignalOutcome = "failed"
+		tm.logProcess(&o.evt, o.policyID, "userspace kill pid=%d policy=%d left out: %v", o.evt.PID, o.policyID, err)
+		if o.asked {
+			return
+		}
+		tm.policyEngine.RecordSignalOutcome(o.policyID, o.evt, err)
+		return
+	}
+	tm.deliverKill(o, reason)
+}
+
+// withdrawn says why the policy or chain of o no longer kills, "" when it does.
+func (tm *TraceManager) withdrawn(o *killOrder) string {
+	if o.chain == nil {
+		if tm.policyEngine.killsNow(o.policy) {
+			return ""
+		}
+		return "the policy was disabled, deleted or changed to kill no more"
+	}
+	if loaded := tm.correlation.Load(); loaded != nil {
+		rules := (*loaded)[len(*loaded)-1].rules
+		if slices.ContainsFunc(rules, func(r *tracefilter.CorrelationRule) bool { return sameChain(r, o.chain) }) {
+			return ""
+		}
+	}
+	return "the kill chain was changed, disabled or deleted"
+}
+
+// deliverKill kills the process of o unless reason says it is protected, and
+// puts the outcome on its event.
+func (tm *TraceManager) deliverKill(o *killOrder, reason string) {
+	evt, policyID := &o.evt, o.policyID
 	if reason != "" {
 		err := fmt.Errorf("refusing to kill protected process: %s", reason)
 		evt.SignalOutcome = "failed"
@@ -129,12 +395,28 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 		tm.policyEngine.RecordSignalOutcome(policyID, *evt, err)
 		return
 	}
+	if outcome := tm.killedAlready(o); outcome != "" {
+		evt.SignalOutcome = outcome
+		tm.policyEngine.RecordSignalCoalesced(policyID, *evt)
+		return
+	}
 	if tm.pidfdOK {
-		err := killVerifiedPidfd(evt.PID, evt.ProcessStartNs)
+		err := killVerifiedPidfd(evt.PID, evt.ProcessStartNs, o.stat)
 		if err == nil {
 			evt.SignalOutcome = "accepted"
 			tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d delivered via verified pidfd", evt.PID, policyID)
-			tm.policyEngine.RecordSignalOutcome(policyID, *evt, nil)
+			if first := tm.killedMeanwhile(evt, policyID); first || !o.asked {
+				tm.policyEngine.RecordSignalOutcome(policyID, *evt, nil)
+			}
+			return
+		}
+		if o.asked {
+			tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d ended: %v", evt.PID, policyID, err)
+			return
+		}
+		if errors.Is(err, unix.EAGAIN) && tm.killWhenReadable(*o) {
+			evt.SignalOutcome = "requested"
+			tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d waits for a file of the process or its next traced call", evt.PID, policyID)
 			return
 		}
 		if !errors.Is(err, errPidfdFallback) {
@@ -145,7 +427,7 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 		}
 		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d: %v; falling back to deferred kernel request", evt.PID, policyID, err)
 	}
-	if err := tm.requestDeferredSignal(*evt); err != nil {
+	if err := tm.requestDeferredSignal(*evt, false); err != nil {
 		tm.logProcess(evt, policyID, "userspace kill pid=%d policy=%d failed: %v", evt.PID, policyID, err)
 		evt.SignalOutcome = "failed"
 		if errors.Is(err, errDeferredExpired) {
@@ -156,6 +438,85 @@ func (tm *TraceManager) deliverKill(evt *TraceEvent, policyID uint32, reason str
 	}
 	evt.SignalOutcome = "requested"
 	tm.logProcess(evt, policyID, "deferred signal requested pid=%d policy=%d", evt.PID, policyID)
+}
+
+// maxHeldKills bounds the processes whose kill waits until their stat can be read. That happens
+// only without a /proc of the agent's own. Each has a request in the kernel, which holds 4096
+// (trace_deferred_signals): the rest is for the kills past this bound, whose requests last a second.
+const maxHeldKills = 4096 - 256
+
+// heldRetryWait is the longest time between two tries to open the stat of such a process, unless
+// so many wait that all of them together would try more than about a thousand times a second.
+const heldRetryWait = 250 * time.Millisecond
+
+// killWhenReadable has o delivered beside the caller (awaitStat). Every kill of the process waits
+// for the one stat. Until then the kernel is asked too, which needs no file: it kills at the next
+// traced call of the process. false: neither can be had.
+func (tm *TraceManager) killWhenReadable(o killOrder) bool {
+	key := procKey{o.evt.PID, o.evt.ProcessStartNs}
+	tm.heldMu.Lock()
+	defer tm.heldMu.Unlock()
+	waiting := tm.held[key]
+	if slices.ContainsFunc(waiting, o.sameSource) {
+		tm.policyEngine.RecordSignalCoalesced(o.policyID, o.evt)
+		return true
+	}
+	waits := waiting != nil || len(tm.held) < maxHeldKills
+	o.asked = tm.requestDeferredSignal(o.evt, waits) == nil
+	if !waits {
+		return o.asked
+	}
+	if tm.held == nil {
+		tm.held = make(map[procKey][]killOrder)
+	}
+	tm.held[key] = append(waiting, o)
+	if waiting == nil {
+		go tm.awaitStat(key, tm.stopped)
+	}
+	return true
+}
+
+// awaitStat tries to open the stat of a process until it can, the process has ended or no policy
+// or chain kills it any more, and then delivers the kills that wait. The first try has begun to
+// break a lease on the file, which ends after fs.lease-break-time or, taken anew each time, never.
+func (tm *TraceManager) awaitStat(key procKey, stopped <-chan struct{}) {
+	var stat *os.File
+	for wait := identityRetryWait; stat == nil; {
+		select {
+		case <-stopped:
+			tm.heldMu.Lock()
+			delete(tm.held, key)
+			tm.heldMu.Unlock()
+			return
+		case <-time.After(wait):
+		}
+		tm.heldMu.Lock()
+		waiting := len(tm.held)
+		tm.heldMu.Unlock()
+		wait = min(2*wait, max(heldRetryWait, time.Duration(waiting)*time.Millisecond))
+		if processEnded(key.pid) || !tm.stillKills(key) {
+			break
+		}
+		stat, _ = OpenProcessFile(procDir("/proc", key.pid) + "/stat")
+	}
+	defer func() { _ = stat.Close() }() // nothing was written
+	tm.heldMu.Lock()
+	orders := tm.held[key]
+	delete(tm.held, key)
+	tm.heldMu.Unlock()
+	for i := range orders {
+		orders[i].stat = stat
+		tm.deliverLate(&orders[i], "")
+	}
+	tm.expireRequest(key)
+}
+
+// stillKills reports whether a policy or chain of the kills that wait for the process still does.
+func (tm *TraceManager) stillKills(key procKey) bool {
+	tm.heldMu.Lock()
+	orders := slices.Clone(tm.held[key])
+	tm.heldMu.Unlock()
+	return slices.ContainsFunc(orders, func(o killOrder) bool { return tm.withdrawn(&o) == "" })
 }
 
 // logProcess writes a line about evt's process at most once in repeatWindow for
@@ -194,6 +555,7 @@ func (tm *TraceManager) syncProtectedImages() {
 		return
 	}
 	want := tm.protected.kernelImages(tm.proc(), tm.protectedVerified)
+	withLoginUID(tm.proc(), want)
 	have := make(map[protectedImageKey]protectedImage, len(want))
 	var key protectedImageKey
 	var image protectedImage

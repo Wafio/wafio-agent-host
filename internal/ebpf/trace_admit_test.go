@@ -12,7 +12,7 @@ import (
 // admitByTID is a TraceAdmit hook: a TID whose last digit is below heldBelow
 // is held back, any other event is encoded as "e<tid>". It counts its calls.
 func admitByTID(heldBelow uint32, calls *atomic.Int64) TraceAdmit {
-	return func(evt TraceEvent) ([]byte, bool) {
+	return func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		calls.Add(1)
 		if evt.TID%10 < heldBelow {
 			return nil, true
@@ -61,11 +61,27 @@ func TestTraceAdmitHoldsEventsBackFromTheQueue(t *testing.T) {
 	}
 }
 
+// An event whose program is still being checked is not decided on its way into the queue: the
+// answer can change what is sent.
+func TestTraceAdmitWaitsForTheProgram(t *testing.T) {
+	s := newTraceEventStore(200, 200, 100)
+	var calls atomic.Int64
+	s.setAdmit(admitByTID(10, &calls))
+	s.recordProgram(TraceEvent{TID: 1, Category: "process"}, "process", &Program{})
+	if items := s.push.drainQueued(0); calls.Load() != 0 || len(items) != 1 || items[0].Encoded != nil {
+		t.Fatalf("decided %d times, %d events queued", calls.Load(), len(items))
+	}
+	s.recordProgram(TraceEvent{TID: 2, Category: "process"}, "process", KnownProgram("/usr/bin/tool", true))
+	if calls.Load() != 1 || s.push.len() != 0 {
+		t.Fatalf("a known program: decided %d times, %d events queued", calls.Load(), s.push.len())
+	}
+}
+
 // Without a hook, or when the hook leaves an event undecided (no filter held,
 // the event does not encode), the event is queued as before and decided at
 // the drain.
 func TestTraceAdmitUndecidedEventsKeepTheDrainPath(t *testing.T) {
-	undecided := func(TraceEvent) ([]byte, bool) { return nil, false }
+	undecided := func(TraceEvent, *Program) ([]byte, bool) { return nil, false }
 	for name, hook := range map[string]TraceAdmit{"no hook": nil, "undecided": undecided} {
 		s := newTraceEventStore(10, 10, 10)
 		s.setAdmit(hook)
@@ -89,7 +105,7 @@ func TestTraceAdmitUndecidedEventsKeepTheDrainPath(t *testing.T) {
 // back, are not affected.
 func TestTraceAdmitLongJSONQueuesUndecided(t *testing.T) {
 	s := newTraceEventStore(10, 10, 10)
-	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		switch evt.TID {
 		case 1:
 			return bytes.Repeat([]byte("x"), TraceAdmitMaxEncoded), false
@@ -118,7 +134,7 @@ func TestTraceAdmitLongJSONQueuesUndecided(t *testing.T) {
 func TestTraceAdmitRunsOutsideTheStoreLock(t *testing.T) {
 	s := newTraceEventStore(10, 10, 10)
 	done := make(chan struct{})
-	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(TraceEvent, *Program) ([]byte, bool) {
 		s.filter("", 0, 0)
 		s.since(0, 0)
 		s.end()
@@ -136,7 +152,7 @@ func TestTraceAdmitRunsOutsideTheStoreLock(t *testing.T) {
 
 	release := make(chan struct{})
 	entered := make(chan struct{})
-	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(TraceEvent, *Program) ([]byte, bool) {
 		close(entered)
 		<-release
 		return nil, false
@@ -164,7 +180,7 @@ func TestTraceAdmitSetWaitsForDecisionInFlight(t *testing.T) {
 	entered := make(chan struct{})
 	var late atomic.Bool
 	var cleared atomic.Bool
-	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		if cleared.Load() {
 			late.Store(true)
 		}
@@ -204,7 +220,7 @@ func TestTraceAdmitSetWaitsForDecisionInFlight(t *testing.T) {
 // undecided events.
 func TestTraceAdmitKeepsUrgencyAndOrder(t *testing.T) {
 	s := newTraceEventStore(20, 20, 20)
-	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		switch evt.TID {
 		case 1:
 			return nil, true // urgent, held back
@@ -252,9 +268,9 @@ func TestTraceAdmitKeepsUrgencyAndOrder(t *testing.T) {
 func TestTraceAdmitEncodedEventsFollowTheDropRules(t *testing.T) {
 	q := newTracePushQueue(3)
 	for i := range 5 {
-		q.pushEncoded(noiseEvt(uint32(i)), []byte{byte('a' + i)})
+		q.pushEncoded(noiseEvt(uint32(i)), nil, []byte{byte('a' + i)})
 	}
-	q.pushEncoded(keptEvt(9), []byte("k"))
+	q.pushEncoded(keptEvt(9), nil, []byte("k"))
 	got := q.drainQueued(0)
 	if len(got) != 3 || string(got[0].Encoded) != "d" || string(got[1].Encoded) != "e" || string(got[2].Encoded) != "k" {
 		t.Fatalf("drained %+v, want d e k", got)
@@ -394,7 +410,7 @@ func TestTraceAdmitLeftToTheDrainDoesNotFillAWindow(t *testing.T) {
 	s := newTraceEventStore(100, 100, undecided+later)
 	var calls atomic.Int64
 	var filtering atomic.Bool
-	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(TraceEvent, *Program) ([]byte, bool) {
 		calls.Add(1)
 		return nil, filtering.Load()
 	})
@@ -444,7 +460,7 @@ func TestTraceAdmitShortQueueEndsTheWindow(t *testing.T) {
 	s.admitBacklog = backlog
 	var calls atomic.Int64
 	var holdAll atomic.Bool // not setAdmit: a new hook would reset the window
-	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(TraceEvent, *Program) ([]byte, bool) {
 		calls.Add(1)
 		if holdAll.Load() {
 			return nil, true
@@ -493,7 +509,7 @@ func TestTraceAdmitRecordersAskEveryEvent(t *testing.T) {
 	const recorders, perRecorder = 4, 500_000
 	s := newTraceEventStore(10, 10, 10)
 	var calls atomic.Int64
-	s.setAdmit(func(TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(TraceEvent, *Program) ([]byte, bool) {
 		calls.Add(1)
 		return nil, true
 	})
@@ -521,7 +537,7 @@ func TestTraceAdmitConcurrentReadersAndDrain(t *testing.T) {
 	s := newTraceEventStore(100, 100, 1<<20)
 	var calls, held, late atomic.Int64
 	var removed atomic.Bool
-	s.setAdmit(func(evt TraceEvent) ([]byte, bool) {
+	s.setAdmit(func(evt TraceEvent, _ *Program) ([]byte, bool) {
 		if removed.Load() {
 			late.Add(1)
 		}

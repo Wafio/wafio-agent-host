@@ -300,6 +300,8 @@ func (p *labPeer) run(t *testing.T) {
 		switch f[0] {
 		case "push":
 			go p.push(f[1])
+		case "udpserve":
+			go p.udpServe(f[1])
 		case "pushnow":
 			p.pushNow([]byte("push\n"))
 		case "pushbytes":
@@ -398,6 +400,24 @@ func (p *labPeer) push(addr string) {
 		pushConns = append(pushConns, c)
 		pushMu.Unlock()
 		p.say("push-accepted")
+	}
+}
+
+// udpServe answers each datagram with "pong".
+func (p *labPeer) udpServe(addr string) {
+	c, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		p.say("udpserve-error %v", err)
+		return
+	}
+	p.say("udpserve-listening")
+	buf := make([]byte, 64)
+	for {
+		_, from, err := c.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		_, _ = c.WriteTo([]byte("pong\n"), from)
 	}
 }
 

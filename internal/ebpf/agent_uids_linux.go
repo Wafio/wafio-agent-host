@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -91,7 +90,7 @@ func (m *Manager) writeAgentUIDs() error {
 // root's at first; one without a process is an error.
 func serviceUIDs(procRoot, unit string) ([]uint32, error) {
 	for _, root := range hostCgroupRoots {
-		data, err := os.ReadFile(filepath.Join(procRoot, "1", "root", root, "system.slice", unit, "cgroup.procs"))
+		data, err := ReadProcessFile(filepath.Join(procRoot, "1", "root", root, "system.slice", unit, "cgroup.procs"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -124,7 +123,7 @@ func serviceUIDs(procRoot, unit string) ([]uint32, error) {
 // socketUID reads the user that owns the sockets a process opens, its file system
 // user, from /proc/<pid>/status.
 func socketUID(path string) (uint32, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadProcessFile(path)
 	if err != nil {
 		return 0, err
 	}

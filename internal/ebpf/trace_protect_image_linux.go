@@ -35,7 +35,7 @@ var noOpenat2 bool
 // mount namespace the file belongs to, the ones statx reports for a file found
 // in that namespace.
 func readMounts(path string) (map[uint64]mountEntry, bool) {
-	data, err := os.ReadFile(path)
+	data, err := ReadProcessFile(path)
 	if err != nil {
 		return nil, false
 	}
@@ -219,23 +219,37 @@ func walkPath(dirs []walkDir, name string) string {
 // component is looked up in is root's alone (trustedOwnerMode), the ones that
 // hold a symlink included, and so is the file the path leads to. The target of a
 // symlink is spliced in front of the rest of the path, an absolute one restarting
-// at the root and ".." never climbing above it, at most maxTrustedLinks times. It
-// reads with openat, readlinkat and statx only, so it needs no openat2.
+// at the root and ".." never climbing above it, at most maxTrustedLinks times.
 //
 // Past a directory or file that others can write the walk goes on, to find out
 // whether the path leads anywhere, and cannot succeed any more: it gives an
-// *untrustedError naming the first such directory or file. It reads only the text
-// of symlinks and what exists, never a file's content. A path that leads nowhere
-// gives the error of the walk (ENOENT) and names nothing.
+// *untrustedError naming the first such directory or file. A path that leads
+// nowhere gives the error of the walk (ENOENT) and names nothing.
 func trustedWalk(rootFD int, path string) (int, string, error) {
+	fd, real, stop, _, err := walkInRoot(rootFD, path)
+	switch {
+	case err != nil:
+		return -1, "", err
+	case stop != "":
+		_ = unix.Close(fd) // an O_PATH descriptor holds no data to flush
+		return -1, "", &untrustedError{stop}
+	}
+	return fd, real, nil
+}
+
+// walkInRoot is the walk of trustedWalk through whatever is on the way: stop is the first
+// directory or file that others can write, "" when there is none. rootOnly: there is none on
+// the way of real, whatever link led there. It reads the text of symlinks and what exists, never a file's content, with openat, readlinkat and statx only:
+// the agent's own service refuses openat2 (RestrictSUIDSGID).
+func walkInRoot(rootFD int, path string) (fd int, real, stop string, rootOnly bool, err error) {
 	top, err := unix.FcntlInt(uintptr(rootFD), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		return -1, "", err
+		return -1, "", "", false, err
 	}
 	st, err := statxOf(top)
 	if err != nil {
 		_ = unix.Close(top) // an O_PATH descriptor holds no data to flush
-		return -1, "", err
+		return -1, "", "", false, err
 	}
 	dirs := []walkDir{{fd: top, ok: entryTrusted(top, &st)}}
 	defer func() {
@@ -243,10 +257,10 @@ func trustedWalk(rootFD int, path string) (int, string, error) {
 			_ = unix.Close(d.fd) // an O_PATH descriptor holds no data to flush
 		}
 	}()
+	others := func(d walkDir) bool { return !d.ok }
 
 	todo := pathParts(path)
 	links := 0
-	stop := "" // the first directory or file on the way that others can write
 	for len(todo) > 0 {
 		name := todo[0]
 		todo = todo[1:]
@@ -263,12 +277,12 @@ func trustedWalk(rootFD int, path string) (int, string, error) {
 		}
 		fd, err := unix.Openat(cur.fd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			return -1, "", err
+			return -1, "", "", false, err
 		}
 		st, err := statxOf(fd)
 		if err != nil {
 			_ = unix.Close(fd) // an O_PATH descriptor holds no data to flush
-			return -1, "", err
+			return -1, "", "", false, err
 		}
 		here := walkPath(dirs, name)
 		switch {
@@ -276,10 +290,10 @@ func trustedWalk(rootFD int, path string) (int, string, error) {
 			target, err := readLinkOf(fd)
 			_ = unix.Close(fd) // an O_PATH descriptor holds no data to flush
 			if err != nil {
-				return -1, "", err
+				return -1, "", "", false, err
 			}
 			if links++; links > maxTrustedLinks {
-				return -1, "", unix.ELOOP
+				return -1, "", "", false, unix.ELOOP
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, d := range dirs[1:] {
@@ -292,16 +306,13 @@ func trustedWalk(rootFD int, path string) (int, string, error) {
 			dirs = append(dirs, walkDir{fd: fd, name: name, ok: entryTrusted(fd, &st)})
 		case len(todo) > 0:
 			_ = unix.Close(fd) // an O_PATH descriptor holds no data to flush
-			return -1, "", unix.ENOTDIR
+			return -1, "", "", false, unix.ENOTDIR
 		default:
-			if stop == "" && !entryTrusted(fd, &st) {
+			trusted := entryTrusted(fd, &st)
+			if stop == "" && !trusted {
 				stop = here
 			}
-			if stop != "" {
-				_ = unix.Close(fd) // an O_PATH descriptor holds no data to flush
-				return -1, "", &untrustedError{stop}
-			}
-			return fd, here, nil
+			return fd, here, stop, trusted && !slices.ContainsFunc(dirs, others), nil
 		}
 	}
 	// The path named the root, or ended in "..": the directory it stands in.
@@ -310,11 +321,8 @@ func trustedWalk(rootFD int, path string) (int, string, error) {
 	if stop == "" && !cur.ok {
 		stop = here
 	}
-	if stop != "" {
-		return -1, "", &untrustedError{stop}
-	}
-	fd, err := unix.FcntlInt(uintptr(cur.fd), unix.F_DUPFD_CLOEXEC, 0)
-	return fd, here, err
+	fd, err = unix.FcntlInt(uintptr(cur.fd), unix.F_DUPFD_CLOEXEC, 0)
+	return fd, here, stop, !slices.ContainsFunc(dirs, others), err
 }
 
 // entryTrusted reports whether the entry that st describes, open as fd, is owned
@@ -394,7 +402,7 @@ func openImage(path string) (int, bool) {
 
 // startTicksAt reads the start time of the process whose /proc directory is dir.
 func startTicksAt(dir string) (uint64, bool) {
-	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	stat, err := ReadProcessFile(filepath.Join(dir, "stat"))
 	if err != nil {
 		return 0, false
 	}
@@ -412,10 +420,10 @@ var beforeProtectedPut func(tgid uint32)
 
 // protectedStillRuns reports whether the process still has the start time and
 // the image the scan verified. The PID and the start time stay the same across
-// an exec, so the image decides, as in kernelImages. An entry that only a root
-// process may hold (a name match whose image has no keep flag) also needs root
-// UIDs still, unless the parent is PID 1: protect_on_setuid takes that entry
-// away at the exit of setuid and leaves a child of PID 1 to its exec.
+// an exec, so the image decides, as in kernelImages. The entry of a name match
+// also needs root UIDs still, or for an OpenSSH program those of the account it
+// uses before a login, unless the parent is PID 1: protect_on_setuid takes such
+// an entry away and leaves a child of PID 1 to its exec.
 func protectedStillRuns(procRoot string, p protectedTGID) bool {
 	dir := procDir(procRoot, p.tgid)
 	if ticks, ok := startTicksAt(dir); !ok || ticks != p.startTicks {
@@ -425,31 +433,37 @@ func protectedStillRuns(procRoot string, p protectedTGID) bool {
 	if err != nil || !os.SameFile(now, p.file) {
 		return false
 	}
-	if img, ok := p.image(); ok && img.Flags&^protectedImageRoot != 0 {
-		return true // kept for any user, in its unit or through its own switch of user
+	img, ok := p.image()
+	if ok && img.Flags&(protectedImageAny|protectedImageUnit) != 0 {
+		return true // kept for any user, or in its unit
 	}
 	status := filepath.Join(dir, "status")
-	return rootUIDs(status) == triYes || parentIsInit(status)
+	ppid, _ := parentPID(status)
+	return rootUIDs(status) == triYes || ppid == 1 ||
+		img.Flags&protectedImageKeepOnSetuid != 0 && (rootHeld(status) == triYes || loginUIDs(procRoot, status) == triYes)
 }
 
-// parentIsInit reads the "PPid:" line of /proc/<pid>/status.
-func parentIsInit(statusPath string) bool {
-	data, err := os.ReadFile(statusPath)
-	if err != nil {
-		return false
+// withLoginUID puts the UID of the account OpenSSH uses before a login into the
+// images that keep the entry through a switch of user (protect_on_setuid).
+func withLoginUID(procRoot string, images map[protectedImageKey]protectedImage) {
+	uid, ok := loginUID(procRoot)
+	if !ok {
+		return
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(line, "PPid:"); ok {
-			return strings.TrimSpace(rest) == "1"
+	for key, img := range images {
+		if img.Flags&protectedImageKeepOnSetuid != 0 {
+			img.Flags |= uint64(uid) << protectedImageLoginShift
+			images[key] = img
 		}
 	}
-	return false
 }
 
-// systemDirOnly says that a path comes from a protected name searched in the
-// system directories (imagePaths): symlinks are refused in its directory part.
-func systemDirOnly(img protectedImage) bool {
-	return img.Flags&^protectedImageKeepOnSetuid == protectedImageRoot
+// systemDirOnly says that path comes from a protected name searched in the
+// system directories (imagePaths), not from the exe paths of the set: symlinks
+// are refused in its directory part.
+func (s *ProtectedProcessSet) systemDirOnly(path string) bool {
+	_, listed := s.exes[path]
+	return !listed
 }
 
 // closeInfo reads the file info of the descriptor fd, an O_PATH one or one open
@@ -610,7 +624,7 @@ func (s *ProtectedProcessSet) kernelImages(procRoot string, verified []protected
 		if hostMountsOK {
 			paths := s.imagePaths()
 			for p, img := range paths {
-				fd, ok := openTrusted(hostRoot, p, !systemDirOnly(img))
+				fd, ok := openTrusted(hostRoot, p, !s.systemDirOnly(p))
 				if !ok {
 					continue
 				}
@@ -650,7 +664,7 @@ func (s *ProtectedProcessSet) addHeldImages(procRoot string, hostRoot int, hostM
 			continue
 		}
 		// The directory the file was opened in must still be root's.
-		dir, ok := trustedDir(hostRoot, filepath.Dir(path), !systemDirOnly(img))
+		dir, ok := trustedDir(hostRoot, filepath.Dir(path), !s.systemDirOnly(path))
 		if !ok {
 			continue
 		}

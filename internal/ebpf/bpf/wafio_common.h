@@ -151,9 +151,10 @@ struct allow_val {      /* 88 bytes (ebpf.AllowVal) */
  * kept apart from the operator lists in wafio_jail
  * (ip_key -> ip_list_val, expiry always set). A control-plane push never
  * touches it, so a jail keeps its TTL. It is a HASH table: the kernel never
- * evicts an entry. In a full jail the agent makes room for a push of the jail
- * token by removing RULE_JAIL_PUSH entries; other entries stay until their
- * TTL ends. */
+ * evicts an entry. In a full jail the agent makes room by removing
+ * RULE_JAIL_PUSH entries; other entries stay until their TTL ends. A
+ * RULE_JAIL_PUSH entry also lets answers to what this host started pass
+ * (pushed_jail_spares). */
 #define MAX_JAIL_SIZE 65536
 
 struct block_val {      /* 40 bytes (ebpf.BlockVal) */
@@ -230,6 +231,9 @@ struct conn_key {
  * host closes a CONN_VERIFIED entry, with its FIN or RST, and only its SYN-ACK
  * starts a new connection on it. */
 #define CONN_HOST_ACKED (1U << 28)
+/* CONN_CLIENT: XDP ingress entry of a UDP flow on which the remote sent first.
+ * A TCP entry uses the bit for CONN_SYN_ACKED. */
+#define CONN_CLIENT (1U << 27)
 /* CONN_SYN_ACKED: the low 20 bits of the acknowledgement number of the host's
  * SYN-ACK. The client's first window is smaller, so an ACK of its data differs. */
 #define CONN_SYN_ACKED 0x0fffff00U

@@ -266,3 +266,30 @@ func TestAddedFormsNeedFullCoverage(t *testing.T) {
 		}
 	}
 }
+
+// The mode, owner and ID calls of a 32-bit program and the sockets of io_uring alert a
+// policy with full coverage and are killed for by none.
+func TestDetectOnlyEventsNeverKill(t *testing.T) {
+	for _, raw := range []*RawTraceEvent{
+		{PID: 7, EventType: TraceSetuid, ProcFlags: traceEvtDetectOnly | 25<<traceEvtCallShift},
+		{PID: 7, EventType: TraceBind, ProcFlags: traceEvtDetectOnly | 27<<traceEvtCallShift},
+	} {
+		evt := raw.ToTraceEvent(0)
+		kill := EnforcementPolicy{Name: "p", Action: "kill", EventTypes: []string{evt.EventName}, MatchComm: "lab-worker"}
+		evt.Comm = "lab-worker"
+		if action, note := evalOne(t, kill, evt); action != ActionKill {
+			t.Errorf("%s: the policy does not match an event that reads as one of a system call: action=%d note=%q", evt.EventName, action, note)
+		}
+		pe := NewPolicyEngine()
+		kill.Enabled, kill.EnforcementCoverage = true, "full"
+		addPolicy(t, pe, kill)
+		action, _ := pe.evaluate(&evt, nil, recordMarks{flags: raw.ProcFlags})
+		if log := pe.GetEnforcementLog(1); action != ActionAlert || len(log) != 1 || log[0].FailureReason == "" {
+			t.Errorf("%s: action=%d log=%+v, want an alert that says why", evt.EventName, action, log)
+		}
+		raw.ProcFlags &^= traceEvtDetectOnly
+		if action, _ := pe.evaluate(&evt, nil, recordMarks{flags: raw.ProcFlags}); action != ActionKill {
+			t.Errorf("%s: action=%d without the mark, want the kill", evt.EventName, action)
+		}
+	}
+}

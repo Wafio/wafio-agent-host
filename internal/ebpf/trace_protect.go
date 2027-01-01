@@ -31,9 +31,11 @@ import (
 // which runs as root: its workers run as the configured user and a protected
 // name needs root UIDs, so only the master counts, and the control plane can
 // tell it loading its TLS key from a worker or another process reading it.
+// unix_chkpwd is the helper of pam_unix: a login that starts it fails when it is
+// killed. One that a user starts has that user's real UID and does not count.
 var DefaultProtectedProcessNames = []string{
 	"sshd", "sshd-session", "sshd-auth", "systemd", "systemd-journald", "containerd", "dockerd", "kubelet",
-	"systemd-executor", "nginx",
+	"systemd-executor", "nginx", "unix_chkpwd",
 }
 
 // DefaultProtectedUnitExes maps a built-in protected executable path to the
@@ -52,6 +54,14 @@ var DefaultProtectedUnitExes = map[string]string{
 	"/opt/wafio/wafio-waf-agent":        "wafio-waf-agent.service",
 	"/usr/lib/systemd/systemd-networkd": "systemd-networkd.service",
 	"/lib/systemd/systemd-networkd":     "systemd-networkd.service",
+}
+
+// DefaultProtectedRootExes are built-in executable paths that count only as
+// root in PID 1's mount namespace: Tencent Cloud's host security agent, which
+// reads /etc/shadow and every process's environment as its job. The root
+// requirement follows the path, also when the configuration lists it again.
+var DefaultProtectedRootExes = map[string]bool{
+	"/usr/local/qcloud/YunJing/YDEyes/YDService": true,
 }
 
 // trustedExeDirs: a protected NAME only counts when the executable lives in a
@@ -100,20 +110,26 @@ const (
 	// protectedImageAny keeps the entry for any task: a configured exe path,
 	// which needs no root.
 	protectedImageAny uint64 = 1 << iota
-	// protectedImageRoot keeps it when the real UID is 0: the built-in names.
+	// protectedImageRoot keeps it when the real UID is 0: the protected names and
+	// DefaultProtectedRootExes.
 	protectedImageRoot
 	// protectedImageUnit keeps it when the task runs in the systemd unit named
 	// in the value: the WAF agent and systemd-networkd.
 	protectedImageUnit
 	// protectedImageKeepOnSetuid keeps it through the exit of setuid, setreuid
-	// and setresuid, whoever the task is then. Exec ignores it.
+	// and setresuid until a setresuid is refused, and past that for the account
+	// in the upper bits (protectedImageLoginShift). Exec ignores it.
 	protectedImageKeepOnSetuid
 )
 
+// protectedImageLoginShift is where the flags of an image with
+// protectedImageKeepOnSetuid hold the UID of loginUser (withLoginUID).
+const protectedImageLoginShift = 32
+
 // userSwitchNames are the OpenSSH programs that drop root themselves and then
-// call setgid(0) and setuid(0) to check that root cannot come back. The control
-// plane downgrades those two events only for a verified process, so these
-// images keep the mark through their own switch of user.
+// call setgid(0), setuid(0) and seteuid(0) to check that root cannot come back.
+// The control plane downgrades those events only for a verified process, so
+// these images keep the mark until the last one is refused.
 var userSwitchNames = map[string]struct{}{"sshd": {}, "sshd-session": {}, "sshd-auth": {}}
 
 // rootImage is the value for a protected name found in a system directory: the
@@ -231,6 +247,9 @@ type ProtectedProcessSet struct {
 	// leads is what the last refreshExeLeads found. Replaced as a whole.
 	leads atomic.Pointer[exeLeads]
 
+	// stop ends the wait of a refresh for programs being loaded (nil: none).
+	stop <-chan struct{}
+
 	defaultsReplaced bool // DefaultProtectedProcessNames dropped by configuration
 }
 
@@ -343,12 +362,16 @@ type procIdentity struct {
 	hostExe tri
 	// hostMntNS: the process shares pid 1's mount namespace. A replaced-on-disk
 	// image ("(deleted)") at a path that is bound to no unit needs it on top of
-	// hostExe: nothing is at the path to compare the inode with.
+	// hostExe: nothing is at the path to compare the inode with. So does every
+	// process of DefaultProtectedRootExes at such a path.
 	hostMntNS tri
 	// rootUIDs: real, effective, saved and filesystem UID are all 0. An
 	// unprivileged user can run a genuine, non-setuid protected binary, but
 	// never as root.
 	rootUIDs tri
+	// loginUIDs: those four are the host account OpenSSH switches to before a
+	// login. Read only for an OpenSSH program that is not root.
+	loginUIDs tri
 	// untraced: no process traces this one. Read only for a path in
 	// untracedOnly.
 	untraced tri
@@ -361,6 +384,8 @@ type procIdentity struct {
 	unsettled bool
 	// loading: unsettled because the kernel is still loading the program.
 	loading bool
+	// envDenied: the environment could not be read for lack of permission.
+	envDenied bool
 	// kthread: /proc/<pid>/stat flags carry PF_KTHREAD. Read only when exe is
 	// unreadable: a kernel thread has no exe, but neither has a zombie leader
 	// whose live threads renamed themselves.
@@ -386,7 +411,7 @@ const pfKthread = 0x00200000
 // kernelThread reports whether the stat record at statPath is a kernel
 // thread's.
 func kernelThread(statPath string) tri {
-	stat, err := os.ReadFile(statPath)
+	stat, err := ReadProcessFile(statPath)
 	if err != nil {
 		return triUnknown
 	}
@@ -402,11 +427,13 @@ func kernelThread(statPath string) tri {
 //
 // exe is authoritative when known: comm is ignored then, because it is
 // attacker-controlled. A protected exe path counts only when the process is
-// verifiably that host binary (hostExe, and hostMntNS too for a replaced image
-// at a path bound to no unit), runs without a loader injection, runs in its own
+// verifiably that host binary (hostExe; hostMntNS too at a path bound to no
+// unit, for a replaced image and for DefaultProtectedRootExes), runs without a
+// loader injection, runs in its own
 // unit when the set names one for that path (units, which also stands in for
-// the mount namespace check on a replaced image), and, for the built-in name
-// list, runs as root. Any
+// the mount namespace check on a replaced image), and, for the protected names
+// and DefaultProtectedRootExes, runs as root (an OpenSSH program also as the
+// account it uses before a login, which only root can switch to). Any
 // failed or impossible verification means NOT protected: the protection exists
 // to keep host daemons alive, and must not become a way for the processes a
 // Kill policy targets to exempt themselves.
@@ -438,7 +465,7 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 	if id.preload || id.unsettled {
 		return false, ""
 	}
-	if deleted {
+	if deleted || DefaultProtectedRootExes[exe] {
 		// A unit-bound path needs no host mount namespace: its unit may give the
 		// process its own, and the cgroup check below decides.
 		if _, bound := s.units[exe]; !bound && id.hostMntNS != triYes {
@@ -454,10 +481,10 @@ func (s *ProtectedProcessSet) matchIdentity(id procIdentity) (bool, string) {
 	if s.untracedOnly[exe] && id.untraced != triYes {
 		return false, ""
 	}
-	if configured {
+	if configured && !DefaultProtectedRootExes[exe] {
 		return true, "protected executable " + exe
 	}
-	if id.rootUIDs != triYes {
+	if id.rootUIDs != triYes && id.loginUIDs != triYes {
 		return false, ""
 	}
 	return true, "protected system process " + exe
@@ -490,6 +517,10 @@ func inTrustedExeDir(exe string) bool {
 	return false
 }
 
+// reasonLoading is what protectedPIDReason answers for a program that the kernel
+// is still loading: none of it has run and its environment cannot be read yet.
+const reasonLoading = "its program is still being loaded"
+
 // protectedPIDReason applies the unconditional guards (pid<=1, the agent
 // itself) and then the protected set against /proc under procRoot. Returns ""
 // when the process may be targeted. fallbackComm is used only when the live
@@ -498,7 +529,10 @@ func (s *ProtectedProcessSet) protectedPIDReason(procRoot string, pid uint32, se
 	if reason := unconditionalGuard(pid, selfPID); reason != "" {
 		return reason
 	}
-	id := s.readProcIdentity(procRoot, pid)
+	id := s.readProcIdentity(procRoot, pid, time.Time{})
+	if id.loading {
+		return reasonLoading
+	}
 	if id.comm == "" {
 		id.comm = fallbackComm
 	}
@@ -553,7 +587,7 @@ func (s *ProtectedProcessSet) readProcLinks(procRoot string, pid uint32) (id pro
 		link = target
 		id.exe = s.configuredLink(target)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "comm")); err == nil {
+	if data, err := ReadProcessFile(filepath.Join(dir, "comm")); err == nil {
 		id.comm = strings.TrimRight(string(data), "\n\x00")
 	}
 	if s != nil && id.exe == "" {
@@ -574,32 +608,34 @@ const identityReads = 3
 // identityRetryWait lets an exec finish before the next read.
 const identityRetryWait = 2 * time.Millisecond
 
-// identityLoadWait is how long a program that is still being loaded is waited
-// for: from a slow disk that takes tens of milliseconds. The ring readers do
-// not wait for it (boundedChecks).
+// identityLoadWait is how long one refresh waits, in all, for programs that are
+// still being loaded: from a slow disk that takes tens of milliseconds. A kill
+// does not wait here (awaitLoad).
 const identityLoadWait = 500 * time.Millisecond
+
+// identitySlowLoadWait is the longest time between two looks of awaitLoad at a
+// program that is being loaded.
+const identitySlowLoadWait = 20 * time.Millisecond
 
 // readProcIdentity reads a process's identity under procRoot. The verification
 // fields are filled only for protected-binary candidates, and reading them can
-// wait for the process or for a file system.
-func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32) procIdentity {
-	start := time.Now()
+// wait for the process or for a file system. A program still being loaded is read
+// again until loadUntil, and then returned as loading, which matches nothing.
+func (s *ProtectedProcessSet) readProcIdentity(procRoot string, pid uint32, loadUntil time.Time) procIdentity {
 	for n := 1; ; {
 		id, link := s.readProcIdentityOnce(procRoot, pid)
 		if ok, _ := s.matchIdentity(id); ok || link == "" {
 			return id
 		}
-		if id.loading {
-			if time.Since(start) < identityLoadWait {
-				time.Sleep(identityRetryWait)
+		if id.loading && time.Now().Before(loadUntil) {
+			select {
+			case <-s.stop:
+				return id
+			case <-time.After(identityRetryWait):
 				continue
 			}
-			// None of the program has run: after a load this slow the other
-			// checks decide.
-			id.unsettled = false
-			return id
 		}
-		if n == identityReads {
+		if id.loading || n == identityReads {
 			return id
 		}
 		n++
@@ -627,7 +663,12 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	before := programAt(dir)
 	id.hostMntNS = sameHostMountNS(procRoot, dir)
 	id.hostExe, id.untrusted, id.exeFile = hostExeCheck(procRoot, dir, link, s.walkOf(exe))
-	id.rootUIDs = rootUIDs(filepath.Join(dir, "status"))
+	status := filepath.Join(dir, "status")
+	id.rootUIDs = rootUIDs(status)
+	if _, openssh := userSwitchNames[filepath.Base(exe)]; openssh && id.rootUIDs == triNo {
+		id.rootUIDs = rootHeld(status)
+		id.loginUIDs = loginUIDs(procRoot, status)
+	}
 	if s.untracedOnly[exe] {
 		id.untraced = untraced(filepath.Join(dir, "status"))
 	}
@@ -639,9 +680,18 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 	if ok, _ := s.matchIdentity(id); ok {
 		injected, size, err := loaderInjection(filepath.Join(dir, "environ"))
 		id.preload = injected
-		// The shipped unit may not read every process's environment: the other
-		// checks decide for one it cannot.
-		if !injected && !errors.Is(err, fs.ErrPermission) {
+		id.envDenied = errors.Is(err, fs.ErrPermission)
+		// A program can clean its environment and make it readable, so what runs as
+		// the login account counts only when OpenSSH started it.
+		if id.loginUIDs == triYes && (id.envDenied && !environHidden(procRoot) || !s.startedByOpenSSH(procRoot, dir)) {
+			id.loginUIDs = triUnknown
+		}
+		switch {
+		case injected:
+		case id.envDenied:
+			// The shipped unit may not read every process's environment: the other
+			// checks decide for one it cannot.
+		default:
 			// A match stands only when everything above was read of one program,
 			// loaded to the end: an exec replaces the memory the environment is
 			// read from, which then reads empty or short.
@@ -649,8 +699,10 @@ func (s *ProtectedProcessSet) readProcIdentityOnce(procRoot string, pid uint32) 
 			now, linkErr := os.Readlink(filepath.Join(dir, "exe"))
 			id.unsettled = err != nil || linkErr != nil || now != link ||
 				after != before || !after.whole(size)
-			// The start of the code is set last.
-			id.loading = id.unsettled && linkErr == nil && now == link && after.startCode == 0
+			// The start of the code is set last. A stat that cannot be read has no
+			// start time either, and is not waited for.
+			id.loading = id.unsettled && linkErr == nil && now == link &&
+				after.startTicks != 0 && after.startCode == 0
 		}
 	}
 	return id, link
@@ -665,7 +717,7 @@ type program struct {
 // programAt reads it for the process under dir; the zero program where it
 // cannot be read.
 func programAt(dir string) program {
-	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	stat, err := ReadProcessFile(filepath.Join(dir, "stat"))
 	if err != nil {
 		return program{}
 	}
@@ -718,7 +770,7 @@ func unitCgroup(procRoot, dir string, pid uint32, unit string) string {
 		return systemdCgroup(filepath.Join(dir, "cgroup"))
 	}
 	for _, root := range hostCgroupRoots {
-		data, err := os.ReadFile(filepath.Join(procRoot, "1", "root", root, "system.slice", unit, "cgroup.procs"))
+		data, err := ReadProcessFile(filepath.Join(procRoot, "1", "root", root, "system.slice", unit, "cgroup.procs"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -749,7 +801,7 @@ func unitCheckAvailable(procRoot string) bool {
 // unified "0::<path>" line, or else the cgroup v1 "name=systemd" line. "" when
 // the file is unreadable or has neither.
 func systemdCgroup(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := ReadProcessFile(path)
 	if err != nil {
 		return ""
 	}
@@ -906,7 +958,103 @@ func configuredExeCheck(running fs.FileInfo, link string, deleted bool, walk *ex
 // rootUIDs parses the "Uid:" line of /proc/<pid>/status (real, effective,
 // saved, filesystem) and reports whether all four are 0.
 func rootUIDs(statusPath string) tri {
-	data, err := os.ReadFile(statusPath)
+	return uidsAre(statusPath, "0")
+}
+
+// rootHeld reports whether the real and saved UIDs are 0. OpenSSH reads a user's
+// key files and waits for an AuthorizedKeysCommand with another effective UID,
+// and is root again afterwards.
+func rootHeld(statusPath string) tri {
+	data, err := ReadProcessFile(statusPath)
+	if err != nil {
+		return triUnknown
+	}
+	for line := range strings.Lines(string(data)) {
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			f := strings.Fields(rest)
+			return triOf(len(f) == 4 && f[0] == "0" && f[2] == "0")
+		}
+	}
+	return triUnknown
+}
+
+// loginUser is the account OpenSSH runs a connection under until the login: the
+// child of sshd or sshd-session that talks to the client, sshd-auth from 10.0.
+const loginUser = "sshd"
+
+// accountFiles list the host's accounts, below PID 1's root; an image based
+// system ships its system accounts in /usr/lib/passwd. A variable so a test can
+// name its own.
+var accountFiles = []string{"etc/passwd", "usr/lib/passwd"}
+
+// loginUID is the UID of loginUser of the host, as the first of accountFiles
+// that lists it has it.
+func loginUID(procRoot string) (uint32, bool) {
+	for _, name := range accountFiles {
+		accounts, err := os.ReadFile(filepath.Join(procRoot, "1", "root", name))
+		if err != nil {
+			continue
+		}
+		for line := range strings.Lines(string(accounts)) {
+			if f := strings.Split(line, ":"); len(f) > 2 && f[0] == loginUser {
+				uid, err := strconv.ParseUint(f[2], 10, 32)
+				return uint32(uid), err == nil
+			}
+		}
+	}
+	return 0, false
+}
+
+// loginUIDs reports whether a process runs as loginUser of the host.
+func loginUIDs(procRoot, statusPath string) tri {
+	uid, ok := loginUID(procRoot)
+	if !ok {
+		return triUnknown
+	}
+	return uidsAre(statusPath, strconv.FormatUint(uint64(uid), 10))
+}
+
+// environHidden reports whether the agent may be unable to read the environment
+// of a real process of loginUser: only with fs.suid_dumpable at 1.
+func environHidden(procRoot string) bool {
+	setting, err := os.ReadFile(filepath.Join(procRoot, "sys", "fs", "suid_dumpable"))
+	return err == nil && strings.TrimSpace(string(setting)) == "1"
+}
+
+// startedByOpenSSH reports whether the parent is an OpenSSH program that is root
+// and passes the checks, its environment read. A program that an
+// AuthorizedKeysCommand run as loginUser puts in its own place passes too.
+func (s *ProtectedProcessSet) startedByOpenSSH(procRoot, dir string) bool {
+	ppid, ok := parentPID(filepath.Join(dir, "status"))
+	// The parent is read only when it is root, so it is not judged as this one is.
+	if !ok || rootHeld(filepath.Join(procDir(procRoot, ppid), "status")) != triYes {
+		return false
+	}
+	parent, _ := s.readProcIdentityOnce(procRoot, ppid)
+	exe, _ := protectedExeCandidate(parent.exe)
+	_, openssh := userSwitchNames[filepath.Base(exe)]
+	ok, _ = s.matchIdentity(parent)
+	return ok && openssh && !parent.envDenied
+}
+
+// parentPID reads the "PPid:" line of /proc/<pid>/status.
+func parentPID(statusPath string) (uint32, bool) {
+	data, err := ReadProcessFile(statusPath)
+	if err != nil {
+		return 0, false
+	}
+	for line := range strings.Lines(string(data)) {
+		if rest, ok := strings.CutPrefix(line, "PPid:"); ok {
+			pid, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 32)
+			return uint32(pid), err == nil
+		}
+	}
+	return 0, false
+}
+
+// uidsAre reports whether all four UIDs in /proc/<pid>/status are uid.
+func uidsAre(statusPath, uid string) tri {
+	data, err := ReadProcessFile(statusPath)
 	if err != nil {
 		return triUnknown
 	}
@@ -920,7 +1068,7 @@ func rootUIDs(statusPath string) tri {
 			return triUnknown
 		}
 		for _, f := range fields {
-			if f != "0" {
+			if f != uid {
 				return triNo
 			}
 		}
@@ -931,7 +1079,7 @@ func rootUIDs(statusPath string) tri {
 
 // untraced reads the "TracerPid:" line of /proc/<pid>/status.
 func untraced(statusPath string) tri {
-	data, err := os.ReadFile(statusPath)
+	data, err := ReadProcessFile(statusPath)
 	if err != nil {
 		return triUnknown
 	}
@@ -952,7 +1100,7 @@ var loaderInjectionVars = []string{"LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH=
 // process can overwrite its own environ block after start, so this is defense in
 // depth, not proof.)
 func loaderInjection(environPath string) (injected bool, size int, err error) {
-	data, err := os.ReadFile(environPath)
+	data, err := ReadProcessFile(environPath)
 	if err != nil {
 		return false, 0, err
 	}
@@ -972,14 +1120,15 @@ func loaderInjection(environPath string) (injected bool, size int, err error) {
 type protectedTGID struct {
 	tgid       uint32
 	startTicks uint64
-	// configured: matched by an exe path of the set, which needs no root; a
-	// match by name needs root UIDs (matchIdentity).
+	// configured: matched by an exe path that needs no root; a match by name or
+	// by one of DefaultProtectedRootExes needs root UIDs, or for an OpenSSH
+	// program those of the account it uses before a login (matchIdentity).
 	configured bool
 	// unit: the systemd unit the exe path is bound to ("" when it is not), so
 	// the image this process runs keeps the entry only inside that unit.
 	unit string
-	// name: the basename of the executable of a process matched by name; ""
-	// for one matched by a configured path, which path then holds.
+	// name: the basename of the executable of a process that needs root; "" for
+	// one matched by a configured path, which path then holds.
 	name string
 	path string
 	// file is the image the process ran when the scan verified it. The PID and
@@ -1025,12 +1174,15 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 	}
 	var out []protectedTGID
 	var notes scanNotes
+	// One wait for all of them: however many programs are being loaded, the
+	// refresh ends.
+	loadUntil := time.Now().Add(identityLoadWait)
 	for _, e := range entries {
 		pid, err := strconv.ParseUint(e.Name(), 10, 32)
 		if err != nil || pid <= 1 || int64(pid) == int64(selfPID) {
 			continue
 		}
-		id := s.readProcIdentity(procRoot, uint32(pid))
+		id := s.readProcIdentity(procRoot, uint32(pid), loadUntil)
 		if id.exe == "" {
 			// Only a verified host binary enters the kernel set: its entries
 			// also mark events exe_verified. Kernel threads cannot be
@@ -1050,7 +1202,7 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 			}
 			continue
 		}
-		stat, err := os.ReadFile(filepath.Join(procDir(procRoot, uint32(pid)), "stat"))
+		stat, err := ReadProcessFile(filepath.Join(procDir(procRoot, uint32(pid)), "stat"))
 		if err != nil {
 			continue
 		}
@@ -1060,11 +1212,16 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 		}
 		exe, _ := protectedExeCandidate(id.exe)
 		_, configured := s.exes[exe]
+		configured = configured && !DefaultProtectedRootExes[exe]
 		p := protectedTGID{tgid: uint32(pid), startTicks: ticks, configured: configured, unit: s.units[exe], file: id.exeFile}
 		if configured {
 			p.path = exe
 		} else {
 			p.name = filepath.Base(exe)
+		}
+		// The kernel value cannot say root and a unit: root wins.
+		if DefaultProtectedRootExes[exe] {
+			p.unit = ""
 		}
 		out = append(out, p)
 	}
@@ -1077,9 +1234,10 @@ func (s *ProtectedProcessSet) scanProtectedTGIDs(procRoot string, selfPID int) (
 }
 
 // keepImportant is the n of tgids a kernel map too small for all of them
-// holds: processes matched by name (root only) first, then the configured paths
-// in turn, the oldest process of each first. However many processes one path
-// has, it takes no other's place. tgids is not reordered.
+// holds: the protected names and configured paths in turn, the oldest process
+// of each first, and in each turn the names before the paths. However many
+// processes one name or path has, it takes no other's place. tgids is not
+// reordered.
 func keepImportant(tgids []protectedTGID, n int) []protectedTGID {
 	out := slices.Clone(tgids)
 	slices.SortFunc(out, func(a, b protectedTGID) int {
@@ -1088,10 +1246,9 @@ func keepImportant(tgids []protectedTGID, n int) []protectedTGID {
 	turn := make(map[uint32]int, len(out))
 	seen := map[string]int{}
 	for _, p := range out {
-		if p.path != "" {
-			turn[p.tgid] = seen[p.path]
-			seen[p.path]++
-		}
+		key := p.name + p.path // one of the two is set
+		turn[p.tgid] = seen[key]
+		seen[key]++
 	}
 	configured := func(p protectedTGID) int {
 		if p.configured {
@@ -1100,7 +1257,7 @@ func keepImportant(tgids []protectedTGID, n int) []protectedTGID {
 		return 0
 	}
 	slices.SortStableFunc(out, func(a, b protectedTGID) int {
-		return cmp.Or(configured(a)-configured(b), turn[a.tgid]-turn[b.tgid])
+		return cmp.Or(turn[a.tgid]-turn[b.tgid], configured(a)-configured(b))
 	})
 	return out[:min(n, len(out))]
 }
@@ -1119,12 +1276,14 @@ var protectedImageDirs = []string{
 
 // imagePaths is the set of files the kernel may trust at exec, with the
 // trace_protected_images value of each: every protected name in every
-// protectedImageDirs entry needs root, a configured exe path does not, and the
-// latter wins when both name the same path (matchIdentity's rule). A path bound
+// protectedImageDirs entry needs root, a configured exe path does not (the ones
+// in DefaultProtectedRootExes do), and the path wins when both name the same
+// file (matchIdentity's rule). A path bound
 // to a unit keeps the entry only inside that unit, whichever way it is listed:
 // as a name it would need the unit and root together, which the value cannot
-// say, so a bound path is trusted only as a configured one. The next refresh
-// still verifies a running process by inode.
+// say, so a bound path is trusted only as a configured one. One of
+// DefaultProtectedRootExes that is bound keeps the root condition instead. The
+// next refresh still verifies a running process by inode.
 func (s *ProtectedProcessSet) imagePaths() map[string]protectedImage {
 	out := make(map[string]protectedImage)
 	if s == nil {
@@ -1139,7 +1298,10 @@ func (s *ProtectedProcessSet) imagePaths() map[string]protectedImage {
 	}
 	for p := range s.exes {
 		img, ok := protectedImage{Flags: protectedImageAny}, true
-		if unit, bound := s.units[p]; bound {
+		if DefaultProtectedRootExes[p] {
+			img.Flags = protectedImageRoot
+		}
+		if unit, bound := s.units[p]; bound && !DefaultProtectedRootExes[p] {
 			img, ok = unitImage(unit)
 		}
 		if ok {

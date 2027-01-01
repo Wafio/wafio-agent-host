@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -46,7 +47,21 @@ func monotonicNow() (uint64, error) {
 	return u64FromInt64(ts.Nano()), nil
 }
 
-func (tm *TraceManager) requestDeferredSignal(evt TraceEvent) error {
+// monotonicStart is the start of a process, which the kernel gives in CLOCK_BOOTTIME, in
+// CLOCK_MONOTONIC as the time of an event.
+func monotonicStart(start uint64) (uint64, bool) {
+	now, err := monotonicNow()
+	var boot unix.Timespec
+	if err != nil || unix.ClockGettime(unix.CLOCK_BOOTTIME, &boot) != nil {
+		return 0, false
+	}
+	asleep := u64FromInt64(boot.Nano()) - now // the clocks differ by the time the host slept
+	return start - asleep, start > asleep
+}
+
+// requestDeferredSignal asks the kernel to kill the process of evt at its next traced call within
+// a second of evt or, while the agent waits to kill it too, until expireRequest.
+func (tm *TraceManager) requestDeferredSignal(evt TraceEvent, waits bool) error {
 	if tm.deferredMap == nil {
 		return fmt.Errorf("deferred termination unsupported by loaded trace object")
 	}
@@ -54,9 +69,16 @@ func (tm *TraceManager) requestDeferredSignal(evt TraceEvent) error {
 	if err != nil {
 		return err
 	}
-	request, err := deferredRequest(evt, now)
+	stamped := evt
+	if waits && evt.MonotonicNs != 0 && evt.MonotonicNs < now {
+		stamped.MonotonicNs = now // checks may have taken longer than the second
+	}
+	request, err := deferredRequest(stamped, now)
 	if err != nil {
 		return err
+	}
+	if waits {
+		request.ExpiresNs = math.MaxInt64
 	}
 	tm.deferredMu.Lock()
 	defer tm.deferredMu.Unlock()
@@ -70,6 +92,7 @@ func (tm *TraceManager) requestDeferredSignal(evt TraceEvent) error {
 	}
 	evt.SignalOutcome = "requested"
 	tm.deferredEvents[evt.PID] = evt
+	tm.deferredPrograms[evt.PID] = tm.programs.last(evt.PID, evt.ProcessStartNs)
 	tm.policyEngine.RecordSignalRequested(evt.PolicyID, evt)
 	return nil
 }
@@ -118,10 +141,80 @@ func (tm *TraceManager) collectDeferredSignals() {
 				signalErr = fmt.Errorf("deferred signal refused (-1): protected process or not permitted")
 			}
 		}
-		tm.policyEngine.RecordSignalOutcome(evt.PolicyID, evt, signalErr)
-		evt.OutcomeUpdate = true
-		tm.events.push.push(evt)
-		_ = tm.deferredMap.Delete(pid)
-		delete(tm.deferredEvents, pid)
+		tm.finishDeferredLocked(evt, signalErr)
+	}
+}
+
+// finishDeferredLocked records the outcome of the request for evt, which evt names, and ends it.
+func (tm *TraceManager) finishDeferredLocked(evt TraceEvent, err error) {
+	tm.policyEngine.RecordSignalOutcome(evt.PolicyID, evt, err)
+	evt.OutcomeUpdate = true
+	tm.events.push.pushEncoded(evt, tm.deferredPrograms[evt.PID], nil)
+	if err == nil {
+		tm.noteKilledLocked(evt.PID, evt.ProcessStartNs, evt.PolicyID)
+	}
+	_ = tm.deferredMap.Delete(evt.PID)
+	delete(tm.deferredEvents, evt.PID)
+	delete(tm.deferredPrograms, evt.PID)
+}
+
+// killedMeanwhile ends the request for the process of evt, which was killed without it: the
+// kernel would find the process exiting and refuse. It reports whether this is the first kill of
+// the process and no request has the outcome of it.
+func (tm *TraceManager) killedMeanwhile(evt *TraceEvent, policyID uint32) (first bool) {
+	tm.deferredMu.Lock()
+	defer tm.deferredMu.Unlock()
+	if asked, ok := tm.deferredEvents[evt.PID]; ok && asked.ProcessStartNs == evt.ProcessStartNs {
+		asked.SignalOutcome = "accepted"
+		tm.finishDeferredLocked(asked, nil)
+		return false
+	}
+	return tm.noteKilledLocked(evt.PID, evt.ProcessStartNs, policyID)
+}
+
+// noteKilledLocked keeps that a process was killed, for which policy, and reports whether it is new.
+func (tm *TraceManager) noteKilledLocked(pid uint32, start uint64, policyID uint32) bool {
+	key := procKey{pid, start}
+	if _, known := tm.killed[key]; known {
+		return false
+	}
+	if tm.killed == nil {
+		tm.killed = make(map[procKey]uint32)
+	}
+	trimTo(tm.killed, maxRepeatKeys)
+	tm.killed[key] = policyID
+	return true
+}
+
+// killedAlready is the outcome of an earlier kill of the process of o by the same policy, "" without
+// one. An event from before that kill can be read after it, and is no other kill.
+func (tm *TraceManager) killedAlready(o *killOrder) string {
+	if o.chain != nil || o.asked {
+		return ""
+	}
+	tm.deferredMu.Lock()
+	defer tm.deferredMu.Unlock()
+	if policy, killed := tm.killed[procKey{o.evt.PID, o.evt.ProcessStartNs}]; killed && policy == o.policyID {
+		return "accepted"
+	}
+	if asked, open := tm.deferredEvents[o.evt.PID]; open && asked.ProcessStartNs == o.evt.ProcessStartNs && asked.PolicyID == o.policyID {
+		return "requested"
+	}
+	return ""
+}
+
+// expireRequest ends the request for the process of key, unless the kernel has answered it.
+func (tm *TraceManager) expireRequest(key procKey) {
+	now, err := monotonicNow()
+	tm.deferredMu.Lock()
+	defer tm.deferredMu.Unlock()
+	var request deferredSignal
+	if asked, ok := tm.deferredEvents[key.pid]; !ok || asked.ProcessStartNs != key.start || err != nil ||
+		tm.deferredMap.Lookup(key.pid, &request) != nil || request.State == 2 {
+		return
+	}
+	request.ExpiresNs = min(request.ExpiresNs, now)
+	if err := tm.deferredMap.Update(key.pid, request, ebpf.UpdateExist); err != nil {
+		tm.log.Printf("request to kill pid=%d not ended: %v", key.pid, err)
 	}
 }

@@ -108,6 +108,75 @@ func waitFor(d time.Duration, cond func() bool) bool {
 	return cond()
 }
 
+// A child of a protected process that has no entry gets it at the exec of a
+// listed image, in the real kernel: what a child whose fork the kernel left out
+// relies on. The exec of the shell takes away the entry its fork got, so the
+// shell then stands for such a child. A child of that shell, whose parent has
+// no entry, gets none.
+func TestKernelProtectedEntryMadeAtExec(t *testing.T) {
+	path, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep binary")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := writeFile(t, filepath.Join(imageTestDir(t), "sleep"), string(data), 0o755)
+	key, ok := identityOf(listed, "/proc/self/mountinfo")
+	if !ok {
+		t.Skipf("%s has no identity here (not root's, or a filesystem without inode generations)", listed)
+	}
+	lab := newKernelProtectLab(t, 16)
+	if err := lab.images.Update(key, protectedImage{Flags: protectedImageAny}, cebpf.UpdateAny); err != nil {
+		t.Fatal(err)
+	}
+	shell := func(script string) (pid int, in io.Writer, out *bufio.Reader) {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", script)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd.Process.Pid, stdin, bufio.NewReader(stdout)
+	}
+
+	pid, stdin, _ := shell("read _; exec " + listed + " 30")
+	// Start returns before the exec hook has run.
+	if !waitFor(5*time.Second, func() bool { return !lab.has(pid) }) {
+		t.Fatal("the shell, which is not listed, kept the entry")
+	}
+	if _, err := io.WriteString(stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, func() bool { return lab.has(pid) }) {
+		t.Fatal("no entry at the exec of a listed image")
+	}
+
+	_, _, out := shell(listed + " 30 & echo $!; wait")
+	line, err := out.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	time.Sleep(300 * time.Millisecond) // the exec has run
+	if lab.has(child) {
+		t.Error("a child of a process without an entry got one at exec")
+	}
+}
+
 // An inherited entry survives the exec of a unit-bound image only inside the
 // unit's cgroup, in the real kernel: the same image run by root in another
 // cgroup, one level deeper, under another parent or in the cgroup of the test
@@ -195,73 +264,13 @@ func TestKernelProtectedExecKeepsEntryOnlyInUnit(t *testing.T) {
 	}
 }
 
-// A protected child that gives up root without exec keeps its entry only when
-// the image it runs keeps it for any user, in the real kernel. setpriv switches
-// to another user and then execs sleep, whose image is listed for any user, so
-// only what setpriv's image says at the switch can drop the entry: the exec of
-// sleep alone would keep it.
-func TestKernelProtectedEntryDroppedWithRoot(t *testing.T) {
-	find := func(name string) (path string, key protectedImageKey) {
-		t.Helper()
-		path, err := exec.LookPath(name)
-		if err != nil {
-			t.Skipf("no %s binary", name)
-		}
-		if path, err = filepath.EvalSymlinks(path); err != nil {
-			t.Fatal(err)
-		}
-		key, ok := identityOf(path, "/proc/self/mountinfo")
-		if !ok {
-			t.Skipf("%s has no identity here (a filesystem without inode generations, or not root's)", path)
-		}
-		return path, key
-	}
-	setpriv, setprivKey := find("setpriv")
-	sleep, sleepKey := find("sleep")
-
-	const budget = 16
-	lab := newKernelProtectLab(t, budget)
-	if err := lab.images.Update(sleepKey, protectedImage{Flags: protectedImageAny}, cebpf.UpdateAny); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name  string
-		flags uint64
-		keep  bool
-	}{
-		{"setpriv image for root only", protectedImageRoot, false},
-		{"setpriv image for any user", protectedImageAny, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := lab.images.Update(setprivKey, protectedImage{Flags: tc.flags}, cebpf.UpdateAny); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(setpriv, "--reuid=65534", "--regid=65534", "--clear-groups", sleep, "30")
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			pid := cmd.Process.Pid
-			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-			if !waitFor(5*time.Second, func() bool { return lab.has(pid) }) && tc.keep {
-				t.Fatal("the child got no entry at fork")
-			}
-			time.Sleep(300 * time.Millisecond) // the switch and the exec of sleep have run
-			if got := lab.has(pid); got != tc.keep {
-				t.Fatalf("entry of the process that dropped root: %t, want %t", got, tc.keep)
-			}
-			if !tc.keep && !waitFor(2*time.Second, func() bool { return lab.slot(t, protectedBudgetSlot) == budget }) {
-				t.Fatalf("the budget is %d, want the unit back (%d)", lab.slot(t, protectedBudgetSlot), budget)
-			}
-		})
-	}
-}
-
-// OpenSSH drops root and then calls setuid(0) to check that root cannot come
-// back; the rules that downgrade that call need the entry. A child whose image
-// lists keep-on-setuid has it through the switch and through the call, in the
-// real kernel, and one whose image is for root only loses it at the switch. The
-// helper is a copy of the test binary in a file of its own, so the file
-// identity is the test's to set.
+// OpenSSH drops root and then calls setuid(0) and seteuid(0) to check that root
+// cannot come back; the rules that downgrade those calls need the entry. A
+// child whose image lists keep-on-setuid has it through the switch and the
+// calls, in the real kernel, and after the refused seteuid(0) only as the
+// account the image names. One whose image is for root only loses it at the
+// switch, and gives its budget back, and one for any user keeps it. The helper is a copy of the test binary in a file of its own, so the
+// file identity is the test's to set.
 func TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch(t *testing.T) {
 	data, err := os.ReadFile(testBinary(t))
 	if err != nil {
@@ -273,14 +282,19 @@ func TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch(t *testing.T) {
 		t.Skipf("%s has no identity here (not root's, or a filesystem without inode generations)", helper)
 	}
 
-	lab := newKernelProtectLab(t, 16)
+	const budget = 16
+	lab := newKernelProtectLab(t, budget)
+	const openssh = protectedImageRoot | protectedImageKeepOnSetuid
 	for _, tc := range []struct {
 		name  string
 		flags uint64
-		keep  bool
+		keep  bool // through the switch and setuid(0)
+		after bool // after seteuid(0)
 	}{
-		{"image listed for the OpenSSH user switch", protectedImageRoot | protectedImageKeepOnSetuid, true},
-		{"image for root only", protectedImageRoot, false},
+		{"OpenSSH image, the switch of a session", openssh | 986<<protectedImageLoginShift, true, false},
+		{"OpenSSH image, the account before a login", openssh | 65534<<protectedImageLoginShift, true, true},
+		{"image for root only", protectedImageRoot, false, false},
+		{"image for any user", protectedImageAny, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := lab.images.Update(key, protectedImage{Flags: tc.flags}, cebpf.UpdateAny); err != nil {
@@ -313,12 +327,22 @@ func TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch(t *testing.T) {
 			if got := lab.has(pid); got != tc.keep {
 				t.Fatalf("entry when the helper calls setuid(0): %t, want %t", got, tc.keep)
 			}
+			if left := lab.slot(t, protectedBudgetSlot); !tc.keep && left != budget {
+				t.Fatalf("the budget is %d, want the unit back (%d)", left, budget)
+			}
 			if _, err := io.WriteString(stdin, "go\n"); err != nil {
 				t.Fatal(err)
 			}
 			expect("refused") // setuid(0) failed and its exit program has run
 			if got := lab.has(pid); got != tc.keep {
 				t.Fatalf("entry after setuid(0): %t, want %t", got, tc.keep)
+			}
+			if _, err := io.WriteString(stdin, "go\n"); err != nil {
+				t.Fatal(err)
+			}
+			expect("refused") // seteuid(0) failed
+			if got := lab.has(pid); got != tc.after {
+				t.Fatalf("entry after seteuid(0): %t, want %t", got, tc.after)
 			}
 		})
 	}
@@ -327,8 +351,8 @@ func TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch(t *testing.T) {
 const userSwitchHelperEnv = "WAFIO_TEST_USER_SWITCH_HELPER"
 
 // TestUserSwitchHelper is the child of the test above, not a test of its own:
-// it gives up root on one thread the way OpenSSH does, reports, waits for the
-// go-ahead and asks for root back.
+// it gives up root the way OpenSSH does, reports, and asks for root back with
+// setuid(0) and then seteuid(0), each when it is told to.
 func TestUserSwitchHelper(t *testing.T) {
 	if os.Getenv(userSwitchHelperEnv) == "" {
 		t.Skip("runs as the child of TestKernelProtectedEntryKeptThroughOpenSSHUserSwitch")
@@ -339,13 +363,19 @@ func TestUserSwitchHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Println("switched")
-	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-		t.Fatal(err)
+	in := bufio.NewReader(os.Stdin)
+	for _, takeBack := range []func() error{
+		func() error { return unix.Setuid(0) },
+		func() error { return unix.Setresuid(-1, 0, -1) },
+	} {
+		if _, err := in.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		if err := takeBack(); err == nil {
+			t.Fatal("root came back")
+		}
+		fmt.Println("refused")
 	}
-	if err := unix.Setuid(0); err == nil {
-		t.Fatal("setuid(0) gave root back")
-	}
-	fmt.Println("refused")
 }
 
 // The fork budget follows the entries in the map: a client that opens and

@@ -98,3 +98,26 @@ func TestNonFileEventsUntouched(t *testing.T) {
 		t.Fatal("non-file events must not gain cwd/unresolved metadata")
 	}
 }
+
+// An interpreter given a relative script starts it from its working directory, which the event of
+// the attempt then carries.
+func TestRelativeScriptKeepsTheDirectory(t *testing.T) {
+	fakeProcCWD(t, 4242, nil)
+	for _, c := range []struct{ file, args, cwd string }{
+		{"/usr/bin/bash", "deploy.sh now", fakeCWD},
+		{"/bin/sh", "-e ./x", fakeCWD},
+		{"/usr/bin/python3.12", "-u manage.py", fakeCWD},
+		{"/usr/bin/node", "--require ./hook.js app.js", fakeCWD},
+		{"/usr/bin/node", "-e x", ""},
+		{"/bin/busybox", "sh x.sh", fakeCWD},
+		{"/usr/bin/bash", "/srv/x.sh", ""},
+		{"/usr/bin/bash", "-c ./x", ""},
+		{"/usr/bin/curl", "file.txt", ""},
+		{"/bin/busybox", "cat x.sh", ""},
+	} {
+		te := rawEvent(4242, TraceExecve, c.file, c.args).ToTraceEvent(0)
+		if te.Cwd != c.cwd || te.Filename != c.file {
+			t.Errorf("%s %s: cwd %q, filename %q, want cwd %q", c.file, c.args, te.Cwd, te.Filename, c.cwd)
+		}
+	}
+}
